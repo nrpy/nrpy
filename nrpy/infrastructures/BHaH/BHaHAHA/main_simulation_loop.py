@@ -78,10 +78,10 @@ __global__
 
     // Initialize the previous horizon guess h_p and its associated time t_p on the first iteration. 
     if (commondata->nn == 0) {
-      PARALLEL_LOOP(i0, NGHOSTS, NGHOSTS+1, i1, 0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2) {
+      LOOP("omp parallel for", i0, NGHOSTS, NGHOSTS+1, i1, 0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2) {
         commondata->h_p[IDX3(i0,i1,i2)] = 0.0;
       } 
-      END_PARALLEL_LOOP;
+      END_LOOP;
       #ifdef __CUDACC__
       gpu_grid.sync();
       #endif
@@ -120,11 +120,11 @@ __global__
       END_CUDA_ONE_THREAD; 
       gpu_grid.sync();
 #endif
-      PARALLEL_LOOP(i0, NGHOSTS, NGHOSTS+1, i1, 0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2) {
+      LOOP("omp parallel for", i0, NGHOSTS, NGHOSTS+1, i1, 0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2) {
         griddata[0].gridfuncs.y_n_gfs[IDX4(VVGF, i0, i1, i2)] =
             commondata->eta_damping * griddata[0].gridfuncs.y_n_gfs[IDX4(HHGF, i0, i1, i2)];
       } // END LOOP: (i0, i1, i2) over all gridpoints on horizon surface.
-      END_PARALLEL_LOOP;
+      END_LOOP;
       #ifdef __CUDACC__
       gpu_grid.sync();
       #endif

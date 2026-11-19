@@ -87,12 +87,7 @@ __device__
 #else
     REAL ds_min = 1e38;
 #endif
-#ifdef __CUDACC__
-    PARALLEL_LOOP(i2, NGHOSTS, Nxx2 + NGHOSTS, i1, NGHOSTS, Nxx1 + NGHOSTS, i0, NGHOSTS, Nxx0 + NGHOSTS) {
-#else
-#pragma omp parallel for reduction(min : ds_min)
-    LOOP_NOOMP(i0, NGHOSTS, Nxx0 + NGHOSTS, i1, NGHOSTS, Nxx1 + NGHOSTS, i2, NGHOSTS, Nxx2 + NGHOSTS) {
-#endif
+    LOOP("omp parallel for reduction(min : ds_min)", i2, NGHOSTS, Nxx2 + NGHOSTS, i1, NGHOSTS, Nxx1 + NGHOSTS, i0, NGHOSTS, Nxx0 + NGHOSTS) {
       const REAL hh = in_gfs[IDX4(HHGF, i0, i1, i2)];
       const REAL xx1 = xx[1][i1];
       REAL dsmin1, dsmin2;
@@ -104,13 +99,10 @@ __device__
 #else
       ds_min = NRPYMIN(ds_min, NRPYMIN(dsmin1, dsmin2));
 #endif
-#ifndef __CUDACC__
-    }
-#else
-    } END_PARALLEL_LOOP;
-    gpu_grid.sync();
-#endif
+    } 
+    END_LOOP;
 #ifdef __CUDACC__
+    gpu_grid.sync();
     //Reduction
     unsigned int halfsize = blockDim.x>>1;
     while (halfsize > 0) {

@@ -41,25 +41,21 @@ __global__
 
   // Store horizon data including ghost zones for interpolation in the next resolution.
   const int NUM_THETA = Nxx_plus_2NGHOSTS1; // NUM_THETA needed for IDX2() macro.
-  PARALLEL_2D_LOOP(i1,0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2) {
+  LOOP("omp parallel for", i1,0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2) {
       commondata->coarse_horizon[IDX2(i1, i2)] = griddata[grid].gridfuncs.y_n_gfs[IDX4(HHGF, NGHOSTS, i1, i2)];
-  } END_PARALLEL_2D_LOOP; // END LOOP: i1/i2 over theta/phi indices
+  } END_LOOP; // END LOOP: i1/i2 over theta/phi indices
 
-  //for (int i0 = 0; i0 < Nxx_plus_2NGHOSTS0; i0++) {
-  PARALLEL_1D_LOOP(i0, 0, Nxx_plus_2NGHOSTS0) {
+  LOOP("omp parallel for", i0, 0, Nxx_plus_2NGHOSTS0) {
     commondata->coarse_horizon_r_theta_phi[0][i0] = griddata[grid].xx[0][i0];
-  } END_PARALLEL_LOOP; // END LOOP: for i0 over radial coordinates
+  } END_LOOP; // END LOOP: for i0 over radial coordinates
 
-
-  //for (int i1 = 0; i1 < Nxx_plus_2NGHOSTS1; i1++) {
-  PARALLEL_1D_LOOP(i1, 0, Nxx_plus_2NGHOSTS1) {
+  LOOP("omp parallel for", i1, 0, Nxx_plus_2NGHOSTS1) {
     commondata->coarse_horizon_r_theta_phi[1][i1] = griddata[grid].xx[1][i1];
-  } END_PARALLEL_LOOP; // END LOOP: for i1 over theta coordinates
+  } END_LOOP; // END LOOP: for i1 over theta coordinates
 
-  //for (int i2 = 0; i2 < Nxx_plus_2NGHOSTS2; i2++) {
-  PARALLEL_1D_LOOP(i2, 0, Nxx_plus_2NGHOSTS2) {
+  LOOP("omp parallel for", i2, 0, Nxx_plus_2NGHOSTS2) {
     commondata->coarse_horizon_r_theta_phi[2][i2] = griddata[grid].xx[2][i2];
-  } END_PARALLEL_LOOP; // END LOOP: for i2 over phi coordinates
+  } END_LOOP; // END LOOP: for i2 over phi coordinates
 """
     cfc.register_CFunction(
         subdirectory="",

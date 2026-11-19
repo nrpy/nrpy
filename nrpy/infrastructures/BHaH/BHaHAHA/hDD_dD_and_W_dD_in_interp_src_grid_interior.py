@@ -41,7 +41,7 @@ __device__
   const REAL invdxx2 = commondata->interp_src_invdxx2;
 
   // PART 1 OF 2: Compute angular derivatives h_{ij,k} and W_{,k} (k = 1, 2) at all active radial points.
-  PARALLEL_LOOP(i0, i0_min_shift, Nxx_plus_2NGHOSTS0, i1, NGHOSTS, Nxx_plus_2NGHOSTS1 - NGHOSTS, i2, NGHOSTS, Nxx_plus_2NGHOSTS2 - NGHOSTS) {
+  LOOP("omp parallel for", i0, i0_min_shift, Nxx_plus_2NGHOSTS0, i1, NGHOSTS, Nxx_plus_2NGHOSTS1 - NGHOSTS, i2, NGHOSTS, Nxx_plus_2NGHOSTS2 - NGHOSTS) {
 """
     # Calling hDD_dD this ensures that c_codegen sets it as a derivative.
     hDD_dD = ixp.declarerank3("hDD_dD", symmetry="sym01")
@@ -67,10 +67,10 @@ __device__
     ).replace("auxevol_gfs[IDX4(", "commondata->interp_src_gfs[IDX4(SRC_")
     body += r"""
       } // END LOOP: for pt over non-inner-boundary points
-      END_PARALLEL_LOOP; 
+      END_LOOP; 
 
   // PART 2 OF 2: Compute radial derivatives h_{ij,k} and W_{,k} (k = 0) at ALL interior points.
-  PARALLEL_LOOP(i0, NGHOSTS, Nxx_plus_2NGHOSTS0 - NGHOSTS, i1, NGHOSTS, Nxx_plus_2NGHOSTS1 - NGHOSTS, i2, NGHOSTS, Nxx_plus_2NGHOSTS2 - NGHOSTS) {
+  LOOP("omp parallel for", i0, NGHOSTS, Nxx_plus_2NGHOSTS0 - NGHOSTS, i1, NGHOSTS, Nxx_plus_2NGHOSTS1 - NGHOSTS, i2, NGHOSTS, Nxx_plus_2NGHOSTS2 - NGHOSTS) {
 """
     hDD_dD_and_W_dD_rad_derivs_expr_list = []
     hDD_dD_and_W_dD_rad_derivs_name_list = []
@@ -95,7 +95,7 @@ __device__
 
     body += r"""
 } // END LOOP: for i0/i1/i2 over all interior points
-END_PARALLEL_LOOP; 
+END_LOOP; 
 """
 
     cfc.register_CFunction(

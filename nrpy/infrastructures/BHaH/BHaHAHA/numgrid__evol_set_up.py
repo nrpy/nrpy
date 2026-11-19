@@ -146,10 +146,10 @@ void bah_numgrid__evol_set_up_kernel(commondata_struct *restrict commondata, gri
 
   // Initialize cell-centered grid coordinate arrays xx[0], xx[1], xx[2]
   for (int dir = 0; dir < 3; dir++) {
-    PARALLEL_1D_LOOP(i, 0, Nxx_plus_2NGHOSTS[dir]) {
+    LOOP(i, 0, Nxx_plus_2NGHOSTS[dir]) {
       griddata[grid].xx[dir][i] = xxmin[dir] + ((REAL)(i - NGHOSTS) + (1.0 / 2.0)) * dxx[dir];
     } 
-    END_PARALLEL_1D_LOOP;
+    END_LOOP;
   }
 #ifdef __CUDACC__
   gpu_grid.sync();

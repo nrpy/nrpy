@@ -99,7 +99,7 @@ __device__
 #ifdef __CUDACC__
       gpu_grid.sync();
 #endif
-      PARALLEL_LOOP(i0, NGHOSTS, NGHOSTS+1, i1, 0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2) {
+      LOOP("omp parallel for", i0, NGHOSTS, NGHOSTS+1, i1, 0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2) {
         const int idx3 = IDX3(i0, i1, i2);
         in_gfs[IDX4(HHGF, i0 + 1, i1, i2)] = in_gfs[IDX4(HHGF, i0, i1, i2)]; // Backup the current horizon value.
 
@@ -109,7 +109,7 @@ __device__
         const REAL dst_time = t_prev + overstep * (t_curr - t_prev);
         in_gfs[IDX4pt(HHGF, idx3)] = y_curr + (y_prev - y_curr) * (dst_time - t_curr) / (t_prev - t_curr);
       } // END LOOP: for i0/i1/i2 over overstep gridpoints.
-      END_PARALLEL_LOOP;  
+      END_LOOP;  
 
 #ifdef __CUDACC__
       gpu_grid.sync();
@@ -140,10 +140,10 @@ __device__
       gpu_grid.sync();
 #endif
 
-      PARALLEL_LOOP(i0, NGHOSTS, NGHOSTS+1, i1, 0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2) {
+      LOOP("omp parallel for", i0, NGHOSTS, NGHOSTS+1, i1, 0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2) {
         in_gfs[IDX4(HHGF, i0, i1, i2)] = in_gfs[IDX4(HHGF, i0 + 1, i1, i2)]; // Revert horizon values to their original state.
       } // END LOOP: for i0/i1/i2 over reverted horizon values
-      END_PARALLEL_LOOP;  
+      END_LOOP;  
 #ifdef __CUDACC__
       gpu_grid.sync();
 #endif
@@ -173,7 +173,7 @@ __device__
     //printf("radii: %f, %f\n", commondata->min_radius_wrt_grid_center, commondata->max_radius_wrt_grid_center);
     //printf("\nBESTOVERSTEP: %f\n", best_overstep); 
     if (best_overstep != 0.0 && fabs(M_irr_orig - min_Theta_Linf_times_M) / M_irr_orig > 5e-5) {
-      PARALLEL_LOOP(i0, NGHOSTS, NGHOSTS+1, i1, 0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2) {
+      LOOP("omp parallel for", i0, NGHOSTS, NGHOSTS+1, i1, 0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2) {
         const int idx3 = IDX3(i0, i1, i2);
         // Perform linear extrapolation to compute an overstep for h(theta, phi).
         const REAL y_prev = commondata->h_p[IDX3(i0, i1, i2)], y_curr = in_gfs[IDX4(HHGF, i0, i1, i2)];
@@ -184,7 +184,7 @@ __device__
         // Update v(theta, phi) to reset time dynamics.
         in_gfs[IDX4(VVGF, i0, i1, i2)] = commondata->eta_damping * in_gfs[IDX4(HHGF, i0, i1, i2)];
       } // END LOOP: for i0/i1/i2 over grid interior
-      END_PARALLEL_LOOP; 
+      END_LOOP; 
 #ifdef __CUDACC__
       gpu_grid.sync();
 #endif
@@ -207,10 +207,10 @@ __device__
 #endif
 
     // Reset the stored horizon guess h_p and its time t_p.
-    PARALLEL_LOOP(i0, NGHOSTS, NGHOSTS+1, i1, 0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2) {
+    LOOP("omp parallel for", i0, NGHOSTS, NGHOSTS+1, i1, 0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2) {
       commondata->h_p[IDX3(i0, i1, i2)] = 0.0; //
     } //END LOOP: i0/i1/i2 over all gridpoints 
-    END_PARALLEL_LOOP; 
+    END_LOOP; 
 #ifdef __CUDACC__
     gpu_grid.sync();
     CUDA_ONE_THREAD(gpu_grid) {
@@ -230,10 +230,10 @@ __device__
   gpu_grid.sync();
 #endif
   if (commondata->nn % relax_every_nn == 0) {
-    PARALLEL_LOOP(i0, NGHOSTS, NGHOSTS+1, i1, 0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2) {
+    LOOP("omp parallel for", i0, NGHOSTS, NGHOSTS+1, i1, 0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2) {
       commondata->h_p[IDX3(i0, i1, i2)] = in_gfs[IDX4pt(HHGF, IDX3(i0, i1, i2))];
     } // END LOOP: i0/i1/i2 over all gridpoints
-    END_PARALLEL_LOOP; 
+    END_LOOP; 
 #ifdef __CUDACC__
     gpu_grid.sync();
     CUDA_ONE_THREAD(gpu_grid) {

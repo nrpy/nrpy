@@ -509,9 +509,9 @@ const int stride0 = blockDim.x * gridDim.x; \
             prefunc = r"""
 #ifdef __CUDACC__
 #define LOOP_ALL_GFS_GPS(ii) \
-PARALLEL_1D_LOOP((ii), 0, params->Nxx_plus_2NGHOSTS0*params->Nxx_plus_2NGHOSTS1*params->Nxx_plus_2NGHOSTS2*NUM_EVOL_GFS)
+LOOP((ii), 0, params->Nxx_plus_2NGHOSTS0*params->Nxx_plus_2NGHOSTS1*params->Nxx_plus_2NGHOSTS2*NUM_EVOL_GFS)
 
-#define END_LOOP_ALL_GFS_GPS END_PARALLEL_1D_LOOP
+#define END_LOOP_ALL_GFS_GPS END_LOOP
 #else
 #define LOOP_ALL_GFS_GPS(ii) \
 _Pragma("omp parallel for simd") \

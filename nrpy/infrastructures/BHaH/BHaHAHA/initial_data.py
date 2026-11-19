@@ -38,10 +38,10 @@ void set_initial_data(commondata_struct *restrict commondata, griddata_struct *r
   const int NUM_THETA = Nxx1;
   if (commondata->use_coarse_horizon) {
     const int num_dst_pts = Nxx1 * Nxx2;
-    PARALLEL_2D_LOOP(i1, NGHOSTS, Nxx1 + NGHOSTS, i2, NGHOSTS, Nxx2 + NGHOSTS) {
+    LOOP("omp parallel for", i1, NGHOSTS, Nxx1 + NGHOSTS, i2, NGHOSTS, Nxx2 + NGHOSTS) {
           dst_pts[IDX2(i1 - NGHOSTS, i2 - NGHOSTS)][0] = griddata->xx[1][i1];
           dst_pts[IDX2(i1 - NGHOSTS, i2 - NGHOSTS)][1] = griddata->xx[2][i2];
-    } END_PARALLEL_2D_LOOP;
+    } END_LOOP;
       // Choosing an NGHOSTS stencil half-width significantly speeds up BHaHAHA finds.
 
 #ifdef __CUDACC__
@@ -62,7 +62,7 @@ void set_initial_data(commondata_struct *restrict commondata, griddata_struct *r
   const REAL times[3] = {commondata->bhahaha_params_and_data->t_m1, //
                          commondata->bhahaha_params_and_data->t_m2, //
                          commondata->bhahaha_params_and_data->t_m3};
-  PARALLEL_LOOP(
+  LOOP("omp parallel for",
            i0, NGHOSTS, Nxx0 + NGHOSTS,   // Loop over radial grid points
            i1, NGHOSTS, Nxx1 + NGHOSTS,   // Loop over polar grid points
            i2, NGHOSTS, Nxx2 + NGHOSTS) { // Loop over azimuthal grid points
@@ -88,7 +88,7 @@ void set_initial_data(commondata_struct *restrict commondata, griddata_struct *r
     //  so that partial_t h = VVGF - eta * HHGF = 0 at t=0. Otherwise we get really ugly dynamics.
     griddata[grid].gridfuncs.y_n_gfs[IDX4(VVGF, i0, i1, i2)] = eta_damping * griddata[grid].gridfuncs.y_n_gfs[IDX4(HHGF, i0, i1, i2)];
   } // END LOOP over all gridpoints
-  END_PARALLEL_LOOP; 
+  END_LOOP; 
 
 #ifdef __CUDACC__
   gpu_grid.sync();

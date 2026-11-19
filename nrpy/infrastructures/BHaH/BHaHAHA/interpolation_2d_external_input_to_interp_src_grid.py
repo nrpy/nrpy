@@ -123,7 +123,7 @@ __device__
   if (commondata->bhahaha_params_and_data->r_min_external_input == 0)
     i0_min_shift = NGHOSTS;
 #ifdef __CUDACC__
-  PARALLEL_LOOP(ir, i0_min_shift, dst_Nxx_plus_2NGHOSTS0, itheta, NGHOSTS, dst_Nxx1 + NGHOSTS, iphi, NGHOSTS, dst_Nxx2 + NGHOSTS) {
+  LOOP(ir, i0_min_shift, dst_Nxx_plus_2NGHOSTS0, itheta, NGHOSTS, dst_Nxx1 + NGHOSTS, iphi, NGHOSTS, dst_Nxx2 + NGHOSTS) {
     const REAL phi_dst = commondata->interp_src_r_theta_phi[2][iphi];
 #else
 #pragma omp parallel for
@@ -234,7 +234,7 @@ __device__
   } // END LOOP: ir over radial shells
   #else
   } // END LOOP: (ir, itheta, iphi) over (radial shells, destination theta, destination phi)
-  END_PARALLEL_LOOP;
+  END_LOOP;
   #endif
 
   return;

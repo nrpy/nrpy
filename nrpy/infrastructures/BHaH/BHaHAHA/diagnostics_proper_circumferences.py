@@ -229,7 +229,7 @@ __device__
     // 2. sqrt(q_{phi phi}), stored to metric_data_gfs[IDX4(1,...)] at each point (theta, phi).
     // Notice we do clever indexing to ensure this 2D computation stays within the memory bounds of (3D) metric_data_gfs.
 #ifdef __CUDACC__
-    PARALLEL_2D_LOOP(i1, NGHOSTS, Nxx_plus_2NGHOSTS1 - NGHOSTS, i2, NGHOSTS, Nxx_plus_2NGHOSTS2 - NGHOSTS) {
+    LOOP(i1, NGHOSTS, Nxx_plus_2NGHOSTS1 - NGHOSTS, i2, NGHOSTS, Nxx_plus_2NGHOSTS2 - NGHOSTS) {
       MAYBE_UNUSED const REAL xx2 = xx[2][i2]; // Phi coordinate at index i2.
       MAYBE_UNUSED const REAL xx1 = xx[1][i1]; // Theta coordinate at index i1.
 #else
@@ -257,8 +257,8 @@ __device__
       } // END LOOP: for i1 over theta points on the horizon surface 
     } // END LOOP: for i2 over phi points on the horizon surface
 #else
-    } // END LOOP: cuda (i1, i2) over (theta, phi) points on the horizon surface
-    END_PARALLEL_2D_LOOP;
+    } // END LOOP: (i1, i2) over (theta, phi) points on the horizon surface
+    END_LOOP;
     gpu_grid.sync();
 #endif
 
@@ -270,43 +270,34 @@ __device__
       const bc_info_struct *bc_info = &bcstruct->bc_info;
 
       // Apply boundary conditions at inner boundary points for the selected gridfunctions.
-#ifdef __CUDACC__
-      PARALLEL_2D_LOOP(pt, 0, bc_info->num_inner_boundary_points, which_gf, 0, 2) {
-#else
-#pragma omp parallel for collapse(2)
-      for (int which_gf = 0; which_gf < 2; which_gf++) {
-        for (int pt = 0; pt < bc_info->num_inner_boundary_points; pt++) {
-#endif
-          const int dstpt = bcstruct->inner_bc_array[pt].dstpt; // Destination point index.
-          const int srcpt = bcstruct->inner_bc_array[pt].srcpt; // Source point index for copying.
+      LOOP("omp parallel for collapse(2)", pt, 0, bc_info->num_inner_boundary_points, which_gf, 0, 2) {
+        const int dstpt = bcstruct->inner_bc_array[pt].dstpt; // Destination point index.
+        const int srcpt = bcstruct->inner_bc_array[pt].srcpt; // Source point index for copying.
 
-          // Extract the i0, i1, and i2 indices from dstpt and srcpt.
-          //  -> idx3 = i + Nx0*(j + Nx1*k)
-          //  -> i = mod(idx3, Nx0)
-          //   tmp = (idx3-i)/Nx0
-          //  -> j = mod(tmp, Nx1)
-          //  -> k = (tmp-j)/Nx1
+        // Extract the i0, i1, and i2 indices from dstpt and srcpt.
+        //  -> idx3 = i + Nx0*(j + Nx1*k)
+        //  -> i = mod(idx3, Nx0)
+        //   tmp = (idx3-i)/Nx0
+        //  -> j = mod(tmp, Nx1)
+        //  -> k = (tmp-j)/Nx1
 
-          const int dst_i0 = dstpt % Nxx_plus_2NGHOSTS0;
-          const int dsttmp = (dstpt - dst_i0) / Nxx_plus_2NGHOSTS0;
-          const int dst_i1 = dsttmp % Nxx_plus_2NGHOSTS1;
-          const int dst_i2 = (dsttmp - dst_i1) / Nxx_plus_2NGHOSTS1;
+        const int dst_i0 = dstpt % Nxx_plus_2NGHOSTS0;
+        const int dsttmp = (dstpt - dst_i0) / Nxx_plus_2NGHOSTS0;
+        const int dst_i1 = dsttmp % Nxx_plus_2NGHOSTS1;
+        const int dst_i2 = (dsttmp - dst_i1) / Nxx_plus_2NGHOSTS1;
 
-          const int src_i0 = srcpt % Nxx_plus_2NGHOSTS0;
-          const int srctmp = (srcpt - src_i0) / Nxx_plus_2NGHOSTS0;
-          const int src_i1 = srctmp % Nxx_plus_2NGHOSTS1;
-          const int src_i2 = (srctmp - src_i1) / Nxx_plus_2NGHOSTS1;
+        const int src_i0 = srcpt % Nxx_plus_2NGHOSTS0;
+        const int srctmp = (srcpt - src_i0) / Nxx_plus_2NGHOSTS0;
+        const int src_i1 = srctmp % Nxx_plus_2NGHOSTS1;
+        const int src_i2 = (srctmp - src_i1) / Nxx_plus_2NGHOSTS1;
 
-          // Apply boundary condition if at the radial interior point (i0 == NGHOSTS).
-          if (dst_i0 == NGHOSTS) {
+        // Apply boundary condition if at the radial interior point (i0 == NGHOSTS).
+        if (dst_i0 == NGHOSTS) {
             metric_data_gfs[IDX4pt(which_gf, 0) + IDX2(dst_i1, dst_i2)] = metric_data_gfs[IDX4pt(which_gf, 0) + IDX2(src_i1, src_i2)];
-          }
-      #ifndef __CUDACC__
-        } // END LOOP: for pt over inner boundary points
-      } // END LOOP: for which_gf over gridfunctions
-      #else
-      } // END LOOP: cuda pt, which gf over gridfunctions 
-      END_PARALLEL_2D_LOOP;
+        }
+      } // END LOOP: (pt, which_gf) over (inner boundary points, gridfunctions) 
+      END_LOOP;
+      #ifdef __CUDACC__
       gpu_grid.sync();
       #endif
     } // END LOOP: apply inner boundary condtitions to circumference metric data  
@@ -343,11 +334,11 @@ __device__
   // Equatorial (xy-plane) circumference first
   {
     // Initialize destination points along the equator (theta = pi/2) for interpolation.
-    PARALLEL_1D_LOOP(i2, 0, N_angle) { 
+    LOOP("omp parallel for", i2, 0, N_angle) { 
       dst_pts[i2][0] = M_PI / 2;                                   // Equator: theta = pi/2.
       dst_pts[i2][1] = -M_PI + ((REAL)i2 + (1.0 / 2.0)) * d_angle; // Equator: phi = [-pi, pi].
     } // END LOOP: i2 over phi angles 
-    END_PARALLEL_1D_LOOP; 
+    END_LOOP; 
 
     // Interpolate sqrt(q_{phi phi}) values onto the equator points to compute the circumference;
     //   note that sqrt(q_{phi phi}) is stored in metric_data_gfs[IDX4(1,...)]
@@ -389,7 +380,7 @@ __device__
   // Polar (xz-plane) circumference next
   {
     // Initialize destination points along the xz-plane for interpolation.
-  PARALLEL_1D_LOOP(i2, 0, N_angle) {
+  LOOP("omp parallel for", i2, 0, N_angle) {
       if (i2 < N_angle / 2) {
         // First half: Theta from 0 to pi, phi = 0
         dst_pts[i2][0] = ((REAL)i2 + 0.5) * (M_PI / ((REAL)(N_angle) / 2.0));
@@ -400,7 +391,7 @@ __device__
         dst_pts[i2][1] = -M_PI; // phi spans from [-pi, pi), so instead of interpolating at phi=pi, must interpolate at phi=-pi.
       } // END IF: theta is going from 0 to pi or vice-versa.
     } // END LOOP: for i2 over angle samples
-    END_PARALLEL_1D_LOOP; 
+    END_LOOP; 
 
     // Interpolate sqrt(q_{theta theta}) values onto the polar (xz-plane) points to compute the circumference;
     //   note that sqrt(q_{theta theta}) is stored in metric_data_gfs[IDX4(0,...)]
@@ -442,7 +433,7 @@ __device__
   // Polar (yz-plane) circumference next
   {
     // Initialize destination points along the yz-plane for interpolation.
-    PARALLEL_1D_LOOP(i2, 0, N_angle) {
+    LOOP("omp parallel for", i2, 0, N_angle) {
       if (i2 < N_angle / 2) {
         // First half: Theta from 0 to pi, phi = pi/2
         dst_pts[i2][0] = ((REAL)i2 + 0.5) * (M_PI / ((REAL)(N_angle) / 2.0));
@@ -453,7 +444,7 @@ __device__
         dst_pts[i2][1] = -M_PI / 2.0;
       } // END IF: theta is going from 0 to pi or vice-versa.
     } // END LOOP: for i2 over angle samples
-    END_PARALLEL_1D_LOOP;
+    END_LOOP;
 
     // Interpolate sqrt(q_{theta theta}) values onto the polar (yz-plane) points to compute the circumference;
     //   note that sqrt(q_{theta theta}) is stored in metric_data_gfs[IDX4(0,...)]

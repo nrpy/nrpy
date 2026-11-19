@@ -46,7 +46,7 @@ __device__
   const bc_info_struct *bc_info = &bcstruct->bc_info;
 
 #ifdef __CUDACC__
-  PARALLEL_2D_LOOP(pt, 0, bc_info->num_inner_boundary_points, which_gf, 0, NUM_EVOL_GFS) {
+  LOOP(pt, 0, bc_info->num_inner_boundary_points, which_gf, 0, NUM_EVOL_GFS) {
     const int parity_idx = evol_gf_parity[which_gf];
     REAL *restrict gf = &gfs[IDX4pt(which_gf, 0)];
 #else
@@ -72,8 +72,8 @@ __device__
     } // END LOOP: for pt over inner boundary points
   } // END LOOP: for which_gf over evolution gridfunctions
 #else
-  } // END LOOP: cuda pt, which_gf over inner boundary points, evolution gridfunctions
-  END_PARALLEL_2D_LOOP;
+  } // END LOOP: pt, which_gf over inner boundary points, evolution gridfunctions
+  END_LOOP;
 #endif
 """
     cfc.register_CFunction(

@@ -232,43 +232,32 @@ static void apply_inner_bc_for_selected_gfs(bc_struct *restrict bcstruct, REAL *
   const int NUM_THETA = Nxx_plus_2NGHOSTS1; // Needed for IDX2
 
   // Apply boundary conditions at inner boundary points for the selected gridfunctions.
-#ifdef __CUDACC__
-  PARALLEL_2D_LOOP(pt, 0, bc_info->num_inner_boundary_points, gf_idx, 0, num_gfs) {
-#else
-#pragma omp parallel for collapse(2)
-  for (int gf_idx = 0; gf_idx < num_gfs; gf_idx++) {
-    for (int pt = 0; pt < bc_info->num_inner_boundary_points; pt++) {
-#endif
-      const int which_gf = which_gfs[gf_idx];
-      const int dstpt = bcstruct->inner_bc_array[pt].dstpt; // Destination point index.
-      const int srcpt = bcstruct->inner_bc_array[pt].srcpt; // Source point index for copying.
+  LOOP("omp parallel for collapse(2)", pt, 0, bc_info->num_inner_boundary_points, gf_idx, 0, num_gfs) {
+    const int which_gf = which_gfs[gf_idx];
+    const int dstpt = bcstruct->inner_bc_array[pt].dstpt; // Destination point index.
+    const int srcpt = bcstruct->inner_bc_array[pt].srcpt; // Source point index for copying.
 
-      // Extract the i0, i1, and i2 indices from dstpt and srcpt.
-      //  -> idx3 = i + Nx0*(j + Nx1*k)
-      //  -> i = mod(idx3, Nx0)
-      //   tmp = (idx3-i)/Nx0
-      //  -> j = mod(tmp, Nx1)
-      //  -> k = (tmp-j)/Nx1
-      const int dst_i0 = dstpt % Nxx_plus_2NGHOSTS0;
-      const int dsttmp = (dstpt - dst_i0) / Nxx_plus_2NGHOSTS0;
-      const int dst_i1 = dsttmp % Nxx_plus_2NGHOSTS1;
-      const int dst_i2 = (dsttmp - dst_i1) / Nxx_plus_2NGHOSTS1;
+    // Extract the i0, i1, and i2 indices from dstpt and srcpt.
+    //  -> idx3 = i + Nx0*(j + Nx1*k)
+    //  -> i = mod(idx3, Nx0)
+    //   tmp = (idx3-i)/Nx0
+    //  -> j = mod(tmp, Nx1)
+    //  -> k = (tmp-j)/Nx1
+    const int dst_i0 = dstpt % Nxx_plus_2NGHOSTS0;
+    const int dsttmp = (dstpt - dst_i0) / Nxx_plus_2NGHOSTS0;
+    const int dst_i1 = dsttmp % Nxx_plus_2NGHOSTS1;
+    const int dst_i2 = (dsttmp - dst_i1) / Nxx_plus_2NGHOSTS1;
 
-      const int src_i0 = srcpt % Nxx_plus_2NGHOSTS0;
-      const int srctmp = (srcpt - src_i0) / Nxx_plus_2NGHOSTS0;
-      const int src_i1 = srctmp % Nxx_plus_2NGHOSTS1;
-      const int src_i2 = (srctmp - src_i1) / Nxx_plus_2NGHOSTS1;
+    const int src_i0 = srcpt % Nxx_plus_2NGHOSTS0;
+    const int srctmp = (srcpt - src_i0) / Nxx_plus_2NGHOSTS0;
+    const int src_i1 = srctmp % Nxx_plus_2NGHOSTS1;
+    const int src_i2 = (srctmp - src_i1) / Nxx_plus_2NGHOSTS1;
 
-      if (dst_i0 == NGHOSTS) {
-        metric_data_gfs[IDX4pt(which_gf, 0) + IDX2(dst_i1, dst_i2)] = metric_data_gfs[IDX4pt(which_gf, 0) + IDX2(src_i1, src_i2)];
-      }
-#ifndef __CUDACC__
-    } // END LOOP: for pt over inner boundary points
-  } // END LOOP: for which_gf over gridfunctions
-#else
-  } // END LOOP: which_gf over gridfunctions and pt over boundary points
-  END_PARALLEL_2D_LOOP; 
-#endif
+    if (dst_i0 == NGHOSTS) {
+      metric_data_gfs[IDX4pt(which_gf, 0) + IDX2(dst_i1, dst_i2)] = metric_data_gfs[IDX4pt(which_gf, 0) + IDX2(src_i1, src_i2)];
+    }
+  } // END LOOP: (pt, which_gf) over (boundary points, gridfunctions)
+  END_LOOP; 
 } // END FUNCTION: apply_inner_bc_for_selected_gfs
 
 // ---------- small vector & math helpers (pure C) ----------
@@ -404,7 +393,7 @@ __device__
     // 3. q_{theta phi},       stored to metric_data_gfs[IDX4(2,...)]. Keep sign; no sqrt.
     // Clever IDX math ensures this 2D computation stays within the memory bounds of the 3D allocation.
 #ifdef __CUDACC__
-    PARALLEL_2D_LOOP(i1, NGHOSTS, Nxx_plus_2NGHOSTS1 - NGHOSTS, i2, NGHOSTS, Nxx_plus_2NGHOSTS2 - NGHOSTS) {
+    LOOP(i1, NGHOSTS, Nxx_plus_2NGHOSTS1 - NGHOSTS, i2, NGHOSTS, Nxx_plus_2NGHOSTS2 - NGHOSTS) {
       MAYBE_UNUSED const REAL xx2 = xx[2][i2]; // Phi coordinate at index i2.
       MAYBE_UNUSED const REAL xx1 = xx[1][i1]; // Theta coordinate at index i1.
 #else
@@ -432,7 +421,7 @@ __device__
     } // END LOOP: for i2 over phi points on the horizon surface
 #else
     } // END LOOP: loop (i1, i2) over (theta, phi) points on horizon surface
-    END_PARALLEL_2D_LOOP; 
+    END_LOOP; 
 #endif
 
     // Apply inner boundary conditions to q-metric gridfunctions sqrt(qtt), sqrt(qpp), and qtp:
@@ -495,7 +484,7 @@ __device__
   // This avoids any finite differencing of angles and eliminates branch cuts.
   // ================================================================
 #ifdef __CUDACC__
-  PARALLEL_2D_LOOP(i1, NGHOSTS, Nxx_plus_2NGHOSTS1 - NGHOSTS, i2, NGHOSTS, Nxx_plus_2NGHOSTS2 - NGHOSTS) {
+  LOOP(i1, NGHOSTS, Nxx_plus_2NGHOSTS1 - NGHOSTS, i2, NGHOSTS, Nxx_plus_2NGHOSTS2 - NGHOSTS) {
     const REAL phi_c = griddata[grid].xx[2][i2];
     const REAL sinph = sin(phi_c), cosph = cos(phi_c);
 #else
@@ -557,7 +546,7 @@ __device__
   } // END LOOP: for i2 over phi
 #else
   } // END LOOP: loop (i1, i2) over (theta, phi)
-  END_PARALLEL_2D_LOOP;
+  END_LOOP;
 #endif
 
   // Apply inner boundary conditions to the newly computed scalar integrands f_eq (which_gf=3)
@@ -581,21 +570,14 @@ __device__
   //   Convert to (theta, phi), interpolate precomputed scalar integrand, and integrate.
   // ================================================================
   // #pragma omp parallel for // <- N_angle ~64 => thread creation/destruction makes OMP SLOWER
-#ifdef __CUDACC__
-  PARALLEL_1D_LOOP(i, 0, N_angle)
-#else
-  for (int i = 0; i < N_angle; i++)
-#endif
-  {
+  LOOP(i, 0, N_angle) {
     const REAL alpha = -M_PI + ((REAL)i + 0.5) * d_alpha;
     REAL rvec[3] = {cos(alpha) * e1[0] + sin(alpha) * e2[0], cos(alpha) * e1[1] + sin(alpha) * e2[1], cos(alpha) * e1[2] + sin(alpha) * e2[2]};
     cart_to_sph(rvec, &theta[i], &phi[i]);
     dst_pts[i][0] = theta[i];
     dst_pts[i][1] = phi[i];
   } // END LOOP: for i over alpha: cell-centered sampling 2 pi across N_angle points
-#ifdef __CUDACC__
-  END_PARALLEL_1D_LOOP;
-#endif
+  END_LOOP;
 
   {
     // Interpolate precomputed equator integrand f_eq onto the alpha-midpoints.
@@ -615,21 +597,14 @@ __device__
   //   Proceed as above.
   // ================================================================
   // #pragma omp parallel for reduction(+ : sum) // <- N_angle ~64 => thread creation/destruction makes OMP SLOWER
-#ifdef __CUDACC__
-  PARALLEL_1D_LOOP(i, 0, N_angle)
-#else
-  for (int i = 0; i < N_angle; i++)
-#endif
-  {
+  LOOP(i, 0, N_angle) {
     const REAL alpha = -M_PI + ((REAL)i + 0.5) * d_alpha;
     REAL rvec[3] = {cos(alpha) * s[0] + sin(alpha) * e1[0], cos(alpha) * s[1] + sin(alpha) * e1[1], cos(alpha) * s[2] + sin(alpha) * e1[2]};
     cart_to_sph(rvec, &theta[i], &phi[i]);
     dst_pts[i][0] = theta[i];
     dst_pts[i][1] = phi[i];
   } // END LOOP: for i over alpha: cell-centered sampling 2 pi across N_angle points
-#ifdef __CUDACC__
-  END_PARALLEL_LOOP;
-#endif
+  END_LOOP;
 
   {
     // Interpolate precomputed polar integrand f_pol onto the alpha-midpoints.

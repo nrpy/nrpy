@@ -172,20 +172,20 @@ void initialize_and_interpolate(commondata_struct *restrict commondata)
     const REAL xxmin2 = -M_PI;
   
     // Initialize radial coordinates by copying from external input.
-    PARALLEL_1D_LOOP(j, 0, Nxx_plus_2NGHOSTS0) {
+    LOOP(j, 0, Nxx_plus_2NGHOSTS0) {
       commondata->interp_src_r_theta_phi[0][j] = commondata->external_input_r_theta_phi[0][j];
     } 
-    END_PARALLEL_1D_LOOP;
+    END_LOOP;
     // Initialize theta coordinates with cell-centered values.
-    PARALLEL_1D_LOOP(j, 0, Nxx_plus_2NGHOSTS1) {
+    LOOP(j, 0, Nxx_plus_2NGHOSTS1) {
       commondata->interp_src_r_theta_phi[1][j] = xxmin1 + ((REAL)(j - NGHOSTS) + (1.0 / 2.0)) * commondata->interp_src_dxx1;
     } 
-    END_PARALLEL_1D_LOOP;
+    END_LOOP;
     // Initialize phi coordinates with cell-centered values.
-    PARALLEL_1D_LOOP(j, 0, Nxx_plus_2NGHOSTS2) {
+    LOOP(j, 0, Nxx_plus_2NGHOSTS2) {
       commondata->interp_src_r_theta_phi[2][j] = xxmin2 + ((REAL)(j - NGHOSTS) + (1.0 / 2.0)) * commondata->interp_src_dxx2;
     } 
-    END_PARALLEL_1D_LOOP;
+    END_LOOP;
   } // END BLOCK: Step 2 initialize interpolation-source coordinate arrays
 #ifdef __CUDACC__
   gpu_grid.sync();
@@ -211,7 +211,7 @@ void initialize_and_interpolate(commondata_struct *restrict commondata)
     i0_min_shift = NGHOSTS;
 
 #ifdef __CUDACC__
-    PARALLEL_LOOP(i0, i0_min_shift, Nxx_plus_2NGHOSTS0, i1, NGHOSTS, Nxx_plus_2NGHOSTS1 - NGHOSTS, i2, NGHOSTS, Nxx_plus_2NGHOSTS2 - NGHOSTS) {
+    LOOP(i0, i0_min_shift, Nxx_plus_2NGHOSTS0, i1, NGHOSTS, Nxx_plus_2NGHOSTS1 - NGHOSTS, i2, NGHOSTS, Nxx_plus_2NGHOSTS2 - NGHOSTS) {
       MAYBE_UNUSED const REAL xx2 = r_theta_phi[2][i2];
       MAYBE_UNUSED const REAL xx1 = r_theta_phi[1][i1];
       MAYBE_UNUSED const REAL xx0 = r_theta_phi[0][i0];
@@ -255,7 +255,7 @@ void initialize_and_interpolate(commondata_struct *restrict commondata)
     } // END LOOP: for i2 over phi points in the interpolation-source grid
 #else
     } //END LOOP: (i0, i1, i2) over (radial, theta, phi) points in the interpolation-source grid
-    END_PARALLEL_LOOP;
+    END_LOOP;
 #endif
   } // END BLOCK: Step 4 transfer interpolated data into interpolation-source gridfunctions.
 } // END FUNCTION: initialize_and_interpolate
@@ -309,7 +309,7 @@ void apply_bcs_interp_src(commondata_struct *restrict commondata, bc_struct *res
       case SRC_HDD11GF:
       case SRC_HDD12GF:
       case SRC_HDD22GF: {
-        PARALLEL_1D_LOOP(pt, 0, bc_info->num_inner_boundary_points) {
+        LOOP("omp for", pt, 0, bc_info->num_inner_boundary_points) {
           const int dstpt = interp_src_bcstruct->inner_bc_array[pt].dstpt;
           const int srcpt = interp_src_bcstruct->inner_bc_array[pt].srcpt;
 
@@ -317,7 +317,7 @@ void apply_bcs_interp_src(commondata_struct *restrict commondata, bc_struct *res
           commondata->interp_src_gfs[IDX4pt(which_gf, dstpt)] =
               interp_src_bcstruct->inner_bc_array[pt].parity[interp_src_gf_parity[which_gf]] * commondata->interp_src_gfs[IDX4pt(which_gf, srcpt)];
         } // END LOOP: pt over inner boundary points
-        END_PARALLEL_1D_LOOP;
+        END_LOOP;
         break;
       } // END BLOCK: selected gridfunction case with inner boundary updates
       default:
@@ -346,26 +346,15 @@ void apply_bcs_interp_src(commondata_struct *restrict commondata, bc_struct *res
 
     // Step 4.b: Apply boundary conditions across all grid functions and boundary points.
     //FIXME: Updated version in nrpy main
-#ifdef __CUDACC__
-    PARALLEL_2D_LOOP(pt, 0, bc_info->num_inner_boundary_points, which_gf, 0, NUM_INTERP_SRC_GFS) {
-#else
-#pragma omp parallel for collapse(2)
-    for (int which_gf = 0; which_gf < NUM_INTERP_SRC_GFS; which_gf++) {
-      for (int pt = 0; pt < bc_info->num_inner_boundary_points; pt++) {
-#endif        
+    LOOP("omp parallel for collapse(2)", pt, 0, bc_info->num_inner_boundary_points, which_gf, 0, NUM_INTERP_SRC_GFS) {
         const int dstpt = interp_src_bcstruct->inner_bc_array[pt].dstpt;
         const int srcpt = interp_src_bcstruct->inner_bc_array[pt].srcpt;
 
         // Apply boundary condition with parity correction for derivative calculations.
         commondata->interp_src_gfs[IDX4pt(which_gf, dstpt)] =
             interp_src_bcstruct->inner_bc_array[pt].parity[interp_src_gf_parity[which_gf]] * commondata->interp_src_gfs[IDX4pt(which_gf, srcpt)];
-#ifndef __CUDACC__
-      } // END LOOP: for pt over inner boundary points
-    } // END LOOP: for which_gf over gridfunctions
-#else
     } // END LOOP: (pt, which_gf) over (inner boundary points, gridfunctions)
-    END_PARALLEL_2D_LOOP;
-#endif
+    END_LOOP;
   } // END BLOCK: Step 4 enforce boundary conditions on all interpolation-source gridfunctions
 } // END FUNCTION: apply_bcs_interp_src
 

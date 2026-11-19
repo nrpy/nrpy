@@ -145,7 +145,7 @@ void initialize_transform_and_rescale(commondata_struct *restrict commondata)
   int i0_min_shift = 0;
   if (bhahaha_params_and_data->r_min_external_input == 0)
     i0_min_shift = NGHOSTS;
-  PARALLEL_LOOP(
+  LOOP("omp parallel for",
            i0, 0, bhahaha_params_and_data->Nr_external_input, //
            i1, 0, commondata->external_input_Nxx1,            //
            i2, 0, commondata->external_input_Nxx2) 
@@ -154,7 +154,7 @@ void initialize_transform_and_rescale(commondata_struct *restrict commondata)
       external_input_gfs[EX_IDX4(gf, i0 + i0_min_shift, i1 + NGHOSTS, i2 + NGHOSTS)] = external_input_gfs_no_gzs[EX_NOGZ_IDX4(gf, i0, i1, i2)];
     }
   } // END LOOP: idx over external input grid points
-  END_PARALLEL_LOOP;
+  END_LOOP;
 
   {
     const int Nxx_plus_2NGHOSTS0 = commondata->external_input_Nxx_plus_2NGHOSTS0;
@@ -166,18 +166,18 @@ void initialize_transform_and_rescale(commondata_struct *restrict commondata)
     const REAL xxmin1 = 0.0;
     const REAL xxmin2 = -M_PI;
 
-    PARALLEL_1D_LOOP(j, 0, Nxx_plus_2NGHOSTS0) {
+    LOOP(j, 0, Nxx_plus_2NGHOSTS0) {
       commondata->external_input_r_theta_phi[0][j] = xxmin0 + ((REAL)(j - NGHOSTS) + (1.0 / 2.0)) * commondata->external_input_dxx0;
     } 
-    END_PARALLEL_1D_LOOP;
-    PARALLEL_1D_LOOP(j, 0, Nxx_plus_2NGHOSTS1) {
+    END_LOOP;
+    LOOP(j, 0, Nxx_plus_2NGHOSTS1) {
       commondata->external_input_r_theta_phi[1][j] = xxmin1 + ((REAL)(j - NGHOSTS) + (1.0 / 2.0)) * commondata->external_input_dxx1;
     } 
-    END_PARALLEL_1D_LOOP;
-    PARALLEL_1D_LOOP(j, 0, Nxx_plus_2NGHOSTS2) {
+    END_LOOP;
+    LOOP(j, 0, Nxx_plus_2NGHOSTS2) {
       commondata->external_input_r_theta_phi[2][j] = xxmin2 + ((REAL)(j - NGHOSTS) + (1.0 / 2.0)) * commondata->external_input_dxx2;
     } 
-    END_PARALLEL_1D_LOOP;
+    END_LOOP;
   } // END BLOCK: setting up coordinate arrays
 
 #ifdef __CUDACC__
@@ -199,7 +199,7 @@ void initialize_transform_and_rescale(commondata_struct *restrict commondata)
 
       // Step 4.b: Metric components: basis transform from Cartesian to Spherical & convert ADM->rescaled BSSN.
 #ifdef __CUDACC__
-    PARALLEL_LOOP(i0, i0_min_shift, commondata->external_input_Nxx_plus_2NGHOSTS0, 
+    LOOP(i0, i0_min_shift, commondata->external_input_Nxx_plus_2NGHOSTS0, 
                   i1, NGHOSTS, commondata->external_input_Nxx1 + NGHOSTS,  // 
                   i2, NGHOSTS, commondata->external_input_Nxx2 + NGHOSTS)  //
     {
@@ -316,7 +316,7 @@ void initialize_transform_and_rescale(commondata_struct *restrict commondata)
     } // END LOOP: for i2 over phi points in the external-input grid
 #else
     } // END LOOP: (i0, i1, i2) over (radial, theta, phi) points in the external-input grid
-    END_PARALLEL_LOOP;
+    END_LOOP;
 #endif
   } // END BLOCK: Step 4 transform Cartesian input data to rescaled spherical BSSN fields
 } // END FUNCTION: transform_and_rescale
@@ -353,28 +353,16 @@ void apply_bcs_external_src(commondata_struct *restrict commondata, bc_struct *r
 
     // Apply inner boundary conditions to all gridfunctions.
     // This involves copying values from source points to destination points with parity corrections.
-#ifdef __CUDACC__
-  PARALLEL_2D_LOOP(pt, 0, bc_info->num_inner_boundary_points, which_gf, 0, NUM_EXT_INPUT_CONFORMAL_GFS) {
-#else
-#pragma omp parallel
-    for (int which_gf = 0; which_gf < NUM_EXT_INPUT_CONFORMAL_GFS; which_gf++) {
-#pragma omp for
-      for (int pt = 0; pt < bc_info->num_inner_boundary_points; pt++) {
-#endif
-        const int dstpt = external_input_bcstruct->inner_bc_array[pt].dstpt;
-        const int srcpt = external_input_bcstruct->inner_bc_array[pt].srcpt;
-        // Apply the boundary condition by copying values from the source point to the destination point,
-        // applying the appropriate parity correction for the gridfunction.
-        commondata->external_input_gfs[IDX4pt(which_gf, dstpt)] =
-            external_input_bcstruct->inner_bc_array[pt].parity[external_input_gf_parity[which_gf]] *
-            commondata->external_input_gfs[IDX4pt(which_gf, srcpt)];
-#ifndef __CUDACC__
-      } // END LOOP: for pt over inner boundary points
-    } // END LOOP: for which_gf over gridfunctions
-#else
+  LOOP("omp parallel for", pt, 0, bc_info->num_inner_boundary_points, which_gf, 0, NUM_EXT_INPUT_CONFORMAL_GFS) {
+    const int dstpt = external_input_bcstruct->inner_bc_array[pt].dstpt;
+    const int srcpt = external_input_bcstruct->inner_bc_array[pt].srcpt;
+    // Apply the boundary condition by copying values from the source point to the destination point,
+    // applying the appropriate parity correction for the gridfunction.
+    commondata->external_input_gfs[IDX4pt(which_gf, dstpt)] =
+        external_input_bcstruct->inner_bc_array[pt].parity[external_input_gf_parity[which_gf]] *
+        commondata->external_input_gfs[IDX4pt(which_gf, srcpt)];
     } // END LOOP: (pt, which_gf) over (inner boundary points, gridfunctions)
-    END_PARALLEL_2D_LOOP; 
-#endif
+    END_LOOP; 
 } // END FUNCTION apply_bcs_external_src
 
 """

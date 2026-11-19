@@ -208,8 +208,56 @@ __device__
     const int offset = -NGHOSTS + ((Nxx_plus_2NGHOSTS0 - i0) - 1);
 
     // Parallelize computations over the angular (x1 and x2) directions to leverage multi-core processing.
-    PARALLEL_2D_LOOP(i1, NGHOSTS, Nxx_plus_2NGHOSTS1 - NGHOSTS, i2, NGHOSTS, Nxx_plus_2NGHOSTS2 - NGHOSTS) {
-      for (int which_gf = 0; which_gf < NUM_INTERP_SRC_GFS; which_gf++) {
+    LOOP("omp parallel for", which_gf, 0, NUM_INTERP_SRC_GFS, i1, NGHOSTS, Nxx_plus_2NGHOSTS1 - NGHOSTS, i2, NGHOSTS, Nxx_plus_2NGHOSTS2 - NGHOSTS) {
+      int base_gf = -1;
+
+      // Map the interpolation source grid function to its corresponding base grid function.
+      switch (which_gf) {
+      case SRC_PARTIAL_D_HDD000GF:
+        base_gf = SRC_HDD00GF;
+        break;
+      case SRC_PARTIAL_D_HDD001GF:
+        base_gf = SRC_HDD01GF;
+        break;
+      case SRC_PARTIAL_D_HDD002GF:
+        base_gf = SRC_HDD02GF;
+        break;
+      case SRC_PARTIAL_D_HDD011GF:
+        base_gf = SRC_HDD11GF;
+        break;
+      case SRC_PARTIAL_D_HDD012GF:
+        base_gf = SRC_HDD12GF;
+        break;
+      case SRC_PARTIAL_D_HDD022GF:
+        base_gf = SRC_HDD22GF;
+        break;
+      case SRC_PARTIAL_D_WW0GF:
+        base_gf = SRC_WWGF;
+        break;
+      default:
+        // Skip processing for undefined grid function indices to maintain data integrity.
+        break;
+      } // END SWITCH: set base_gf
+
+      if (base_gf != -1) {
+        // Compute the radial derivative using the appropriate upwind stencil based on the offset.
+        const REAL partial_x0_f = FD1_arbitrary_upwind_x0_dirn(commondata, &gfs[base_gf * Nxxtot012], i0, i1, i2, offset);
+        // Store the computed derivative in the target grid function array.
+        gfs[IDX4(which_gf, i0, i1, i2)] = partial_x0_f;
+      } // END IF: the derivative gridfunction needs to be set
+    } // END LOOP: which_gf/(i1, i2)  over gridfunctions/(theta, phi) points on the r_max boundary
+    END_LOOP; 
+  } // END LOOP: for i0 over r_max radial ghost-zone layers
+
+  /////////////////////////////////////////////////////////////////
+  // Evaluate partial_r hDD at r = r_min boundary if required
+  if (fill_r_min_ghosts) {
+    // Iterate over the r_min boundary points in the radial (x0) direction.
+    for (int i0 = 0; i0 < NGHOSTS; i0++) {
+      const int offset = NGHOSTS - i0;
+
+      // Parallelize computations over the angular (x1 and x2) directions to leverage multi-core processing.
+      LOOP("omp parallel for", which_gf, 0, NUM_INTERP_SRC_GFS, i1, NGHOSTS, Nxx_plus_2NGHOSTS1 - NGHOSTS, i2, NGHOSTS, Nxx_plus_2NGHOSTS2 - NGHOSTS) {
         int base_gf = -1;
 
         // Map the interpolation source grid function to its corresponding base grid function.
@@ -246,60 +294,8 @@ __device__
           // Store the computed derivative in the target grid function array.
           gfs[IDX4(which_gf, i0, i1, i2)] = partial_x0_f;
         } // END IF: the derivative gridfunction needs to be set
-      } // END LOOP: for which_gf over gridfunctions
-    } // END LOOP: (i1, i2)  over (theta, phi) points on the r_max boundary
-    END_PARALLEL_2D_LOOP; 
-  } // END LOOP: for i0 over r_max radial ghost-zone layers
-
-  /////////////////////////////////////////////////////////////////
-  // Evaluate partial_r hDD at r = r_min boundary if required
-  if (fill_r_min_ghosts) {
-    // Iterate over the r_min boundary points in the radial (x0) direction.
-    for (int i0 = 0; i0 < NGHOSTS; i0++) {
-      const int offset = NGHOSTS - i0;
-
-      // Parallelize computations over the angular (x1 and x2) directions to leverage multi-core processing.
-      PARALLEL_2D_LOOP(i1, NGHOSTS, Nxx_plus_2NGHOSTS1 - NGHOSTS, i2, NGHOSTS, Nxx_plus_2NGHOSTS2 - NGHOSTS) {
-        for (int which_gf = 0; which_gf < NUM_INTERP_SRC_GFS; which_gf++) {
-          int base_gf = -1;
-
-          // Map the interpolation source grid function to its corresponding base grid function.
-          switch (which_gf) {
-          case SRC_PARTIAL_D_HDD000GF:
-            base_gf = SRC_HDD00GF;
-            break;
-          case SRC_PARTIAL_D_HDD001GF:
-            base_gf = SRC_HDD01GF;
-            break;
-          case SRC_PARTIAL_D_HDD002GF:
-            base_gf = SRC_HDD02GF;
-            break;
-          case SRC_PARTIAL_D_HDD011GF:
-            base_gf = SRC_HDD11GF;
-            break;
-          case SRC_PARTIAL_D_HDD012GF:
-            base_gf = SRC_HDD12GF;
-            break;
-          case SRC_PARTIAL_D_HDD022GF:
-            base_gf = SRC_HDD22GF;
-            break;
-          case SRC_PARTIAL_D_WW0GF:
-            base_gf = SRC_WWGF;
-            break;
-          default:
-            // Skip processing for undefined grid function indices to maintain data integrity.
-            break;
-          } // END SWITCH: set base_gf
-
-          if (base_gf != -1) {
-            // Compute the radial derivative using the appropriate upwind stencil based on the offset.
-            const REAL partial_x0_f = FD1_arbitrary_upwind_x0_dirn(commondata, &gfs[base_gf * Nxxtot012], i0, i1, i2, offset);
-            // Store the computed derivative in the target grid function array.
-            gfs[IDX4(which_gf, i0, i1, i2)] = partial_x0_f;
-          } // END IF: the derivative gridfunction needs to be set
-        } // END LOOP: for which_gf over gridfunctions
-      } // END LOOP: (i1, i2) over (theta, phi) points on the r_min boundary
-      END_PARALLEL_2D_LOOP; 
+      } // END LOOP: which_gf/(i1, i2) over gridfunctions/(theta, phi) points on the r_min boundary
+      END_LOOP; 
     } // END LOOP: for i0 over r_min radial ghost-zone layers
   } // END IF: fill_r_min_ghosts requested
 """

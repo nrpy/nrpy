@@ -260,10 +260,10 @@ class ReferenceMetricPrecompute:
             self._defines_parts.append(f"""
 /* {symbol_name}: 1D precompute */
   {{
-    PARALLEL_1D_LOOP(i{ax}, 0, params->Nxx_plus_2NGHOSTS{ax}) {{
+    LOOP(i{ax}, 0, params->Nxx_plus_2NGHOSTS{ax}) {{
       const REAL xx{ax} = x{ax}[i{ax}];
       rfmstruct->{symbol_name}[i{ax}] = {expr_cc};
-    }} END_PARALLEL_LOOP;
+    }} END_LOOP;
   }}
 
 """)

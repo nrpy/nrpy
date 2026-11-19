@@ -151,7 +151,7 @@ __device__
   #endif
 
   // Iterate over theta and phi indices, ignoring ghost zones.
-  PARALLEL_2D_LOOP(itheta, NGHOSTS, dst_Nxx1+NGHOSTS, iphi, NGHOSTS, dst_Nxx2+NGHOSTS) { 
+  LOOP("omp parallel for", itheta, NGHOSTS, dst_Nxx1+NGHOSTS, iphi, NGHOSTS, dst_Nxx2+NGHOSTS) { 
       // Perform interpolation only at radial index i = NGHOSTS.
       const REAL r_dst = dst_radii_aka_src_h_gf[DST_IDX3(NGHOSTS, itheta, iphi)];
       // Calculate the central index for the stencil in the radial direction.
@@ -221,7 +221,7 @@ __device__
       } // END IF: final interpolation
       #endif
   } // End LOOP: (itheta, iphi) over (theta, phi)
-  END_PARALLEL_2D_LOOP; 
+  END_LOOP; 
 """
     postfunc = r"""#pragma GCC reset_options // Reset compiler optimizations after the function
 

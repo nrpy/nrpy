@@ -887,12 +887,7 @@ void set_inner_pts(commondata_struct *restrict commondata, const params_struct *
 #else
   int which_inner = 0;
 #endif
-#ifdef __CUDACC__
-  PARALLEL_LOOP(i0, 0, Nxx_plus_2NGHOSTS0, i1, 0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2) 
-#else
-  LOOP_NOOMP(i0, 0, Nxx_plus_2NGHOSTS0, i1, 0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2) 
-#endif
-  {
+  LOOP(i0, 0, Nxx_plus_2NGHOSTS0, i1, 0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2) {
     const int i0i1i2[3] = {i0, i1, i2};
     if (!IS_IN_GRID_INTERIOR(i0i1i2, Nxx_plus_2NGHOSTS0, Nxx_plus_2NGHOSTS1, Nxx_plus_2NGHOSTS2, NGHOSTS)) {
       REAL x0x1x2_inbounds[3];
@@ -920,9 +915,7 @@ void set_inner_pts(commondata_struct *restrict commondata, const params_struct *
       }
     }
   }
-#ifdef __CUDACC__
-  END_PARALLEL_LOOP;
-#endif
+  END_LOOP;
 }
 
 
@@ -958,12 +951,7 @@ void count_num_inner_pts(commondata_struct *restrict commondata, const params_st
   int num_inner = 0;
 #endif
 
-#ifdef __CUDACC__
-  PARALLEL_LOOP(i0, 0, Nxx_plus_2NGHOSTS0, i1, 0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2)
-#else
-  LOOP_OMP("omp parallel for reduction(+:num_inner)", i0, 0, Nxx_plus_2NGHOSTS0, i1, 0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2)
-#endif
-  {
+  LOOP("omp parallel for reduction(+:num_inner)", i0, 0, Nxx_plus_2NGHOSTS0, i1, 0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2) {
     const int i0i1i2[3] = {i0, i1, i2};
     if (!IS_IN_GRID_INTERIOR(i0i1i2, Nxx_plus_2NGHOSTS0, Nxx_plus_2NGHOSTS1, Nxx_plus_2NGHOSTS2, NGHOSTS)) {
       REAL x0x1x2_inbounds[3];
@@ -984,9 +972,7 @@ void count_num_inner_pts(commondata_struct *restrict commondata, const params_st
       }
     }
   }
-#ifdef __CUDACC__
-  END_PARALLEL_LOOP;
-#endif
+  END_LOOP;
 
   if (commondata->error_flag != BHAHAHA_SUCCESS)
     return;
@@ -1032,16 +1018,9 @@ void set_outer_pts(commondata_struct *restrict commondata, const params_struct *
         const int FACEX0 = (face == 0) - (face == 1); // +1 if face==0 (x0min) ; -1 if face==1 (x0max). Otherwise 0.
         const int FACEX1 = (face == 2) - (face == 3); // +1 if face==2 (x1min) ; -1 if face==3 (x1max). Otherwise 0.
         const int FACEX2 = (face == 4) - (face == 5); // +1 if face==4 (x2min) ; -1 if face==5 (x2max). Otherwise 0.
-#ifdef __CUDACC__
-        PARALLEL_LOOP(i0, bcstruct->bc_info.bc_loop_bounds[which_gz][face][0], bcstruct->bc_info.bc_loop_bounds[which_gz][face][1], i1,
+        LOOP(i0, bcstruct->bc_info.bc_loop_bounds[which_gz][face][0], bcstruct->bc_info.bc_loop_bounds[which_gz][face][1], i1,
                    bcstruct->bc_info.bc_loop_bounds[which_gz][face][2], bcstruct->bc_info.bc_loop_bounds[which_gz][face][3], i2,
-                   bcstruct->bc_info.bc_loop_bounds[which_gz][face][4], bcstruct->bc_info.bc_loop_bounds[which_gz][face][5])
-#else
-        LOOP_NOOMP(i0, bcstruct->bc_info.bc_loop_bounds[which_gz][face][0], bcstruct->bc_info.bc_loop_bounds[which_gz][face][1], i1,
-                   bcstruct->bc_info.bc_loop_bounds[which_gz][face][2], bcstruct->bc_info.bc_loop_bounds[which_gz][face][3], i2,
-                   bcstruct->bc_info.bc_loop_bounds[which_gz][face][4], bcstruct->bc_info.bc_loop_bounds[which_gz][face][5])
-#endif
-        {
+                   bcstruct->bc_info.bc_loop_bounds[which_gz][face][4], bcstruct->bc_info.bc_loop_bounds[which_gz][face][5]) {
           REAL x0x1x2_inbounds[3];
           int i0i1i2_inbounds[3];
           if (EigenCoord_set_x0x1x2_inbounds__i0i1i2_inbounds_single_pt(commondata, bc_params, xx, i0, i1, i2, x0x1x2_inbounds, i0i1i2_inbounds)) {
@@ -1062,9 +1041,7 @@ void set_outer_pts(commondata_struct *restrict commondata, const params_struct *
 #endif
           }
         }
-#ifdef __CUDACC__
-        END_PARALLEL_LOOP;
-#endif
+        END_LOOP;
       } // END LOOP over lower faces
       // UPPER FACE: dirn=0 -> x0max; dirn=1 -> x1max; dirn=2 -> x2max
       {
@@ -1072,16 +1049,9 @@ void set_outer_pts(commondata_struct *restrict commondata, const params_struct *
         const int FACEX0 = (face == 0) - (face == 1); // +1 if face==0 ; -1 if face==1. Otherwise 0.
         const int FACEX1 = (face == 2) - (face == 3); // +1 if face==2 ; -1 if face==3. Otherwise 0.
         const int FACEX2 = (face == 4) - (face == 5); // +1 if face==4 ; -1 if face==5. Otherwise 0.
-#ifdef __CUDACC__
-        PARALLEL_LOOP(i0, bcstruct->bc_info.bc_loop_bounds[which_gz][face][0], bcstruct->bc_info.bc_loop_bounds[which_gz][face][1], i1,
+        LOOP(i0, bcstruct->bc_info.bc_loop_bounds[which_gz][face][0], bcstruct->bc_info.bc_loop_bounds[which_gz][face][1], i1,
                    bcstruct->bc_info.bc_loop_bounds[which_gz][face][2], bcstruct->bc_info.bc_loop_bounds[which_gz][face][3], i2,
-                   bcstruct->bc_info.bc_loop_bounds[which_gz][face][4], bcstruct->bc_info.bc_loop_bounds[which_gz][face][5])
-#else
-        LOOP_NOOMP(i0, bcstruct->bc_info.bc_loop_bounds[which_gz][face][0], bcstruct->bc_info.bc_loop_bounds[which_gz][face][1], i1,
-                   bcstruct->bc_info.bc_loop_bounds[which_gz][face][2], bcstruct->bc_info.bc_loop_bounds[which_gz][face][3], i2,
-                   bcstruct->bc_info.bc_loop_bounds[which_gz][face][4], bcstruct->bc_info.bc_loop_bounds[which_gz][face][5])
-#endif
-        {
+                   bcstruct->bc_info.bc_loop_bounds[which_gz][face][4], bcstruct->bc_info.bc_loop_bounds[which_gz][face][5]) {
           REAL x0x1x2_inbounds[3];
           int i0i1i2_inbounds[3];
           if (EigenCoord_set_x0x1x2_inbounds__i0i1i2_inbounds_single_pt(commondata, bc_params, xx, i0, i1, i2, x0x1x2_inbounds, i0i1i2_inbounds)) {
@@ -1102,9 +1072,7 @@ void set_outer_pts(commondata_struct *restrict commondata, const params_struct *
 #endif
           }
         }
-#ifdef __CUDACC__
-        END_PARALLEL_LOOP;
-#endif
+        END_LOOP;
       } // END LOOP over upper faces
 #ifdef __CUDACC__
       __syncthreads();

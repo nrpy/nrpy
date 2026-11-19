@@ -89,21 +89,45 @@ int bhahaha_gpu_set_error(int *error_flag, int code)
 #define END_CUDA_3D_LOOP }}
 #endif
 
-
-// PARALLEL_LOOP: Calls either LOOP_OMP(omp parallel for", ...) or CUDA_3D LOOP chosen at compile time. Because of the slightly more complex nature of the bracketing for CUDA_3D_LOOPs, it MUST be paired with an END_PARALLEL_LOOP macro.
 #ifdef __CUDACC__
-  #define PARALLEL_LOOP(macro_i0, macro_i0min, macro_i0max, macro_i1, macro_i1min, macro_i1max, macro_i2, macro_i2min, macro_i2max)\
-    CUDA_3D_LOOP(macro_i0, macro_i0min, macro_i0max, macro_i1, macro_i1min, macro_i1max, macro_i2, macro_i2min, macro_i2max)
-  #define END_PARALLEL_LOOP END_CUDA_3D_LOOP
-#else
-  #define PARALLEL_LOOP(macro_i0, macro_i0min, macro_i0max, macro_i1, macro_i1min, macro_i1max, macro_i2, macro_i2min, macro_i2max)\
-    LOOP_OMP("omp parallel for",(macro_i0), (macro_i0min), (macro_i0max), (macro_i1), (macro_i1min), (macro_i1max), (macro_i2), (macro_i2min), (macro_i2max)) {
-  #define END_PARALLEL_LOOP }
-#endif
+#define LOOP_3D_NO_PRAGMA(...) \
+  CUDA_3D_LOOP(__VA_ARGS__)
+#define LOOP_3D_PRAGMA(__OMP_PRAGMA__, ...) \
+  CUDA_3D_LOOP(__VA_ARGS__)
 
-#define PARALLEL_1D_LOOP(macro_i0, macro_i0_min, macro_i0_max) \
-   PARALLEL_LOOP((macro_i0), (macro_i0_min), (macro_i0_max), macro_i1, 0, 1, macro_i2, 0, 1)
-#define END_PARALLEL_1D_LOOP END_PARALLEL_LOOP
+#define LOOP_2D_NO_PRAGMA(...) \
+  CUDA_3D_LOOP(macro_i0, 0, 1, __VA_ARGS__)
+#define LOOP_2D_PRAGMA(__OMP_PRAGMA__, ...) \
+  CUDA_3D_LOOP(macro_i0, 0, 1, __VA_ARGS__)
+
+#define LOOP_1D_NO_PRAGMA(...) \
+  CUDA_3D_LOOP(macro_i0, 0, 1, macro_i1, 0, 1,  __VA_ARGS__)
+#define LOOP_1D_PRAGMA(__OMP_PRAGMA__, ...) \
+  CUDA_3D_LOOP(macro_i0, 0, 1, macro_i1, 0, 1, __VA_ARGS__)
+#else
+#define LOOP_3D_NO_PRAGMA(...) \
+  LOOP_NOOMP(__VA_ARGS__)
+#define LOOP_3D_PRAGMA(...) \
+  LOOP_OMP(__VA_ARGS__)
+
+#define LOOP_2D_NO_PRAGMA(...) \
+  LOOP_NOOMP(macro_i0, 0, 1, __VA_ARGS__)
+#define LOOP_2D_PRAGMA(__OMP_PRAGMA__, ...) \
+  LOOP_OMP(__OMP_PRAGMA__, macro_i0, 0, 1, __VA_ARGS__)
+
+#define LOOP_1D_NO_PRAGMA(...) \
+  LOOP_NOOMP(macro_i0, 0, 1, macro_i1, 0, 1,  __VA_ARGS__)
+#define LOOP_1D_PRAGMA(__OMP_PRAGMA__, ...) \
+  LOOP_OMP(__OMP_PRAGMA__, macro_i0, 0, 1, macro_i1, 0, 1, __VA_ARGS__)
+#endif
+#define GET_LOOP(_1, _2, _3, _4, _5, _6, _7, _8, _9, _10, NAME, ...) NAME
+#define LOOP(...) \
+    GET_LOOP(__VA_ARGS__, LOOP_3D_PRAGMA, LOOP_3D_NO_PRAGMA, 0, LOOP_2D_PRAGMA, LOOP_2D_NO_PRAGMA, 0, LOOP_1D_PRAGMA, LOOP_1D_NO_PRAGMA)(__VA_ARGS__)
+#ifdef __CUDACC__
+#define END_LOOP END_CUDA_3D_LOOP
+#else
+#define END_LOOP
+#endif
 
 // In case this code is compiled as C++:
 #ifdef __cplusplus
@@ -207,7 +231,7 @@ __device__
   const REAL xxmin_incl_ghosts1 = src_r_theta_phi[1][0];
   const REAL xxmin_incl_ghosts2 = src_r_theta_phi[2][0];
 
-  PARALLEL_1D_LOOP(dst_pt, 0, num_dst_pts) {
+  LOOP("omp parallel for", dst_pt, 0, num_dst_pts) {
     const REAL theta_dst = dst_pts[dst_pt][0]; // Destination point's theta coordinate.
     const REAL phi_dst = dst_pts[dst_pt][1];   // Destination point's phi coordinate.
 
@@ -321,7 +345,7 @@ __device__
     
     } //END IF: passed sanity checks 
   } // END LOOP: for dst_pt over destination points
-  END_PARALLEL_1D_LOOP;
+  END_LOOP;
 """
     postfunc = r"""
 #pragma GCC reset_options // Reset compiler optimizations after the function.

@@ -178,7 +178,7 @@ __device__
   REAL sum_x_centroid = 0, sum_y_centroid = 0, sum_z_centroid = 0;
   REAL max_Theta_squared_for_Linf_norm = -1e30;
 #ifdef __CUDACC__
-  PARALLEL_LOOP(i0, NGHOSTS, NGHOSTS+Nxx0, i1, NGHOSTS, NGHOSTS+Nxx1, i2, NGHOSTS, NGHOSTS+Nxx2) { 
+  LOOP(i0, NGHOSTS, NGHOSTS+Nxx0, i1, NGHOSTS, NGHOSTS+Nxx1, i2, NGHOSTS, NGHOSTS+Nxx2) { 
     const REAL weight2 = weights[(i2 - NGHOSTS) % weight_stencil_size];
     const REAL xx2 = xx[2][i2];
     const REAL weight1 = weights[(i1 - NGHOSTS) % weight_stencil_size];
@@ -242,8 +242,8 @@ __device__
             s_max_radius[tid] = hh;
           if (hh < s_min_radius[tid])
             s_min_radius[tid] = hh;
-  } //END LOOP: cuda i# over radial, theta, phi horizon-grid points
-  END_PARALLEL_LOOP; 
+  } //END LOOP: ix over radial, theta, phi horizon-grid points
+  END_LOOP; 
   gpu_grid.sync();
 #endif
 
