@@ -63,13 +63,16 @@ The Teukolsky-wave families (`TeukolskyWave`, `TeukolskyWave21`, and
 lapse, zero shift, and zero `BU`, and reject
 `override_gauge_with_standard=True` with a `ValueError`.
 
-Evidence (descriptive behavior): [InitialData_Spherical.py](../../../nrpy/equations/general_relativity/InitialData_Spherical.py), `InitialData_Spherical.__init__` and `TeukolskyWave`; corroboration: the same module's `__main__` gauge and override-rejection checks for all three modes, and the `InitialData_Spherical_TeukolskyWave*` trusted files
+Evidence (descriptive behavior): [InitialData_Spherical.py](../../../nrpy/equations/general_relativity/InitialData_Spherical.py), `InitialData_Spherical.__init__` and `InitialData_Spherical.TeukolskyWave` (the deciding module's `__main__` checks the gauge values and the override rejection for all three modes)
 
 The trusted files validate the public object state for each supported family:
 Cartesian Brill-Lindquist and Kasner, plus spherical UIUCBlackHole,
-StaticTrumpet, OffsetKerrSchild, and the three Teukolsky-wave modes. The
-separate `ADM_to_BSSN_StaticTrumpet` trusted file covers the handoff from
-spherical ADM initial data into BSSN variables.
+StaticTrumpet, OffsetKerrSchild, and the three Teukolsky-wave modes. For the
+Teukolsky-wave modes, each trusted file records only the default
+`branch="regular"` object state at fixed numerical inputs; it covers neither
+the `outgoing` and `ingoing` branches nor the `override_gauge_with_standard`
+rejection. The separate `ADM_to_BSSN_StaticTrumpet` trusted file covers the
+handoff from spherical ADM initial data into BSSN variables.
 
 Two similarly named binary-puncture paths are outside these two provider
 classes. [Conformally Flat Elliptic](../conformally-flat-elliptic.md) owns the

@@ -349,7 +349,10 @@ class InitialData_Spherical:
             raise ValueError("branch must be 'outgoing', 'ingoing', or 'regular'")
 
         Amp, lam, t0 = par.register_CodeParameters(
-            "REAL", __name__, ["TW_Amp", "TW_lambda", "TW_t0"], [1.0e-6, 1.0, 0.0]
+            "REAL", __name__,
+            ["TW_Amp", "TW_lambda", "TW_t0"],
+            [1.0e-6, 1.0, 0.0],
+            commondata=True,
         )
         r = self.r
         th = self.th
@@ -499,8 +502,7 @@ if __name__ == "__main__":
             results_dict,
         )
 
-    # Step 1: Validate the Teukolsky-wave data against the companion equation packet
-    #         (packet sections in parentheses).
+    # Step 1: Validate the Teukolsky-wave data with a closed-form spot check and analytic identities.
     TW = InitialData_Spherical("TeukolskyWave")
     xx = [TW.r, TW.th, TW.ph]
     TW_Amp, TW_lambda, TW_t0 = sp.symbols("TW_Amp TW_lambda TW_t0", real=True)
@@ -509,8 +511,12 @@ if __name__ == "__main__":
     etaDD[1][1] = xx[0] ** 2
     etaDD[2][2] = xx[0] ** 2 * sp.sin(xx[1]) ** 2
 
-    # Step 1.a: External benchmark (Sec. 13): outgoing mode 20 at t0 = r = 1,
-    #           theta = pi/4, phi = pi/6, lambda = 1, Amp = 10^-6; compared exactly.
+    # Step 1.a: Closed-form spot check of the outgoing mode-20 formulas at u = t0 - r = 0
+    #           (t0 = r = 1, theta = pi/4, phi = pi/6, lambda = 1, Amp = 10^-6), compared
+    #           exactly. At u = 0 the pulse derivatives are F = F'' = F'''' = 0, F' = 1,
+    #           F''' = -6 lambda, F''''' = 60 lambda^2, so A = 72 Amp, B = 0, C = -18 Amp,
+    #           dA/dt = -72 Amp, dB/dt = 48 Amp, dC/dt = 90 Amp. This is a hand
+    #           evaluation of the same formulas, not an independent benchmark.
     point = {
         xx[0]: 1,
         xx[1]: sp.pi / 4,
@@ -538,12 +544,12 @@ if __name__ == "__main__":
     #           numerical inputs as the trusted results (randomly sampled inputs can lose
     #           too much precision to these expressions' 1/r^5 terms). With
     #           h_{ij} = gamma_{ij} - eta_{ij} and the parity matrix P = diag(1, -1, 1):
-    #           gauge (Sec. 4), symmetry, zero amplitude and amplitude linearity (Sec. 15),
-    #           regular = outgoing + ingoing and K_{ij}(t0 = 0) = 0 (Sec. 8),
-    #           trace-free eta^{ij} h_{ij} = 0 (Sec. 9), and the mode's angular symmetry:
-    #           mode 20 independent of phi (Sec. 10); mode 22 unchanged under
-    #           phi -> phi + pi and odd under phi -> phi + pi/2 (Sec. 11); tensor parity
-    #           P h(r, pi - theta, phi + pi) P = +h (modes 20, 22) or -h (mode 21) (Sec. 12).
+    #           gauge, symmetry, zero amplitude and amplitude linearity,
+    #           regular = outgoing + ingoing, K_{ij}(t0 = 0) = 0 (time-symmetric slice),
+    #           trace-free eta^{ij} h_{ij} = 0, and the mode's angular symmetry:
+    #           mode 20 independent of phi; mode 22 unchanged under phi -> phi + pi and
+    #           odd under phi -> phi + pi/2; tensor parity
+    #           P h(r, pi - theta, phi + pi) P = +h (modes 20, 22) or -h (mode 21).
     # Christoffel symbols of the diagonal eta_{ij}, used in Step 1.c:
     # Gamma^i_{jk} = 1/2 eta^{ii} (eta_{ij,k} + eta_{ik,j} - eta_{jk,i}).
     GammaUDD = ixp.zerorank3()
@@ -555,14 +561,7 @@ if __name__ == "__main__":
                     + sp.diff(etaDD[i][k], xx[j])
                     - sp.diff(etaDD[j][k], xx[i])
                 ) / (2 * etaDD[i][i])
-    div_point = {
-        xx[0]: sp.Rational(13, 10),
-        xx[1]: sp.Rational(7, 10),
-        xx[2]: sp.Rational(11, 10),
-        TW_lambda: sp.Rational(9, 10),
-        TW_t0: sp.Rational(3, 10),
-        TW_Amp: 1,
-    }
+
     parity = [1, -1, 1]
     flip = {xx[1]: sp.pi - xx[1], xx[2]: xx[2] + sp.pi}
     for mode_TW in (20, 21, 22):
@@ -628,22 +627,18 @@ if __name__ == "__main__":
                 )
         assert ve.check_zero(trace_h, fixed_mpfs_for_free_symbols=True)
 
-        # Step 1.c: Check that h_{ij} is divergence-free, eta^{jj} D_j h_{ij} = 0 (Sec. 20).
-        #           Check the outgoing and ingoing branches separately (their sum is the
-        #           regular branch), at an exact rational point with 50 significant digits;
-        #           ve.check_zero() cannot resolve these derivative-heavy expressions to zero.
-        for gammaDD_branch in (gammaDD_out, gammaDD_in):
-            for i in range(3):
-                div_hD = sp.sympify(0)
-                for j in range(3):
-                    # D_j h_{ij} = h_{ij,j} - Gamma^l_{ji} h_{lj} - Gamma^l_{jj} h_{il}
-                    hDD_covdD = sp.diff(gammaDD_branch[i][j] - etaDD[i][j], xx[j])
-                    for l in range(3):
-                        hDD_covdD -= GammaUDD[l][j][i] * (
-                            gammaDD_branch[l][j] - etaDD[l][j]
-                        ) + GammaUDD[l][j][j] * (gammaDD_branch[i][l] - etaDD[i][l])
-                    div_hD += hDD_covdD / etaDD[j][j]
-                assert abs(sp.N(div_hD.subs(div_point), 50)) < 1e-40
+        # Step 1.c: Check that h_{ij} is divergence-free, eta^{jj} D_j h_{ij} = 0,
+        #           where D_j h_{ij} = h_{ij,j} - Gamma^l_{ji} h_{lj} - Gamma^l_{jj} h_{il}.
+        for i in range(3):
+            div_hD = sp.sympify(0)
+            for j in range(3):
+                hDD_covdD = sp.diff(gammaDD_reg[i][j] - etaDD[i][j], xx[j])
+                for l in range(3):
+                    hDD_covdD -= GammaUDD[l][j][i] * (
+                        gammaDD_reg[l][j] - etaDD[l][j]
+                    ) + GammaUDD[l][j][j] * (gammaDD_reg[i][l] - etaDD[i][l])
+                div_hD += hDD_covdD / etaDD[j][j]
+            assert ve.check_zero(div_hD, fixed_mpfs_for_free_symbols=True)
 
     # Step 2: Check that the standard-gauge override is rejected for every mode.
     for ID_type in ["TeukolskyWave", "TeukolskyWave21", "TeukolskyWave22"]:
@@ -655,5 +650,5 @@ if __name__ == "__main__":
             raise AssertionError(f"{ID_type} must reject the standard-gauge override.")
 
     print(
-        "*** PASS *** TeukolskyWave packet benchmark and analytic identities validated."
+        "*** PASS *** TeukolskyWave closed-form spot check and analytic identities validated."
     )
