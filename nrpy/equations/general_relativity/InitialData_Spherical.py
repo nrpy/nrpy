@@ -349,7 +349,8 @@ class InitialData_Spherical:
             raise ValueError("branch must be 'outgoing', 'ingoing', or 'regular'")
 
         Amp, lam, t0 = par.register_CodeParameters(
-            "REAL", __name__,
+            "REAL",
+            __name__,
             ["TW_Amp", "TW_lambda", "TW_t0"],
             [1.0e-6, 1.0, 0.0],
             commondata=True,
@@ -534,7 +535,7 @@ if __name__ == "__main__":
     KDD_bench[0][1] = KDD_bench[1][0] = sp.Rational(72, 10**6)
     KDD_bench[1][1] = sp.Rational(-765, 10**7)
     KDD_bench[2][2] = sp.Rational(2925, 10**8)
-    gammaDD_out, KDD_out, _, _, _ = TW.TeukolskyWave(branch="outgoing", mode=20)
+    gammaDD_out, KDD_out = TW.TeukolskyWave(branch="outgoing", mode=20)[:2]
     for i in range(3):
         for j in range(3):
             assert sp.simplify(gammaDD_out[i][j].subs(point) - gammaDD_bench[i][j]) == 0
@@ -567,12 +568,10 @@ if __name__ == "__main__":
     for mode_TW in (20, 21, 22):
         gammaDD_reg, KDD_reg, alpha_TW, betaU_TW, BU_TW = TW.TeukolskyWave(mode=mode_TW)
         assert alpha_TW == 1 and betaU_TW == [0, 0, 0] and BU_TW == [0, 0, 0]
-        gammaDD_out, KDD_out, _, _, _ = TW.TeukolskyWave(
-            branch="outgoing", mode=mode_TW
-        )
-        gammaDD_in, KDD_in, _, _, _ = TW.TeukolskyWave(branch="ingoing", mode=mode_TW)
+        gammaDD_out, KDD_out = TW.TeukolskyWave(branch="outgoing", mode=mode_TW)[:2]
+        gammaDD_in, KDD_in = TW.TeukolskyWave(branch="ingoing", mode=mode_TW)[:2]
         parity_sign = -1 if mode_TW == 21 else 1
-        trace_h = sp.sympify(0)
+        trace_h: sp.Expr = sp.sympify(0)
         for i in range(3):
             trace_h += (gammaDD_reg[i][i] - etaDD[i][i]) / etaDD[i][i]
             for j in range(3):
@@ -630,7 +629,7 @@ if __name__ == "__main__":
         # Step 1.c: Check that h_{ij} is divergence-free, eta^{jj} D_j h_{ij} = 0,
         #           where D_j h_{ij} = h_{ij,j} - Gamma^l_{ji} h_{lj} - Gamma^l_{jj} h_{il}.
         for i in range(3):
-            div_hD = sp.sympify(0)
+            div_hD: sp.Expr = sp.sympify(0)
             for j in range(3):
                 hDD_covdD = sp.diff(gammaDD_reg[i][j] - etaDD[i][j], xx[j])
                 for l in range(3):
