@@ -243,7 +243,7 @@ __device__
       // Verify that the interpolation stencil does not exceed grid boundaries.
       if ((idx_center_th - n_interp_ghosts < 0) || (idx_center_th + n_interp_ghosts >= src_Nxx_plus_2NGHOSTS1) ||
           (idx_center_ph - n_interp_ghosts < 0) || (idx_center_ph + n_interp_ghosts >= src_Nxx_plus_2NGHOSTS2)) {
-#if defined(DEBUG) && !defined(__CUDAC__)
+#if defined(DEBUG) && !defined(__CUDACC__)
         // Provide detailed error messages in debug mode for easier troubleshooting.
         fprintf(stderr, "ERROR: Interpolation stencil exceeds grid boundaries. %d %d %d %d\n", (idx_center_th - n_interp_ghosts < 0),
                 (idx_center_th + n_interp_ghosts >= src_Nxx_plus_2NGHOSTS1), (idx_center_ph - n_interp_ghosts < 0),
