@@ -415,6 +415,9 @@ and computes necessary spatial derivatives.
                                                          NUM_INTERP_SRC_GFS);
     if (commondata->interp_src_gfs == NULL) {
       // Memory allocation failed for grid functions.
+#ifdef __CUDACC__
+      FREE(d_commondata);
+#endif
       commondata->error_flag = NUMGRID_INTERP_MALLOC_ERROR_GFS;
       return;
     }
@@ -427,6 +430,9 @@ and computes necessary spatial derivatives.
         commondata->interp_src_r_theta_phi[2] == NULL) {
       // Free previously allocated grid functions before exiting due to memory allocation failure.
       FREE(commondata->interp_src_gfs);
+#ifdef __CUDACC__
+      FREE(d_commondata);
+#endif
       commondata->error_flag = NUMGRID_INTERP_MALLOC_ERROR_RTHETAPHI;
       return;
   } // END IF: memory allocation for coordinate arrays failed
@@ -447,8 +453,15 @@ and computes necessary spatial derivatives.
 #else
     initialize_and_interpolate(commondata);
 #endif 
-    if (commondata->error_flag != BHAHAHA_SUCCESS)
+    if (commondata->error_flag != BHAHAHA_SUCCESS) {
+      for (int ii = 0; ii < 3; ii++)
+        FREE(commondata->interp_src_r_theta_phi[ii]);
+      FREE(commondata->interp_src_gfs);
+#ifdef __CUDACC__
+      FREE(d_commondata);
+#endif
       return;
+    }
   } // END BLOCK: Step 3 initialize coordinate arrays
 
   // Step 4: Initialize boundary condition structure for the interpolation source grid.
@@ -473,8 +486,15 @@ and computes necessary spatial derivatives.
 #else
     bah_bcstruct_set_up(commondata, NULL, commondata->interp_src_r_theta_phi, &interp_src_bcstruct);
 #endif
-    if (commondata->error_flag != BHAHAHA_SUCCESS)
+    if (commondata->error_flag != BHAHAHA_SUCCESS) {
+      for (int ii = 0; ii < 3; ii++)
+        FREE(commondata->interp_src_r_theta_phi[ii]);
+      FREE(commondata->interp_src_gfs);
+#ifdef __CUDACC__
+      FREE(d_commondata);
+#endif
       return;
+    }
   } // END BLOCK: Step 4 initialize th interpolation-source boundary-condition structure
 
 

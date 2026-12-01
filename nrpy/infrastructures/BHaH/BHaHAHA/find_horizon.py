@@ -44,16 +44,16 @@ static void deep_retrieve_after_error(bhahaha_params_and_data_struct *restrict h
   CUDA_COPY_FROM(h_prev_horizon_m1, h_bhahaha_params_and_data->prev_horizon_m1, sizeof(REAL) * Ntheta * Nphi);
   CUDA_COPY_FROM(h_prev_horizon_m2, h_bhahaha_params_and_data->prev_horizon_m2, sizeof(REAL) * Ntheta * Nphi);
   CUDA_COPY_FROM(h_prev_horizon_m3, h_bhahaha_params_and_data->prev_horizon_m3, sizeof(REAL) * Ntheta * Nphi);
-  CUDA_FREE(h_bhahaha_params_and_data->prev_horizon_m1);
-  CUDA_FREE(h_bhahaha_params_and_data->prev_horizon_m2);
-  CUDA_FREE(h_bhahaha_params_and_data->prev_horizon_m3);
+  //CUDA_FREE(h_bhahaha_params_and_data->prev_horizon_m1);
+  //CUDA_FREE(h_bhahaha_params_and_data->prev_horizon_m2);
+  //CUDA_FREE(h_bhahaha_params_and_data->prev_horizon_m3);
   h_bhahaha_params_and_data->prev_horizon_m1 = h_prev_horizon_m1;
   h_bhahaha_params_and_data->prev_horizon_m2 = h_prev_horizon_m2;
   h_bhahaha_params_and_data->prev_horizon_m3 = h_prev_horizon_m3;
 
   CUDA_COPY_FROM(h_bhahaha_diags, d_bhahaha_diags, sizeof(bhahaha_diagnostics_struct));
-  CUDA_FREE(d_bhahaha_params_and_data);
-  CUDA_FREE(d_bhahaha_diags);
+  //CUDA_FREE(d_bhahaha_params_and_data);
+  //CUDA_FREE(d_bhahaha_diags);
 } //END FUNCTION: deep_retrieve_after_error
 #endif
 
@@ -186,9 +186,6 @@ to identify the apparent horizon with progressively refined grid resolutions.
   bhahaha_diagnostics_struct *d_bhahaha_diagnostics = commondata.bhahaha_diagnostics;
 #endif
   if (commondata.error_flag != BHAHAHA_SUCCESS) {
-#ifdef __CUDACC__
-    deep_retrieve_after_error(h_bhahaha_params_and_data, h_bhahaha_diagnostics, d_bhahaha_params_and_data, d_bhahaha_diagnostics, h_prev_horizon_m1, h_prev_horizon_m2, h_prev_horizon_m3, Ntheta[MAX_RESOLUTIONS - 1], Nphi[MAX_RESOLUTIONS - 1]); 
-#endif
     return commondata.error_flag;
   }
   
@@ -220,16 +217,8 @@ to identify the apparent horizon with progressively refined grid resolutions.
 
     // Step 2.b: Set up interpolation source grid and allocate grid functions.
     bah_numgrid__interp_src_set_up(&commondata, Nx_evol_grid);
-    if (commondata.error_flag != BHAHAHA_SUCCESS) {
-      for (int i = 0; i < 3; i++) {
-        FREE(commondata.external_input_r_theta_phi[i]);
-      }
-      FREE(commondata.external_input_gfs);
-#ifdef __CUDACC__
-      deep_retrieve_after_error(h_bhahaha_params_and_data, h_bhahaha_diagnostics, d_bhahaha_params_and_data, d_bhahaha_diagnostics, h_prev_horizon_m1, h_prev_horizon_m2, h_prev_horizon_m3, Ntheta[MAX_RESOLUTIONS - 1], Nphi[MAX_RESOLUTIONS - 1]); 
-#endif
-      return commondata.error_flag;
-    }
+    if (commondata.error_flag != BHAHAHA_SUCCESS)
+      break;
 
     // Step 2.c: Allocate memory for MAXNUMGRIDS griddata structures.
     griddata = (griddata_struct *)malloc(sizeof(griddata_struct) * MAXNUMGRIDS);
@@ -245,14 +234,13 @@ to identify the apparent horizon with progressively refined grid resolutions.
     // Step 2.e: Configure the 2D numerical grid for the Apparent Horizon finder.
     bah_numgrid__evol_set_up(&commondata, griddata, Nx_evol_grid);
     if (commondata.error_flag != BHAHAHA_SUCCESS) {
-      for (int i = 0; i < 3; i++) {
-        FREE(commondata.external_input_r_theta_phi[i]);
-      }
-      FREE(commondata.external_input_gfs);
+      for (int i = 0; i < 3; i++)
+        FREE(commondata.interp_src_r_theta_phi[i]);
+      FREE(commondata.interp_src_gfs);
 #ifdef __CUDACC__
-      deep_retrieve_after_error(h_bhahaha_params_and_data, h_bhahaha_diagnostics, d_bhahaha_params_and_data, d_bhahaha_diagnostics, h_prev_horizon_m1, h_prev_horizon_m2, h_prev_horizon_m3, Ntheta[MAX_RESOLUTIONS - 1], Nphi[MAX_RESOLUTIONS - 1]);
+      FREE(d_griddata);
 #endif
-      return commondata.error_flag;
+      break;
     }
     const params_struct *restrict params = &griddata[grid].params;
     const int Nxx_plus_2NGHOSTS0 = params->Nxx_plus_2NGHOSTS0;
@@ -279,12 +267,10 @@ to identify the apparent horizon with progressively refined grid resolutions.
     bah_initial_data(&commondata, griddata);
     if (commondata.error_flag != BHAHAHA_SUCCESS) {
       free_all_but_external_input_gfs(&commondata, griddata);
-      for (int i = 0; i < 3; i++) {
-        FREE(commondata.external_input_r_theta_phi[i]);
-      }
-      FREE(commondata.external_input_gfs);
-      //return INITIAL_DATA_MALLOC_ERROR;
-      return commondata.error_flag;
+#ifdef __CUDACC__
+      FREE(d_griddata);
+#endif
+      break;
     }
 
     // Step 5: Execute the main simulation loop to evolve the horizon over time.
@@ -354,6 +340,11 @@ to identify the apparent horizon with progressively refined grid resolutions.
       if (commondata.is_final_iteration) {
         int NUM_DIAG_GFS = 5;
         int N_angle = griddata[grid].params.Nxx2;
+        commondata.diagnostics_arrays.metric_data_gfs = NULL;
+        commondata.diagnostics_arrays.dst_pts = NULL;
+        commondata.diagnostics_arrays.integrand = NULL;
+        commondata.diagnostics_arrays.theta = NULL;
+        commondata.diagnostics_arrays.phi = NULL;
         MALLOC(commondata.diagnostics_arrays.metric_data_gfs,
               griddata[grid].params.Nxx_plus_2NGHOSTS0 * griddata[grid].params.Nxx_plus_2NGHOSTS1 * griddata[grid].params.Nxx_plus_2NGHOSTS2 *
                   NUM_DIAG_GFS * sizeof(REAL));
@@ -469,9 +460,6 @@ to identify the apparent horizon with progressively refined grid resolutions.
         commondata.bhahaha_params_and_data->prev_horizon_m3 = h_prev_horizon_m3;
         commondata.bhahaha_params_and_data->prev_horizon_m2 = h_prev_horizon_m2;
         commondata.bhahaha_params_and_data->prev_horizon_m1 = h_prev_horizon_m1;
-        CUDA_FREE(d_prev_horizon_m1);
-        CUDA_FREE(d_prev_horizon_m2);
-        CUDA_FREE(d_prev_horizon_m3);
 #else 
         memcpy(commondata.bhahaha_params_and_data->prev_horizon_m3, commondata.bhahaha_params_and_data->prev_horizon_m2,
                sizeof(REAL) * NUM_THETA * params->Nxx2);
@@ -522,12 +510,6 @@ to identify the apparent horizon with progressively refined grid resolutions.
     // Free per iteration device side copies
     CUDA_FREE(d_griddata);
     CUDA_FREE(commondata.norms);
-    // Free device side copies
-    if (commondata.is_final_iteration) {
-      CUDA_FREE(d_commondata);
-      CUDA_FREE(d_bhahaha_diagnostics);
-      CUDA_FREE(d_bhahaha_params_and_data);
-    }
 #endif
 
     // Report error stopping computation of proper circumferences
@@ -537,12 +519,22 @@ to identify the apparent horizon with progressively refined grid resolutions.
     }
 
     if (commondata.error_flag != BHAHAHA_SUCCESS) {
-#ifdef __CUDACC__
-      deep_retrieve_after_error(h_bhahaha_params_and_data, h_bhahaha_diagnostics, d_bhahaha_params_and_data, d_bhahaha_diagnostics, h_prev_horizon_m1, h_prev_horizon_m2, h_prev_horizon_m3, Ntheta[3 - 1], Nphi[3 - 1]); 
-#endif
       break;
     } // END IF: Check for errors after freeing memory
   } // END LOOP: Iterating over grid resolutions
+
+#ifdef __CUDACC__
+  // Free device side copies
+  if (commondata.error_flag != BHAHAHA_SUCCESS) {
+      deep_retrieve_after_error(h_bhahaha_params_and_data, h_bhahaha_diagnostics, d_bhahaha_params_and_data, d_bhahaha_diagnostics, h_prev_horizon_m1, h_prev_horizon_m2, h_prev_horizon_m3, Ntheta[n_resolutions - 1], Nphi[n_resolutions - 1]); 
+  }
+  CUDA_FREE(d_commondata);
+  CUDA_FREE(d_prev_horizon_m1);
+  CUDA_FREE(d_prev_horizon_m2);
+  CUDA_FREE(d_prev_horizon_m3);
+  CUDA_FREE(d_bhahaha_diagnostics);
+  CUDA_FREE(d_bhahaha_params_and_data);
+#endif
 
   // Step 9: After processing all resolutions, release external input memory.
   for (int i = 0; i < 3; i++)
@@ -550,7 +542,7 @@ to identify the apparent horizon with progressively refined grid resolutions.
   FREE(commondata.external_input_gfs);
 
   // Display final timing information if verbosity is enabled.
-  if (commondata.bhahaha_params_and_data->verbosity_level > 0) {
+  if (commondata.error_flag == BHAHAHA_SUCCESS && commondata.bhahaha_params_and_data->verbosity_level > 0) {
     struct timeval end_time;
     gettimeofday(&end_time, NULL);
     printf("#-={ BHaHAHA finished horizon %d / %d in %#.4g seconds }=-\n", commondata.bhahaha_params_and_data->which_horizon,

@@ -210,15 +210,26 @@ void bah_numgrid__evol_set_up_kernel(commondata_struct *restrict commondata, gri
 
   // Step 6: Allocate cell-centered grid coordinate arrays xx[0], xx[1], xx[2]
   for (int dir = 0; dir < 3; dir++) {
-#ifdef __CUDACC__
-    cudaMalloc((void**)&griddata[grid].xx[dir], sizeof(REAL) * Nxx_plus_2NGHOSTS[dir]);
-#else
-    griddata[grid].xx[dir] = (REAL *)malloc(sizeof(REAL) * Nxx_plus_2NGHOSTS[dir]);
-#endif
+    griddata[grid].xx[dir] = NULL;
+    MALLOC(griddata[grid].xx[dir], sizeof(REAL) * Nxx_plus_2NGHOSTS[dir]);
+    if (griddata[grid].xx[dir] == NULL) {
+      // Memory allocation failed for grid coordinate arrays.
+      commondata->error_flag = NUMGRID_EVOL_MALLOC_ERROR_COORD_ARRAYS;
+      for (int i = 0; i < dir; i++)
+        FREE(griddata[grid].xx[i]);
+      return;
+    }
   }
 
   // Step 7: Allocate reference-metric precompute lookup arrays.
+  griddata[grid].rfmstruct = NULL;
   MALLOC(griddata[grid].rfmstruct, sizeof(rfm_struct));
+  if (griddata[grid].rfmstruct == NULL) {
+    for (int i = 0; i < 3; i++)
+      FREE(griddata[grid].xx[i]);
+    commondata->error_flag = NUMGRID_EVOL_MALLOC_ERROR_RFM_STRUCT;
+    return;
+  }
   bah_rfm_precompute_malloc(commondata, params, griddata[grid].rfmstruct);
 
 #ifdef __CUDACC__

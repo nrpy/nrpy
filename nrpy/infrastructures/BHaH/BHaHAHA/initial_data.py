@@ -118,6 +118,9 @@ void set_initial_data(commondata_struct *restrict commondata, griddata_struct *r
     MALLOC(coarse_to_fine, sizeof(REAL) * Nxx1 * Nxx2);
     MALLOC(dst_pts, num_dst_pts * sizeof(*dst_pts));
     if (dst_pts == NULL || coarse_to_fine == NULL) {
+      FREE(commondata->coarse_horizon);
+      for (int ii = 0; ii < 3; ii++)
+        FREE(commondata->coarse_horizon_r_theta_phi[ii]); 
       commondata->error_flag = INITIAL_DATA_MALLOC_ERROR;
       return;
     }

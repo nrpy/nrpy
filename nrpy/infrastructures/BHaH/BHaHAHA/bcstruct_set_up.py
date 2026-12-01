@@ -1186,6 +1186,7 @@ void set_outer_pts(commondata_struct *restrict commondata, const params_struct *
     int num_inner = bcstruct->bc_info.num_inner_boundary_points;
 
     // Next allocate memory for inner_boundary_points:
+    bcstruct->inner_bc_array = NULL;
     MALLOC(bcstruct->inner_bc_array, sizeof(innerpt_bc_struct) * num_inner);
 #ifdef __CUDACC__
     CUDA_COPY_TO(d_bcstruct, bcstruct, sizeof(bc_struct));
@@ -1290,6 +1291,7 @@ void set_outer_pts(commondata_struct *restrict commondata, const params_struct *
   cudaCheckErrors(cudaKernel, "set_outer_points failure");
   CUDA_COPY_FROM(bcstruct, d_bcstruct, sizeof(bc_struct));
   CUDA_FREE(d_bcstruct);
+  CUDA_FREE(d_bc_params);
 #else
   set_outer_pts(commondata, bc_params, xx, bcstruct);
 #endif

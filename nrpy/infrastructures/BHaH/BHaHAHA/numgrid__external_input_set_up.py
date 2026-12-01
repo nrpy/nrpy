@@ -455,6 +455,9 @@ This function performs the following steps:
   REAL *restrict external_input_gfs = NULL;
   MALLOC(external_input_gfs, NUM_EXT_INPUT_CONFORMAL_GFS * total_elements_incl_gzs * sizeof(REAL));
   if (external_input_gfs == NULL) {
+#ifdef __CUDACC__
+    FREE(d_external_input_gfs_no_gzs);
+#endif
     commondata->error_flag =  NUMGRID_EXTERN_MALLOC_ERROR_GFS;
     return;
   } // END IF: memory allocation for external_input_gfs failed
@@ -469,21 +472,15 @@ This function performs the following steps:
     const int Nxx_plus_2NGHOSTS2 = commondata->external_input_Nxx_plus_2NGHOSTS2;
 
     // Step 3.a: Allocate memory for coordinate arrays in radial, theta, and phi directions.
-#ifdef __CUDACC__
-    cudaMalloc((void**)&commondata->external_input_r_theta_phi[0], sizeof(REAL*) * Nxx_plus_2NGHOSTS0);
-    cudaCheckErrors(cudaMalloc, "cudaMalloc failure");
-    cudaMalloc((void**)&commondata->external_input_r_theta_phi[1], sizeof(REAL*) * Nxx_plus_2NGHOSTS1);
-    cudaCheckErrors(cudaMalloc, "cudaMalloc failure");
-    cudaMalloc((void**)&commondata->external_input_r_theta_phi[2], sizeof(REAL*) * Nxx_plus_2NGHOSTS2);
-    cudaCheckErrors(cudaMalloc, "cudaMalloc failure");
-#else
-    commondata->external_input_r_theta_phi[0] = (REAL *)malloc(sizeof(REAL) * Nxx_plus_2NGHOSTS0);
-    commondata->external_input_r_theta_phi[1] = (REAL *)malloc(sizeof(REAL) * Nxx_plus_2NGHOSTS1);
-    commondata->external_input_r_theta_phi[2] = (REAL *)malloc(sizeof(REAL) * Nxx_plus_2NGHOSTS2);
-#endif
+    MALLOC(commondata->external_input_r_theta_phi[0], sizeof(REAL*) * Nxx_plus_2NGHOSTS0);
+    MALLOC(commondata->external_input_r_theta_phi[1], sizeof(REAL*) * Nxx_plus_2NGHOSTS1);
+    MALLOC(commondata->external_input_r_theta_phi[2], sizeof(REAL*) * Nxx_plus_2NGHOSTS2);
     if (commondata->external_input_r_theta_phi[0] == NULL || commondata->external_input_r_theta_phi[1] == NULL ||
         commondata->external_input_r_theta_phi[2] == NULL) {
       FREE(external_input_gfs);
+#ifdef __CUDACC__
+      FREE(d_external_input_gfs_no_gzs);
+#endif
       commondata->error_flag = NUMGRID_EXTERN_MALLOC_ERROR_RTHETAPHI;
       return;
     } // END IF: memory allocation for external_input_r_theta_phi arrays failed
@@ -538,8 +535,16 @@ This function performs the following steps:
 #ifdef __CUDACC__
     CUDA_COPY_FROM(commondata, d_commondata, sizeof(commondata_struct));
 #endif
-    if (commondata->error_flag != BHAHAHA_SUCCESS)
+    if (commondata->error_flag != BHAHAHA_SUCCESS) {
+      FREE(external_input_gfs);
+      for (int ii = 0; ii < 3; ii++)
+        FREE(commondata->external_input_r_theta_phi[ii]);
+#ifdef __CUDACC__
+      FREE(d_commondata)
+      FREE(d_external_input_gfs_no_gzs);
+#endif
       return;
+    }
 #ifdef __CUDACC__
     //Create a device side copy of external_input_bcstruct
     bc_struct *d_external_input_bcstruct = NULL;
