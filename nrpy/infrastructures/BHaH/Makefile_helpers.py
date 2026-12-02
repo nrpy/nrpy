@@ -254,18 +254,42 @@ ifeq ($(OPENMP_C_SUPPORTED)$(OPENMP_CXX_SUPPORTED),11)
 OPENMP_SUPPORTED := 1
 endif
 endif
-endif
-
+endif"""
+        if bhahaha:
+            openmp_block += f"""
 ifeq ($(OPENMP_SUPPORTED),1)
-OMP_CFLAGS := -fopenmp
-OMP_CXXFLAGS := -fopenmp
-OMP_LDFLAGS := -fopenmp
+  ifeq ($(CC), nvcc)
+    OMP_CFLAGS := -Xcompiler -fopenmp
+    OMP_CXXFLAGS := -fopenmp
+    OMP_LDFLAGS := -Xcompiler -fopenmp
+  else
+    OMP_CFLAGS := -fopenmp
+    OMP_CXXFLAGS := -fopenmp
+    OMP_LDFLAGS := -fopenmp
+  endif
 else
-OMP_CFLAGS := -Wno-unknown-pragmas
+  ifeq ($(CC), nvcc)
+    OMP_CFLAGS += 
+    OMP_CXXFLAGS := -Wno-unknown-pragmas
+    OMP_LDFLAGS +=
+  else
+    OMP_CFLAGS += -Wno-unknown-pragmas
+    OMP_CXXFLAGS := -Wno-unknown-pragmas
+    OMP_LDFLAGS +=
+  endif
+endif"""
+        else:
+            openmp_block += f"""
+ifeq ($(OPENMP_SUPPORTED),1)
+OMP_CFLAGS += -fopenmp
+OMP_CXXFLAGS := -fopenmp
+OMP_LDFLAGS += -fopenmp
+else
+OMP_CFLAGS += -Wno-unknown-pragmas
 OMP_CXXFLAGS := -Wno-unknown-pragmas
-OMP_LDFLAGS :=
-endif
-
+OMP_LDFLAGS +=
+endif"""
+        openmp_block += f"""
 ALL_CFLAGS = $(CFLAGS) $(OMP_CFLAGS) $(PIC_CFLAGS)
 ALL_CXXFLAGS = $(CXXFLAGS) $(OMP_CXXFLAGS) $(PIC_CFLAGS)
 ALL_LDFLAGS = $(LDFLAGS) $(OMP_LDFLAGS)"""
@@ -277,7 +301,7 @@ VALGRIND_CFLAGS = {valgrind_cflags}
 PIC_CFLAGS := {pic_cflags}
 
 ifeq ($(CC), nvcc)
-  NVCCFLAGS = {nvccflags} -Xcompiler
+  NVCCFLAGS = {nvccflags}
   CFLAGS = $(NVCCFLAGS)
   FORCECUDA = -x cu
 endif"""
