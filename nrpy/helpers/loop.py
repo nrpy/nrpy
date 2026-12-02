@@ -186,12 +186,10 @@ def loop(
             raise ValueError(
                 f"A cuda LOOP is only currently possible with 1,2 or 3 Dimensions but you have provided {len(idx_var)}"
             )
+        bounds_list = []
         for i, var in enumerate(idx_var[::1]):
-            if i != 0:
-                cuda_loop_header += ", "
-            cuda_loop_header += (
-                idx_var[i] + ", " + lower_bound[i] + ", " + upper_bound[i]
-            )
+            bounds_list = [idx_var[i] + ", " + lower_bound[i] + ", " + upper_bound[i]] + bounds_list
+        cuda_loop_header += ", ".join(bounds_list);
         cuda_loop_header += ") {\n"
         for i, var in enumerate(idx_var[::-1]):
             if "#pragma" in pragma[i]:

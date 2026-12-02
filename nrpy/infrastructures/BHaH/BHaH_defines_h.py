@@ -381,14 +381,14 @@ def _register_grid_defines(enable_rfm_precompute: bool) -> None:
 // CUDA_3D_LOOP: Similar to LOOP_OMP, in practice, but different in structure, uses threads of a 1D CUDA block structure to evaluate a 3D "loop"
 #define CUDA_3D_LOOP(i0, i0_min, i0_max, i1, i1_min, i1_max, i2, i2_min, i2_max) \
   for (int j = 0; j < ( (i0_max - i0_min)*(i1_max-i1_min)*(i2_max - i2_min) )/(blockDim.x*gridDim.x) + 1; j++) { \
-    int threadIndex = (blockIdx.x * blockDim.x + threadIdx.x) + j*blockDim.x*gridDim.x;\
-    if (threadIndex < (i0_max - i0_min)*(i1_max-i1_min)*(i2_max - i2_min)) { \
-            int i0 = threadIndex / ((i2_max - i2_min)*(i1_max-i1_min)); \
-            int i1 = (threadIndex - ((i2_max - i2_min)*(i1_max-i1_min))*i0)/ (i2_max-i2_min); \
-            int i2 = threadIndex - ((i2_max - i2_min)*(i1_max-i1_min))*i0 - (i2_max-i2_min)*i1; \
-            i0 += i0_min; \
-            i1 += i1_min; \
-            i2 += i2_min;
+    const int n_i0 = (i0_max) - (i0_min); \
+    const int n_i1 = (i1_max) - (i1_min); \
+    const int n_i2 = (i2_max) - (i2_min); \
+    int threadIndex = (blockIdx.x * blockDim.x + threadIdx.x) + j*blockDim.x*gridDim.x; \
+    if (threadIndex < n_i0 * n_i1 * n_i2) { \
+            int i0 = threadIndex % n_i0 + (i0_min); \
+            int i1 = (threadIndex / n_i0) % n_i1 + (i1_min); \
+            int i2 = threadIndex / (n_i0 * n_i1) + (i2_min); 
 
 #define END_CUDA_3D_LOOP }}
 
