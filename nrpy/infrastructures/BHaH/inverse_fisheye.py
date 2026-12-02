@@ -147,6 +147,19 @@ else {{
 {metric_code}
 }} // END ELSE: third-order kernel""")
     prefunc = rf"""
+/**
+ * Evaluate one inverse-fisheye layer kernel and its derivatives with respect to rho squared.
+ *
+ * Use the Taylor expansion near the origin and stable expressions elsewhere.
+ *
+ * @param R Positive physical equatorial transition center.
+ * @param w Positive physical equatorial transition width.
+ * @param rho Nonnegative ellipsoidal radius of the physical point.
+ * @param derivative_order Requested derivative order: 0, 1, or 3.
+ * @param[out] f Kernel G(rho)/rho and requested derivatives in f[0] through f[derivative_order].
+ *
+ * @note Unrequested entries of f are untouched; rho=0 uses the removable limit.
+ */
 static inline void inverse_fisheye_layer{suffix}(
     const {calc_type} R, const {calc_type} w, const {calc_type} rho,
     const int derivative_order, {calc_type} f[4]) {{
@@ -211,7 +224,18 @@ if (derivative_order == 3)
 """
     cfc.register_CFunction(
         includes=includes,
-        desc="Evaluate scale with derivative_order 0 (value), 1 (gradient), or 3 (full metric jet). Unrequested derivative arrays are untouched and may be NULL.",
+        desc="""Evaluate the inverse-fisheye scale and its physical Cartesian derivatives.
+
+@param[in] params Normalized inverse-fisheye layer parameters.
+@param[in] x Physical Cartesian position.
+@param derivative_order Requested derivative order: 0 (value), 1 (gradient), or 3 (through third order).
+@param[out] lambda Scale in q = lambda*x.
+@param[out] v Physical Cartesian gradient, written for derivative_order >= 1.
+@param[out] W Physical Cartesian Hessian, written for derivative_order == 3.
+@param[out] U Third physical Cartesian derivatives, written for derivative_order == 3.
+
+@note Unrequested derivative arrays are untouched and may be NULL.
+""",
         cfunc_type="void",
         name="inverse_fisheye_scale" + suffix,
         params="const params_struct *restrict params, const REAL x[3], const int derivative_order, REAL *lambda, REAL v[3], REAL W[3][3], REAL U[3][3][3]",
@@ -254,7 +278,15 @@ return 1;
 """
     cfc.register_CFunction(
         includes=includes,
-        desc="Solve the monotone scalar inverse along a physical ray using bracketed Newton iteration.",
+        desc="""Solve the monotone scalar inverse along a physical ray using bracketed Newton iteration.
+
+@param[in] params Normalized inverse-fisheye layer parameters.
+@param[in] q Computational Cartesian position.
+@param[out] x Recovered physical Cartesian position; valid only on success.
+@return 0 on convergence (including the origin), 1 for invalid scale or norm, nonfinite residual, bracket collapse, or iteration exhaustion.
+
+@note Newton steps outside the bracket fall back to bisection; at most 100 iterations are attempted.
+""",
         cfunc_type="int",
         name="inverse_fisheye_solve" + suffix,
         params="const params_struct *restrict params, const REAL q[3], REAL x[3]",
@@ -304,7 +336,19 @@ for (int i=0; i<3; i++) for (int j=0; j<3; j++) {{
 """
     cfc.register_CFunction(
         includes=includes,
-        desc="Evaluate inverse-map Jacobians and computational metric derivatives at physical x.",
+        desc="""Evaluate inverse-map Jacobians and computational metric derivatives at physical x.
+
+@param[in] params Normalized inverse-fisheye layer parameters.
+@param[in] x Physical Cartesian position.
+@param derivatives Whether to compute the reference metric and its first two derivatives as well as Jacobians.
+@param[out] J Jacobian dq[a]/dx[i].
+@param[out] K Inverse Jacobian dx[a]/dq[i].
+@param[out] g Reference metric in computational coordinates, written only when derivatives is true.
+@param[out] dg First computational-coordinate derivatives of g, written only when derivatives is true.
+@param[out] ddg Second computational-coordinate derivatives of g, written only when derivatives is true.
+
+@note When derivatives is false, g, dg, and ddg are untouched and may be NULL.
+""",
         cfunc_type="void",
         name="inverse_fisheye_geometry" + suffix,
         params="const params_struct *restrict params, const REAL x[3], const bool derivatives, REAL J[3][3], REAL K[3][3], REAL g[3][3], REAL dg[3][3][3], REAL ddg[3][3][3][3]",
@@ -352,7 +396,19 @@ return (kind==1) ? K[i][j] : J[i][j];
 """
     cfc.register_CFunction(
         includes=includes,
-        desc="Evaluate map and Jacobian components for generated BHaH C.",
+        desc="""Evaluate a physical position or Jacobian component with a thread-local coordinate cache.
+
+@param[in] params Normalized inverse-fisheye layer parameters, included in the cache key.
+@param q0 First computational Cartesian coordinate.
+@param q1 Second computational Cartesian coordinate.
+@param q2 Third computational Cartesian coordinate.
+@param kind Select 0 for physical position, 1 for dx/dq, or 2 for dq/dx; other values also select dq/dx.
+@param i Position component or Jacobian row index, from 0 through 2.
+@param j Jacobian column index, from 0 through 2; unused for kind == 0.
+@return x[i] for kind == 0, K[i][j] for kind == 1, or J[i][j] otherwise.
+
+@warning A failed coordinate inversion terminates the program with exit(1).
+""",
         cfunc_type="REAL",
         name="inverse_fisheye_component" + suffix,
         params="const params_struct *restrict params, const REAL q0, const REAL q1, const REAL q2, const int kind, const int i, const int j",
@@ -394,7 +450,12 @@ if (!(isfinite(params->zmax) && params->zmax > 0 && isfinite(params->inverse_fis
 """
     cfc.register_CFunction(
         includes=includes,
-        desc="Validate physical parameters and normalize equal physical axis extents.",
+        desc="""Validate physical parameters and normalize equal physical axis extents.
+
+@param[in,out] params Read grid_physical_size and layer a, R, Rz, w; write inverse_fisheye_c and xmin/xmax, ymin/ymax, zmin/zmax.
+
+@warning Invalid layer parameters, physical extent, or normalization terminate the program with exit(1).
+""",
         cfunc_type="void",
         name="inverse_fisheye_normalize" + suffix,
         params="params_struct *restrict params",
@@ -487,7 +548,15 @@ if (solve_failed) {
 """
     cfc.register_CFunction(
         includes=["BHaH_defines.h", "BHaH_function_prototypes.h"],
-        desc="Precompute inverse spheroidal reference geometry, including ghost zones.",
+        desc="""Precompute inverse-fisheye reference geometry at all grid points, including ghost zones.
+
+@param[in] commondata Common simulation parameters; unused by this grid loop.
+@param[in] params Grid dimensions and normalized inverse-fisheye parameters.
+@param[in] xx Computational coordinate arrays, including ghost zones.
+@param[in,out] auxevol_gfs Write the reference metric, inverse metric, determinant, and first two metric derivatives; preserve other gridfunctions.
+
+@warning A failed coordinate inversion terminates the program with exit(1) after the parallel grid loop.
+""",
         cfunc_type="void",
         name="generalrfm_precompute",
         CoordSystem_for_wrapper_func=CoordSystem,
@@ -576,7 +645,14 @@ commondata->dt = NRPYMIN(commondata->dt, commondata->CFL_FACTOR*ds);
 """
         cfc.register_CFunction(
             includes=["BHaH_defines.h"],
-            desc="Conservative inverse-fisheye CFL bound, without global grid traversal.",
+            desc="""Restrict the timestep using a conservative inverse-fisheye spacing bound without a grid traversal.
+
+@param[in,out] commondata Read CFL_FACTOR and reduce dt if the bound requires a smaller timestep.
+@param[in] params Grid spacings and normalized inverse-fisheye parameters; read without modification.
+@param[in] xx Coordinate arrays; unused because the spacing bound requires no grid scan.
+
+@note This bound may reduce the timestep relative to the sampled minimum spacing.
+""",
             cfunc_type="void",
             name="cfl_limited_timestep",
             params="commondata_struct *restrict commondata, params_struct *restrict params, REAL *restrict xx[3]",
