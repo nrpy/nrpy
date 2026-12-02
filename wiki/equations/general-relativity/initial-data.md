@@ -17,6 +17,8 @@ linearized Teukolsky-wave modes `TeukolskyWave`, `TeukolskyWave21`, and
 
 ## Detail
 
+### `InitialData_Cartesian`: `BrillLindquist` And `Kasner` 
+
 `InitialData_Cartesian` initializes `gammaDD`, `KDD`, `alpha`, `betaU`, `BU`,
 and the Cartesian symbols `x`, `y`, and `z`. `BrillLindquist` registers two
 black-hole positions and masses, builds a conformally flat spatial metric, and
@@ -29,6 +31,8 @@ For arbitrary exponents its vacuum Hamiltonian residual is
 `((sum_i p_i)^2-sum_i p_i^2)/t^2`.
 
 Evidence (descriptive behavior): `general_relativity/InitialData_Cartesian.py::kasner_adm_quantities`; corroboration: direct contraction of the returned diagonal `gammaDD` and `KDD` gives the displayed Hamiltonian residual; trusted expression samples do not enforce physical parameter conditions.
+
+### `InitialData_Spherical`: `UIUCBlackHole`, `StaticTrumpet`, And `OffsetKerrSchild` 
 
 `InitialData_Spherical` initializes the same ADM outputs with spherical symbols
 `r`, `th`, and `ph`. `UIUCBlackHole` registers `M` and `chi` and returns the
@@ -51,6 +55,8 @@ NRPy option-name mapping and its distinction from `BHSHarmonicSlicing`.
 
 Evidence (scientific/interface requirement): `arXiv:1712.07658v2`, Eqs. (65), (67), and (69); corroboration: `general_relativity/InitialData_Spherical.py::StaticTrumpet`, for the lapse/conformal-factor identity only; none separate for the paper-defined evolution pairing.
 
+### Gauge Handling And `TeukolskyWave` 
+
 Gauge handling is explicit. If an initial-data family does not define gauge
 quantities, or if `override_gauge_with_standard=True`, the provider sets
 `betaU` and `BU` to zero and computes the standard lapse from
@@ -63,7 +69,9 @@ The Teukolsky-wave families (`TeukolskyWave`, `TeukolskyWave21`, and
 lapse, zero shift, and zero `BU`, and reject
 `override_gauge_with_standard=True` with a `ValueError`.
 
-Evidence (descriptive behavior): `general_relativity/InitialData_Spherical.py::TeukolskyWave` (the deciding module's `__main__` checks the gauge values and the override rejection for all three modes).
+Evidence (descriptive behavior): `general_relativity/InitialData_Spherical.py::__init__` and `TeukolskyWave` (the deciding module's `__main__` checks the gauge values and the override rejection for all three modes).
+
+### Trusted Files And Binary-Puncture Paths
 
 The trusted files validate the public object state for each supported family:
 Cartesian Brill-Lindquist and Kasner, plus spherical UIUCBlackHole,
