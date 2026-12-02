@@ -371,58 +371,55 @@ class InitialData_Spherical:
 
         # Step 2: Set the radial coefficients: A, B, C (even parity; modes 20, 22) and
         #         K_rad, L_rad (odd parity; mode 21; not the extrinsic curvature K_{ij}).
-        # Step 2.a: Outgoing wave.
-        A_out = 24 * Amp * (F[2] / r**3 + 3 * F[1] / r**4 + 3 * F[0] / r**5)
-        B_out = (
-            -4
-            * Amp
-            * (F[3] / r**2 + 3 * F[2] / r**3 + 6 * F[1] / r**4 + 6 * F[0] / r**5)
-        )
-        C_out = (
-            2
-            * Amp
-            * (
-                F[4] / r
-                + 2 * F[3] / r**2
-                + 3 * F[2] / r**3
-                + 3 * F[1] / r**4
-                + 3 * F[0] / r**5
-            )
-        )
-        K_rad_out = -4 * Amp * (F[2] / r**2 + 3 * F[1] / r**3 + 3 * F[0] / r**4)
-        L_rad_out = (
-            2 * Amp * (F[3] / r + 2 * F[2] / r**2 + 3 * F[1] / r**3 + 3 * F[0] / r**4)
-        )
-        # Step 2.b: Ingoing wave.
-        A_in = 24 * Amp * (-p[2] / r**3 + 3 * p[1] / r**4 - 3 * p[0] / r**5)
-        B_in = (
-            4
-            * Amp
-            * (-p[3] / r**2 + 3 * p[2] / r**3 - 6 * p[1] / r**4 + 6 * p[0] / r**5)
-        )
-        C_in = (
-            2
-            * Amp
-            * (
-                -p[4] / r
-                + 2 * p[3] / r**2
-                - 3 * p[2] / r**3
-                + 3 * p[1] / r**4
-                - 3 * p[0] / r**5
-            )
-        )
-        K_rad_in = 4 * Amp * (p[2] / r**2 - 3 * p[1] / r**3 + 3 * p[0] / r**4)
-        L_rad_in = (
-            2 * Amp * (p[3] / r - 2 * p[2] / r**2 + 3 * p[1] / r**3 - 3 * p[0] / r**4)
-        )
-        # Step 2.c: Select the branch; the regular wave is outgoing + ingoing.
+        def radial_out(F: List[sp.Expr]) -> List[sp.Expr]:
+            return [
+                24 * Amp * (F[2] / r**3 + 3 * F[1] / r**4 + 3 * F[0] / r**5),
+                -4
+                * Amp
+                * (F[3] / r**2 + 3 * F[2] / r**3 + 6 * F[1] / r**4 + 6 * F[0] / r**5),
+                2
+                * Amp
+                * (
+                    F[4] / r
+                    + 2 * F[3] / r**2
+                    + 3 * F[2] / r**3
+                    + 3 * F[1] / r**4
+                    + 3 * F[0] / r**5
+                ),
+                -4 * Amp * (F[2] / r**2 + 3 * F[1] / r**3 + 3 * F[0] / r**4),
+                2
+                * Amp
+                * (F[3] / r + 2 * F[2] / r**2 + 3 * F[1] / r**3 + 3 * F[0] / r**4),
+            ]
+
+        def radial_in(p: List[sp.Expr]) -> List[sp.Expr]:
+            return [
+                24 * Amp * (-p[2] / r**3 + 3 * p[1] / r**4 - 3 * p[0] / r**5),
+                4
+                * Amp
+                * (-p[3] / r**2 + 3 * p[2] / r**3 - 6 * p[1] / r**4 + 6 * p[0] / r**5),
+                2
+                * Amp
+                * (
+                    -p[4] / r
+                    + 2 * p[3] / r**2
+                    - 3 * p[2] / r**3
+                    + 3 * p[1] / r**4
+                    - 3 * p[0] / r**5
+                ),
+                4 * Amp * (p[2] / r**2 - 3 * p[1] / r**3 + 3 * p[0] / r**4),
+                2
+                * Amp
+                * (p[3] / r - 2 * p[2] / r**2 + 3 * p[1] / r**3 - 3 * p[0] / r**4),
+            ]
+
+        # Step 2.a: Select the branch; the regular wave is outgoing + ingoing.
         if branch == "outgoing":
-            A, B, C, K_rad, L_rad = A_out, B_out, C_out, K_rad_out, L_rad_out
+            A, B, C, K_rad, L_rad = radial_out(F)
         elif branch == "ingoing":
-            A, B, C, K_rad, L_rad = A_in, B_in, C_in, K_rad_in, L_rad_in
+            A, B, C, K_rad, L_rad = radial_in(p)
         else:
-            A, B, C = A_out + A_in, B_out + B_in, C_out + C_in
-            K_rad, L_rad = K_rad_out + K_rad_in, L_rad_out + L_rad_in
+            A, B, C, K_rad, L_rad = [o + i for o, i in zip(radial_out(F), radial_in(p))]
 
         # Step 3: Set the 3-metric gamma_{ij} = eta_{ij} + h_{ij},
         #         where eta_{ij} = diag(1, r^2, r^2 sin^2 theta).
