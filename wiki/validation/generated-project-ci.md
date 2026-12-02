@@ -1,527 +1,257 @@
 # Generated Project CI
 
-> CI coverage for generated projects, external backend validation, and waveform consistency checks. · Status: confirmed
+> GitHub Actions workflows, local build scripts, waveform regression checks, and proof limits for generated NRPy projects. · Status: confirmed
 > Up: [Validation](index.md)
 
 ## Summary
 
-Workflow YAML separates static analysis, Ubuntu/macOS code generation, ETLegacy
-regression, Dendro application validation plus a weekly run of the same checks
-against the head of Dendrolib's master branch, Charm++/superB, and
-trusted/current waveform consistency routes. These are configured routes, not
-execution-result snapshots.
+GitHub workflows configure generated-project builds and scoped numerical
+checks. The tables and commands below define their inputs, assertions, and
+limits; they record no execution outcomes.
 
 ## Detail
 
-Configured GitHub job map:
+### Configured Workflow Matrix
 
-| Job | Configured context | Generate/build scope | Run/result-check scope |
+| Workflow step | Runner environment | Generation and build scope | Execution and numerical check scope |
 | --- | --- | --- | --- |
-| `static-analysis` | Configured Linux/Python matrix | No generated project coverage | Python file execution plus version-dependent static checks; see [Static Analysis](static-analysis.md) |
-| `codegen-ubuntu` | Configured Ubuntu/Python matrix | Installs NRPy, generates in `tmp/`, and builds the selected default C/library projects with `make`, spanning elliptic, wave, black-hole, PN, SEOBNR, TOV, hydro, BHaHAHA, and `sebobv2` routes. It generates and installs `sebobv1_jax`, then calls `SEOBNRv5_aligned_spin_coefficients` once with Python-scalar inputs and prints the result. | The `make` builds run no generated executable, and `make clean` follows each; the JAX call checks no returned value; MANGA commands are commented out. |
-| `codegen-mac` | Configured macOS/Python matrix | Same selected default C/library builds and JAX generation, install, and call as Ubuntu; no Dendro generation or build; GSL installed with Homebrew | No generated C executable or test is run; the JAX call checks no returned value. |
-| `einsteintoolkit-validation` | Configured Ubuntu/Apptainer Einstein Toolkit image | Generates `carpet_wavetoy_thorns.py` and `carpet_baikal_thorns.py`, links ETLegacy thorns/fixtures into ET, then builds ET | Runs the configured Baikal, BaikalVacuum, and WaveToyNRPy Cactus testsuites and fails on reported failures. No `carpetx_*` generation/build/run. |
-| `dendro-validation` | Ubuntu 24.04 runner with apt-installed Open MPI, GSL, BLAS/LAPACK, and gfortran; matrix `formulation: [bssn, fccz4]`; 75-minute job timeout | Each leg runs `nrpy/examples/tests/dendro_application_check.py`, which generates the W and chi projects twice, configures and builds them against Dendrolib master, solves TwoPunctures once per variant, and runs short MPI evolutions with a scheduled remesh test, horizon finds, wave extraction, checkpoint and restore, 1/3/4-rank repeats, FD4/6/8 initialization, a stored-reference comparison of the evolved diagnostics, and process-boundary rejections. | Proves only the named layers for the helper's CI profiles: generation determinism, compile/link compatibility, closed-form TwoPunctures ADM and horizon-mass agreement, symmetry properties, restart identity, rank-count agreement, agreement with the stored reference for the evolved diagnostics (a regression check, not a correctness proof), ordering of the initial Hamiltonian-constraint norm with FD order (not a convergence test), and the listed rejections. It is not long-time, merger, or production-resolution evidence. |
-| `dendro-validation-dendrolib-master` (`dendrolib-canary.yml`) | Weekly schedule and manual dispatch only; same runner, packages, matrix, and timeout as `dendro-validation`. | Runs the same helper with `--dendrolib-ref master`: Dendrolib is cloned at the head of its master branch through an explicit shallow clone, and the resolved commit is printed. | Same checks as `dendro-validation`; a pass or failure is evidence only for the printed Dendrolib commit, and pull requests also use master through the generated CMake project. |
-| `charmpp-validation` | Configured Ubuntu/Apptainer Charm++ context | Generates and builds the configured superB elliptic, spectroscopy, and collision projects | Runs the configured collision executable through `charmrun`; no explicit scientific-output assertion beyond process success. |
-| `sebob-consistency-test` | Configured Ubuntu matrix | Checks out the workflow-selected trusted revision; generates/builds trusted and current SEOBNRv5 variants | Each helper invocation rebuilds both executables, uses exactly ten deterministic inputs, and requires median current/trusted amplitude-plus-phase error not exceed the perturbation-derived baseline. |
-| `sebobv2-consistency-test` | Same Ubuntu matrix shape | Generates/builds trusted and current `sebobv2` at the workflow-selected trusted revision | Uses the same ten-input and median-error criterion. |
-| `projected-reference-and-matching` (`sebobv2-projected-attachment.yml`) | Path-filtered pull requests and pushes to `main`, plus manual dispatch | Analyzes the listed Python modules, including Hamiltonians, PN equations, dynamics/sampler registrars, and the spin-sampling checker; builds current `aligned` and diagnostic `projected-attachment` SEBOBv2 projects and independently corrected pinned scalar/projected references; generates prescribed-frame and PN-sampling C tests with ordinary and ASan/UBSan builds, plus a PN-adapter diagnostic sandbox | Runs projected reference/matching checks, corrected-reference waveform byte comparisons, strict-input rejections, and the aligned PN-call tripwire; explicitly invokes prescribed-frame and spin-sampling checkers and checks PN-adapter finite output, quaternion norm, mode power, and unchanged IMR stdout. |
+| `static-analysis` | Linux / Python matrix | No generated `project/` builds | Module execution + static linters ([Static Analysis](static-analysis.md)) |
+| `codegen-ubuntu` | Ubuntu/Python matrix | Installs NRPy; generates in `tmp/`, `make`/`make clean` default C/library examples, all SEOBNRv5 approximants x `{production, -calibration_no_spin, -calibration_spin, -nrpy_calibrated}`; MANGA excluded | No C execution; JAX install/call below |
+| `codegen-mac` | macOS, Homebrew GSL | Same C/library and JAX builds; no Dendro | No C execution; JAX install/call below |
+| `einsteintoolkit-validation` | Ubuntu/Apptainer | Builds generated ETLegacy wave/GR thorns and symlinked tests; no CarpetX | Cactus `Baikal`, `BaikalVacuum`, `WaveToyNRPy` testsuites (`RELTOL 1e-11`); nonzero failures fail the job |
+| `dendro-validation` | Ubuntu/MPI, BSSN/fCCZ4 | Double-generates/builds W/chi against Dendrolib `master`, `CPU_ARCH=x86-64-v3` | [Dendro checks](../infrastructures/dendro/production-validation-and-deferred-checks.md): short MPI evolutions, restart/rank comparisons, FD ordering, stored reference, negative inputs |
+| `dendro-validation-dendrolib-master` | Weekly/manual Ubuntu job | Explicit `--dendrolib-ref master` shallow clone; prints resolved revision | Same Dendro helper suite |
+| `charmpp-validation` | Ubuntu/Apptainer | Builds superB elliptic, spectroscopy, collision | Collision via `charmrun +p2`; exit status only |
+| `sebob-consistency-test` | Ubuntu matrix | Trusted/current SEOBNRv5 builds | Ten-input amplitude/phase median error versus perturbation baseline |
+| `sebobv2-consistency-test` | Ubuntu matrix | Trusted/current SEBOBv2 builds | Same criterion via `sebobv2_consistency_check.py` |
+| `projected-reference-and-matching` | Linux | Python analysis; current/prepared-reference SEBOBv2, frame/sampling tests, adapter | Attachment/NQC/IMR, bytes, strict inputs, PN tripwire, frames, sampling, adapter (Ev: `sebobv2-projected-attachment.yml`) |
+| `generated-bhah-roundtrip` | Linux, float/double | Analysis; BHaH N1/N8 converters | Unequal xy/z maps, near-origin/difficult inversions, and N8 Cartesian shell in double (Ev: `spheroidal_fisheye_roundtrip_check.py`) |
 
-Claim evidence:
-- Claim: `sebobv2-projected-attachment.yml` configures `projected-reference-and-matching` to analyze the listed modules, build current aligned and diagnostic projected executables and independently corrected pinned scalar/projected references, invoke the projected checker with all comparison paths, run both `seobnr_precessing_frame_check.py --run --sanitizers` and `seobnr_spin_sampling_check.py --run --sanitizers`, and execute a PN-adapter diagnostic comparison. The workflow establishes configured checks, not a hosted pass.
-- Role: CI behavior
-- Deciding authority: [sebobv2-projected-attachment.yml](../../.github/workflows/sebobv2-projected-attachment.yml), `on`, `projected-reference-and-matching`, `Analyze the modified Python modules`, `Apply the canonical Hessian normalization to comparison sources`, `Check generated prescribed frames, signed modes, and polarizations`, `Check the generated PN mean-axis sampler and raw control`, `Check projected references through NQC and merger-ringdown`, and `Check the PN-to-frame adapter and unchanged IMR output`
-- Corroboration: [sebobv2_projected_attachment_check.py](../../nrpy/examples/tests/sebobv2_projected_attachment_check.py), [seobnr_precessing_frame_check.py](../../nrpy/examples/tests/seobnr_precessing_frame_check.py), and [seobnr_spin_sampling_check.py](../../nrpy/examples/tests/seobnr_spin_sampling_check.py), `__main__` and `main`, define the invoked options and checks.
+Evidence (CI behavior): `main.yml`; `dendrolib-canary.yml`; `sebobv2-projected-attachment.yml`; `spheroidal_fisheye_roundtrip.yml`; `sebob_consistency_check.py`; `sebobv2_consistency_check.py`; `sebobv2_projected_attachment_check.py`; `spheroidal_fisheye_roundtrip_check.py`.
 
-The dedicated analysis step explicitly includes
-`SEOBNRv5_aligned_spin_Hamiltonian.py`,
-`SEOBNRv5_quasi_precessing_spin_Hamiltonian.py`, and
-`SEOBNRv5_spin_evolution_equations.py`. For each listed module it runs direct
-Pylint with `--fail-under=10` and the single-file static-analysis script,
-whose target execution invokes the module's doctests and trusted-expression
-comparison. The equation checks cover the singly normalized canonical
-Hessians, the isolated Eq. (49a) in-plane coefficient, exact PN spin-norm,
-raw longitudinal-rate, and mean-rate tangency identities, body exchange, and
-a proper-rotation comparison.
-Their meanings and limits are documented in [Aligned-Spin
-Hamiltonian](../equations/seobnr/aligned-spin-hamiltonian.md) and [Precessing
-Dynamics](../equations/seobnr/precessing-dynamics.md).
+### Projected-Attachment References And Strict-Input Checks
 
-The scalar and projected reference sources are pinned independently of the
-candidate. Before generating their executables, the workflow removes only the
-extra `/ self.nu` from the aligned Hamiltonian definitions of
-`dHreal_dr_dr` and `dHreal_dr_dpphi`; their first derivative already
-differentiates `Hreal/nu`. The preparation requires each expected old expression
-to occur exactly once and retains the other historical equations and callers.
-Thus byte equality is required against independently corrected pinned
-references, not unmodified historical output. The reference, NQC, and IMR-phase
-numerical bounds are unchanged by this preparation.
+The dedicated workflow analyzes Hamiltonians, PN equations, generators, and
+checkers with Pylint `--fail-under=10` and the single-file static-analysis
+script. Target execution runs doctests/trusted-expression comparisons; see
+[Aligned-Spin Hamiltonian](../equations/seobnr/aligned-spin-hamiltonian.md) and
+[Precessing Dynamics](../equations/seobnr/precessing-dynamics.md) for their meaning.
 
-Claim evidence:
-- Claim: The dedicated workflow analyzes the aligned/quasi-precessing Hamiltonian and PN modules, and prepares its independently pinned comparison sources solely by removing the extra `nu` division from the aligned noncircular `rr` and `r,pphi` Hessians before generation. Byte comparisons use those corrected references; the numerical matching bounds remain required.
-- Role: CI behavior
-- Deciding authority: [sebobv2-projected-attachment.yml](../../.github/workflows/sebobv2-projected-attachment.yml), `Analyze the modified Python modules`, `Apply the canonical Hessian normalization to comparison sources`, and `Check projected references through NQC and merger-ringdown`
-- Corroboration: [single_file_static_analysis.sh](../../.github/single_file_static_analysis.sh), target execution; the Hamiltonian constructors' circular-restriction and finite-difference doctests; [SEOBNRv5_spin_evolution_equations.py](../../nrpy/equations/seobnr/SEOBNRv5_spin_evolution_equations.py), constructor doctests; [sebobv2_projected_attachment_check.py](../../nrpy/examples/tests/sebobv2_projected_attachment_check.py), `main`, `check_handoff`, `check_matching`, and `check_phase_overlap`.
+Evidence (CI behavior): `sebobv2-projected-attachment.yml::projected-reference-and-matching`; `single_file_static_analysis.sh::run_test_step`.
 
-The projected checker takes `--project` for a built current project generated
-with `--waveform-configuration projected-attachment
---projected-attachment-diagnostics` and requires `--aligned-project` with it.
-`--baseline` optionally supplies the historical scalar comparison executable,
-while `--projected-baseline` supplies the historical projected comparison
-executable that accepts scalar spin fields and `use_projected_attachment`.
-The dedicated workflow supplies both after the Hessian preparation above.
-For `CASE_DATA`, the checker compares the `10M` orbital and spin reference with
-RKF45 integration of the shared generated equations, checks attachment-time and
-QNM equality, NQC matching residuals, IMR phase overlap, and finite output with
-increasing times. It requires byte-identical current/baseline waveform stdout
-for each supplied baseline. Its aligned PN-call tripwire must preserve stdout;
-the historical scalar positive control must call PN dynamics and fail with the
-named diagnostic and empty stdout. Selected invalid CLI and strict-parfile inputs
-must likewise fail with exact diagnostics and empty stdout. `run_checked`
-bounds subprocess execution time and output-file size and checks return status;
-temporary comparison files are removed on exit. These assertions test the
-selected model calculations and inputs, not agreement with numerical relativity.
+Scalar and projected reference checkouts use the same pinned upstream source,
+independently of the candidate. Before generation the workflow removes exactly
+the extra `/ self.nu` from aligned noncircular `dHreal_dr_dr` and
+`dHreal_dr_dpphi`, whose first derivative already differentiates `Hreal/nu`.
+Preparation requires each expected old expression exactly once and changes
+only those divisions, retaining the upstream revised fit and generators.
+Waveform byte comparisons therefore use prepared upstream references; the
+reference, NQC, and IMR-phase bounds remain required.
 
-Claim evidence:
-- Claim: With the project arguments above, the projected checker asserts reference and attachment numerics, waveform byte equality for supplied baselines, strict-input failure diagnostics with empty stdout, and absence of aligned PN calls using a tripwire and optional historical scalar positive control. The dedicated workflow supplies independently corrected pinned baselines; bounded subprocesses and temporary-file cleanup apply, and these checks do not establish numerical-relativity accuracy.
-- Role: descriptive behavior
-- Deciding authority: [sebobv2_projected_attachment_check.py](../../nrpy/examples/tests/sebobv2_projected_attachment_check.py), `__main__`, `main`, `CASE_DATA`, `REFERENCE_SOURCE`, `read_waveform`, `check_handoff`, `check_matching`, `check_phase_overlap`, `compile_pn_tripwire`, and `run_checked`
-- Corroboration: [sebobv2-projected-attachment.yml](../../.github/workflows/sebobv2-projected-attachment.yml), `Check projected references through NQC and merger-ringdown` supplies the current and baseline projects; configuration does not establish execution outcomes.
+Evidence (CI behavior): `sebobv2-projected-attachment.yml` reference checkouts, canonical Hessian preparation, and projected-reference comparison step.
 
-Both current SEBOBv2 configurations generate aligned-spin orbital kernels.
-The quasi-precessing Hamiltonian's `AinplaneSS_avg` correction is therefore
-covered as an expression, not as a term in a full vector-spin-coupled orbital
-calculation. Projected generation keeps the raw PN default. The mean-axis
-model and its consistent sampler are exercised separately by the PN checker
-below; their mathematical basis is in [Precessing
-Dynamics](../equations/seobnr/precessing-dynamics.md#unit-mean-axis-construction).
-P5 orbital coupling remains unimplemented.
+`sebobv2_projected_attachment_check.py` takes `--project` for a built current
+project generated with `--waveform-configuration projected-attachment
+--projected-attachment-diagnostics`, plus required `--aligned-project`.
+Optional `--baseline` and `--projected-baseline` supply scalar and projected
+comparison executables. The workflow supplies both prepared upstream builds;
+the projected reference retains its scalar fields and runtime
+`use_projected_attachment` interface, while current input lists are defined
+by the [SEBOBv2 generator](../examples/waveform-jax-pn-generators.md#sebobv2-generation-and-runtime-inputs).
 
-Claim evidence:
-- Claim: Generated SEBOBv2 orbital comparisons exercise aligned-spin kernels in both configurations and raw PN sampling for projected attachment. The separate mean-axis PN checker exercises the implemented mean sampler; neither comparison exercises P5 quasi-precessing orbital coupling.
-- Role: CI behavior
-- Deciding authority: [sebobv2.py](../../nrpy/examples/sebobv2.py), `generate_project`, aligned-spin initial-condition and dynamics registrations; [sebobv2-projected-attachment.yml](../../.github/workflows/sebobv2-projected-attachment.yml), generation and comparison steps
-- Corroboration: [SEOBNRv5_quasi_precessing_spin_Hamiltonian.py](../../nrpy/equations/seobnr/SEOBNRv5_quasi_precessing_spin_Hamiltonian.py), `AinplaneSS_avg` doctest; [seobnr_spin_sampling_check.py](../../nrpy/examples/tests/seobnr_spin_sampling_check.py), `PROFILES` and `generate`, register the separate raw and mean PN calculations.
+For `CASE_DATA`, the checker compares the `10M` orbital/spin reference with
+separately stepped RKF45 integration of the shared generated equations,
+including starts inside `10M`. `check_handoff` requires attachment-time and
+QNM equality; `check_matching` tests NQC residuals; `check_phase_overlap`
+tests IMR phase agreement. Waveform rows must be finite with increasing times.
+Each supplied baseline requires byte-identical waveform stdout for its cases.
 
-The PN spin-sampling checker generates the actual public RHS, angular-momentum
-evaluator, integrator, sampler, cleanup, and registered `SEOBNRv5_spin_state`
-type through central dynamics registration in fresh processes. A GNU linker
-wrapper observes accepted production RK8PD steps without changing them.
-The reference independently steps the same generated time RHS in orbital
-frequency using RKF45, dividing the axis and spin rates by `omega_dot`, and
-refines its own integration tolerance. This provides numerical integration
-and interpolation validation, not independent PN-coefficient proof.
+Evidence (descriptive behavior): `sebobv2_projected_attachment_check.py::main`, `CASE_DATA`, `REFERENCE_SOURCE`, `read_waveform`, `check_handoff`, `check_matching`, `check_phase_overlap`.
 
-| PN comparison | Checked behavior and scope |
+The aligned PN-call tripwire must preserve stdout. Its prepared scalar
+reference positive control must call PN dynamics and fail with the named
+diagnostic and empty stdout. Selected invalid positional arguments and strict
+parfile inputs likewise require exact diagnostics, failure status, and empty
+stdout. `run_checked` bounds subprocess time and output-file size and checks
+return status; temporary comparison files are removed on exit.
+
+Evidence (descriptive behavior): `sebobv2_projected_attachment_check.py::compile_pn_tripwire`, `run_checked`, `main`.
+
+These attachment checks do not independently test PN coefficients or
+numerical-relativity agreement. The [generated orbital/PN selections](../equations/seobnr/precessing-dynamics.md#frequency-indexed-mean-model-and-its-limits)
+bound which equations they exercise.
+
+### PN Spin-Sampling Checker
+
+`seobnr_spin_sampling_check.py` generates the public RHS, angular-momentum
+evaluator, integrator, sampler, cleanup, and registered spin-state type through
+central dynamics registration in fresh processes. A GNU linker wrapper observes
+accepted production RK8PD steps without changing them. The numerical reference
+independently integrates the same generated time RHS in orbital frequency with
+RKF45, dividing axis/spin rates by `omega_dot` and refining its own tolerance.
+It tests integration/interpolation without duplicating Hermite interpolation
+or independently deriving PN coefficients.
+
+Evidence (descriptive behavior): `seobnr_spin_sampling_check.py::generate`, `DRIVER`, `PROFILES`.
+
+| Comparison | Required quantities |
 | --- | --- |
-| Compiled point RHS | Input immutability, mean-axis local normalization and tangency, physical-spin torque tangency, body exchange, and proper rotation; a raw-control input must retain the nonzero longitudinal Eq. (72) component. |
-| Stored state and raw control | Shared increasing knot arrays matched to observed accepted steps; stored PN slopes in axis/chi1/chi2 order; raw sampler values equal separate natural-cubic GSL evaluations. |
-| Mean sampled geometry | Unit returned axis, reduced Eq. (65) from the same sampled vectors, both spin-projection families, physical spin components and magnitudes, including zero-spin and single-spin cases. |
-| Frequency comparisons | Retained knots, interval midpoints and quarter points, points on both sides of Hermite-stencil switches, interior points of the first interval, and fixed shared frequencies within `INITIAL_OMEGA..WINDOW_END`; exact first and last support endpoints are additionally compared with observed production knot states. |
-| Numerical refinement | `PROFILES` separately varies ODE tolerances and the requested initial-step divisor; compares against independently refined RKF45 references and reports first-interval, knot, midpoint, and shared-frequency trends. Accepted first steps can differ when GSL rejects a requested step. |
-| Query order and finite values | Repeated and reverse-order queries must reproduce the earlier values exactly; compiled arrays and parsed measurements must be finite before maxima are computed. |
-| Domain and cleanup | Mean sampling rejects immediately below/above support, NaN, and both infinities with the exact named diagnostic. Generated cleanup clears spline, accelerator, and slope pointers and tolerates a repeated call; the rejection driver registers cleanup at exit. Representative raw and mean cases also use ASan/UBSan and leak checking. |
+| Compiled RHS | Input immutability; mean local normalization/tangency; spin torque tangency; body exchange and proper rotation; nonzero raw Eq. (72) longitudinal control. |
+| Stored state | Common increasing knots matched to accepted steps; PN slopes in axis/chi1/chi2 order; raw samples identical to separate natural-cubic GSL evaluations. |
+| Mean geometry | Unit returned axis; Eq. (65) `L` and both projection families reconstructed from the same vectors; spin components/magnitudes including zero/single-spin inputs. |
+| Frequency points | Knots, midpoints, quarter points, both sides of stencil changes, first-interval interior, shared frequencies in `INITIAL_OMEGA..WINDOW_END`, and exact support endpoints. |
+| Refinement | Separate ODE-tolerance and requested-initial-step changes, independently refined RKF45 references, first-interval/knot/midpoint/shared-frequency errors. |
+| Query order | Repeated/reverse queries reproduce earlier values exactly; C arrays and parsed measurements are finite before maxima. |
+| Domain and cleanup | Named rejection just outside support, NaN, and both infinities; cleared spline/accelerator/slope pointers, repeated cleanup, and rejection cleanup at exit. |
 
-`bounds` applies the prospective `COMPONENT_BOUND = 1e-7` absolute limit to
-all returned mean-state components against the fine reference and to spin
-magnitude errors, including the unchanged default integration settings.
-It separately requires the reference-refinement bound and geometric/RHS
-identities. Raw sampling has its own literal-spline control requirements.
-`refinement_metrics` reports error trends and possible roundoff plateaus;
-it does not require every refinement to decrease every error. A bound on the
-sampled points is not a global supremum over the frequency interval. None of
-these checks establishes full dissipative closure, arbitrary instantaneous
-trajectory equivalence, strong-field accuracy, or agreement with numerical
-relativity.
+Evidence (descriptive behavior): `seobnr_spin_sampling_check.py::point_metrics`, `measure_output`, `bounds`, `refinement_metrics`, `check_rejection`, `DRIVER`.
 
-Claim evidence:
-- Claim: The PN checker calls the compiled public functions, observes actual production steps, compares raw spline values and mean sampled geometry, and uses independently refined RKF45 stepping in frequency as a numerical reference for knots and off-knot queries. It checks finite values, query order, domain rejection, and generated cleanup with optional sanitizers. Its finite-point bounds and refinement reports do not prove PN coefficients, a global error supremum, or waveform accuracy.
-- Role: descriptive behavior
-- Deciding authority: [seobnr_spin_sampling_check.py](../../nrpy/examples/tests/seobnr_spin_sampling_check.py), `CASES`, `PROFILES`, `generate`, `HEADER`, `DRIVER`, `point_metrics`, `measure_output`, `bounds`, `refinement_metrics`, `check_rejection`, and `main`
-- Corroboration: [SEOBNRv5_quasi_precessing_spin_dynamics.py](../../nrpy/infrastructures/BHaH/seobnr/dynamics/SEOBNRv5_quasi_precessing_spin_dynamics.py), `register_CFunction_SEOBNRv5_quasi_precessing_spin_dynamics`, and [SEOBNRv5_quasi_precessing_spin_sample.py](../../nrpy/infrastructures/BHaH/seobnr/dynamics/SEOBNRv5_quasi_precessing_spin_sample.py), `register_CFunction_SEOBNRv5_quasi_precessing_spin_sample`, define the actual generated functions under test. The Hermite interpolation is not duplicated as a reference.
+`bounds` requires `COMPONENT_BOUND = 1e-7` absolute error for every returned
+mean-state component and spin magnitude, including default integration settings,
+along with reference-refinement and geometric/RHS bounds. Raw sampling has its
+own literal-spline controls. `refinement_metrics` reports trends and possible
+roundoff plateaus, not monotonic improvement of every error. GSL can reject the
+requested initial step. Finite-point bounds are not a global frequency-interval
+supremum or proof of dissipative closure, instantaneous-trajectory equivalence,
+strong-field accuracy, or numerical-relativity waveform agreement.
 
-Without arguments, `seobnr_spin_sampling_check.py` runs only metric and
-output-parser doctests. In an isolated repository copy on Linux with the
-Python dependencies, GCC/GSL, GNU linker wrapping, `clang-format`, `env`, and
-`prlimit` available, run from the repository root:
+Evidence (descriptive behavior): `seobnr_spin_sampling_check.py::COMPONENT_BOUND`, `bounds`, `refinement_metrics`.
+
+Without arguments this checker runs only metric/parser doctests. From an
+isolated repository root on Linux with Python dependencies, GCC/GSL, GNU linker
+wrapping, `clang-format`, `env`, and `prlimit`, explicitly run
 
 ```bash
 PYTHONPATH=. python -B nrpy/examples/tests/seobnr_spin_sampling_check.py --run --sanitizers
 ```
 
-`--run` enables generation, compilation, and numerical checks;
-`--sanitizers` adds representative ASan/UBSan builds. `--default-only`
-restricts execution to default mean-axis `single`, `q3`, and `T2` inputs.
-`--output-dir DIR` retains generated sources, numerical output, and
-`results.json` in an absent or empty caller-owned directory; otherwise the
-owned temporary directory is removed on exit. These options require `--run`.
-The checker reuses `run_checked` for bounded subprocesses and creates caches
-inside its owned output. Measurements and resolved tool versions belong in
-command output or CI, not the KB.
+`--run` enables generation/build/numerical checks; `--sanitizers` adds
+representative raw/mean ASan/UBSan builds with leak checking. `--default-only`
+selects default mean `single`, `q3`, `T2` cases. `--output-dir DIR` retains
+generated files, numerical output, and `results.json` in an absent or empty
+caller-supplied directory; otherwise temporary output is removed on exit.
+These options require `--run`. Caches stay inside the checker's output;
+`run_checked` bounds subprocesses.
 
-The dedicated workflow includes the checker in pull-request and push path
-filters, analyzes it with the RHS, dynamics, and sampler modules, and invokes
-`--run --sanitizers` under `timeout 600s` in
+Evidence (descriptive behavior): `seobnr_spin_sampling_check.py::main`, `__main__`; `sebobv2_projected_attachment_check.py::run_checked`.
+
+The dedicated workflow includes this checker and generators in its path
+filters/analysis and invokes `--run --sanitizers` under `timeout 600s` in
 `Check the generated PN mean-axis sampler and raw control`.
 
-Claim evidence:
-- Claim: The dedicated workflow path filters and analysis include the PN sampling checker and generating modules, and its named PN step explicitly invokes `seobnr_spin_sampling_check.py --run --sanitizers` with an overall timeout. Local C execution is opt-in; default execution is metric/parser doctests, with temporary cleanup unless output retention is requested.
-- Role: CI behavior
-- Deciding authority: [sebobv2-projected-attachment.yml](../../.github/workflows/sebobv2-projected-attachment.yml), `on`, `Analyze the modified Python modules`, and `Check the generated PN mean-axis sampler and raw control`; [seobnr_spin_sampling_check.py](../../nrpy/examples/tests/seobnr_spin_sampling_check.py), `main` and `__main__`
-- Corroboration: [sebobv2_projected_attachment_check.py](../../nrpy/examples/tests/sebobv2_projected_attachment_check.py), `run_checked`, supplies subprocess limits. Workflow configuration does not establish any execution outcome.
+Evidence (CI behavior): `sebobv2-projected-attachment.yml` path filters, analysis, and PN mean-axis sampler step.
 
-The prescribed-frame checker generates each mode selection in a fresh Python
-process through the public registrars and `CFunction` output. Its C driver
-calls `SEOBNRv5_coprecessing_frame`, `SEOBNRv5_coprecessing_rotations`, and
-`SEOBNRv5_observer_strain` in sequence, with the shared `SEOBNRv5_J_frame`.
-It tests the actual generated numerical functions, rather than copied numerical
-bodies. `MODE_SELECTIONS` includes the default positive-m inputs through l=5,
+### Prescribed-Frame Checker
+
+`seobnr_precessing_frame_check.py` generates each mode selection in a fresh
+process through public registrars and `CFunction` output. The C driver calls
+the frame constructor, quaternion mode rotation, observer projection, and
+shared J basis. `MODE_SELECTIONS` includes default modes through l=5,
 `(2,2)` alone, and reordered `[(3,3),(2,0),(2,1)]` with complex `m=0`.
-Every selected degree is compared in full signed-m order.
+Every selected degree is checked in complete signed-m order.
 
-| Comparison | Prescribed inputs and checked quantities |
+Evidence (descriptive behavior): `seobnr_precessing_frame_check.py::MODE_SELECTIONS`, `generate`, `DRIVER_BODY`.
+
+| Comparison | Inputs and required quantities |
 | --- | --- |
-| Full frame histories | Fixed axes, a precessing cone, north/south pole crossings, uniform and nonuniform time grids, short histories, and a smooth C3-joined history visiting `e_z`, `e_x`, and `-e_y`; compares quaternions up to sign, full rotation matrices, axial phase, unit norm, consecutive signs, and the required refinement-error reduction. Neighboring axes remain resolved and nonantipodal. |
-| Independent modes and strain | Cartesian complex symmetric trace-free (STF) quadrupoles provide history comparisons; 70-digit exponentials of angular-momentum matrices provide independent pointwise rotations for every selected degree. Neither reference evaluates the production Wigner expressions. |
-| Conventions and covariance | `BQ=I`, noncommuting rotations, source z phases, isolated real/imaginary mode inputs, complex `m=0` included once, J-chart switches, `q -> -q`, constant axial-gauge changes with compensating mode phases, observer poles, inverse rotation, mode power, and rigid source-observer rotation with the polarization-basis phase. |
-| Frequency independence | Changes auxiliary frequency labels while holding times and axes fixed and requires byte-identical output; those labels are never passed to the constructor. |
-| Storage and driver failures | Empty and singleton histories, allocation-size overflow, injected failure at every constructor allocation observed for singleton and spline histories, unchanged output on failure, released workspace, and malformed or oversized driver inputs. |
+| Full frames | Fixed axis, precessing cone, pole crossings, uniform/nonuniform times, short histories, C3-joined path through `e_z`, `e_x`, `-e_y`; full matrices/quaternions, axial phase, norm, continuous signs, refinement reduction. |
+| Independent modes/strain | Cartesian complex STF quadrupoles for histories and 70-digit angular-momentum matrix exponentials for pointwise rotations; neither evaluates production Wigner expressions. |
+| Conventions | `BQ=I`, noncommuting rotations, z phases, real/imaginary inputs, complex `m=0` once, J-chart switches, `q -> -q`, compensated axial gauge, observer poles, inverse rotation, mode power, rigid source-observer covariance. |
+| Frequency independence | Vary auxiliary frequency labels at fixed times/axes and require byte-identical output; labels never enter the constructor. |
+| Storage | Empty/singleton histories, allocation-size overflow, every observed constructor allocation failure for singleton/spline histories, unchanged output on failure, freed workspace, malformed/oversized driver input. |
 
-Claim evidence:
-- Claim: The checker exercises the public generated constructor-to-modes-to-observer calculation for default, `(2,2)`-only, and reordered complex-`m=0` inputs, comparing full prescribed frames and axial phase, signed modes, strain, covariance, and storage behavior. Analytic histories, Cartesian STF tensors, and 70-digit angular-momentum exponentials provide references independent of production Wigner expressions; these checks do not validate PN physics.
-- Role: descriptive behavior
-- Deciding authority: [seobnr_precessing_frame_check.py](../../nrpy/examples/tests/seobnr_precessing_frame_check.py), `MODE_SELECTIONS`, `generate`, `DRIVER_BODY`, `DRIVER_HELPERS`, `lie_rotation`, `stf_reference`, `Product.compare`, `check_points`, `check_histories`, `check_seed_history`, and `check_storage`
-- Corroboration: [SEOBNRv5_coprecessing_angles.py](../../nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_coprecessing_angles.py), `register_CFunction_SEOBNRv5_coprecessing_frame`, and [SEOBNRv5_coprecessing_rotations.py](../../nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_coprecessing_rotations.py), the J-frame and mode/observer registrars, define the public functions called by the driver.
+Evidence (descriptive behavior): `seobnr_precessing_frame_check.py::lie_rotation`, `stf_reference`, `Product.compare`, `check_points`, `check_histories`, `check_seed_history`, `check_storage`.
 
-Without arguments, `seobnr_precessing_frame_check.py` runs only inexpensive
-metric doctests. In an isolated repository copy on Linux with the Python
-dependencies, a GCC-compatible compiler, GNU linker allocation wrappers,
-`clang-format`, `env`, and `prlimit` available, run from the repository root:
+The histories assume resolved, nonantipodal neighbors. These tests establish
+prescribed-frame numerical behavior, not PN evolution or waveform accuracy.
+Without arguments only inexpensive metric doctests run. In an isolated Linux
+repository with Python dependencies, a GCC-compatible compiler, GNU linker
+allocation wrapping, `clang-format`, `env`, and `prlimit`, run
 
 ```bash
 PYTHONPATH=. python -B nrpy/examples/tests/seobnr_precessing_frame_check.py --run --sanitizers
 ```
 
-`--run` enables generation, compilation, and numerical comparisons;
-`--sanitizers` adds AddressSanitizer and UndefinedBehaviorSanitizer builds with
-storage checks and representative prescribed inputs. `--run --seed-history-only`
-restricts the calculation to the C3-joined history using the `(2,2)` selection.
-The checker reuses `run_checked` for bounded subprocesses, keeps generated C,
-inputs, outputs, executables, and caches in an owned `TemporaryDirectory`
-respecting `TMPDIR`, and removes it on exit. Its fixed numerical bounds are
-acceptance criteria, not recorded results. Printed numerical measurements and
-tool versions belong in command output or CI, outside the KB.
+`--sanitizers` requires `--run` and adds ASan/UBSan storage and representative
+numerical checks. `--run --seed-history-only` selects the C3-joined `(2,2)`
+history. Bounded subprocesses and generated sources, inputs, executables,
+outputs, and caches use an automatically removed `TemporaryDirectory`
+respecting `TMPDIR`. The dedicated workflow explicitly invokes
+`--run --sanitizers` in `Check generated prescribed frames, signed modes, and polarizations`.
 
-Claim evidence:
-- Claim: Prescribed-frame C execution requires explicit `--run`; `--sanitizers` adds ASan/UBSan builds and requires `--run`, while no arguments run only metric doctests. The helper uses bounded subprocesses and automatically removed temporary output, and the dedicated workflow explicitly invokes `--run --sanitizers`.
-- Role: descriptive behavior
-- Deciding authority: [seobnr_precessing_frame_check.py](../../nrpy/examples/tests/seobnr_precessing_frame_check.py), `main` and `__main__`; [sebobv2_projected_attachment_check.py](../../nrpy/examples/tests/sebobv2_projected_attachment_check.py), `run_checked`
-- Corroboration: [sebobv2-projected-attachment.yml](../../.github/workflows/sebobv2-projected-attachment.yml), `Check generated prescribed frames, signed modes, and polarizations`, supplies the explicit invocation in scoped CI.
+Evidence (descriptive behavior): `seobnr_precessing_frame_check.py::main`, `__main__`; corroboration: `sebobv2-projected-attachment.yml` prescribed-frame step.
 
-The dedicated workflow also generates a projected SEBOBv2 executable with
-`validate_sandbox_flag` and `enable_sandbox_diagnostics_flag` enabled. Its
-`Check the PN-to-frame adapter and unchanged IMR output` step runs the default
-projected input, requires finite `validation_waveform.txt` rows with increasing
-times, checks sampled orbital axes against quaternion images of the z axis,
-checks quaternion norm and total mode-power conservation, and compares
-stdout byte for byte with ordinary projected generation. The frame and mode
-diagnostics cover the existing inspiral before NQC. This configured check
-exercises the PN adapter's call sequence and output; it does not independently
-validate PN evolution, full vector-spin/orbital coupling, ringdown-frame
-continuation, or waveform accuracy against numerical relativity. The existing
-scalar/projected byte comparisons and reference, NQC, and IMR-phase bounds remain
-separate requirements.
+### PN-To-Frame Adapter And Same-Build IMR Comparison
 
-Claim evidence:
-- Claim: The dedicated workflow executes the default projected PN-adapter sandbox and requires finite common-time frame/mode/strain output, increasing times, agreement between the sampled orbital axis and the quaternion's image of the z axis, quaternion norm, mode-power conservation, and unchanged ordinary IMR stdout. This is configured inspiral-adapter coverage, not a hosted result or independent PN-physics validation; scalar/projected byte controls and scientific matching bounds remain required.
-- Role: CI behavior
-- Deciding authority: [sebobv2-projected-attachment.yml](../../.github/workflows/sebobv2-projected-attachment.yml), `Check the PN-to-frame adapter and unchanged IMR output` and `Check projected references through NQC and merger-ringdown`
-- Corroboration: [sebobv2.py](../../nrpy/examples/sebobv2.py), `generate_project` and `register_CFunction_main_c`, define the sandbox registration, pre-NQC call sequence, diagnostic columns, and ordinary IMR output; [sebobv2_projected_attachment_check.py](../../nrpy/examples/tests/sebobv2_projected_attachment_check.py), `main`, retains the scalar/projected comparisons and matching assertions.
+`Check the PN-to-frame adapter and unchanged IMR output` generates projected
+SEBOBv2 with both development sandbox flags. For the default projected input
+it requires finite common-time `validation_waveform.txt` rows, increasing
+times, sampled orbital axes matching quaternion images of `e_z`, quaternion
+norm, and mode-power conservation. Stdout must match ordinary projected
+generation byte for byte in the same build environment.
 
-Claim evidence:
-- Claim: Both `codegen-ubuntu` and `codegen-mac` generate `sebobv1_jax`, run `pip install .` in the generated project, import `SEOBNRv5_aligned_spin_coefficients`, call it once without a JAX transformation such as `jax.jit`, with the Python-scalar inputs `(1.5, 0.3, -0.2, 0.02, 2.4627455127717882e-05, 50.0)`, and print the returned `Commondata`. The step fails only if generation, installation, import, or the call raises; it asserts no returned field or value and does not run the generated pytest, a float32 input, a traced function, or an accelerator.
-- Role: CI behavior
-- Deciding authority: [main.yml](../../.github/workflows/main.yml), jobs `codegen-ubuntu` and `codegen-mac`
-- Corroboration: `none available`; no other configured file restates these job commands
+Evidence (CI behavior): `sebobv2-projected-attachment.yml` PN-to-frame adapter step; corroboration: `sebobv2.py::generate_project`, `register_CFunction_main_c`.
 
-Claim evidence:
-- Claim: Each `sebob-consistency-test` helper invocation uses exactly ten deterministic input sets.
-- Role: CI behavior
-- Deciding authority: [`sebob_consistency_check.py`](../../nrpy/examples/tests/sebob_consistency_check.py), module `__main__` entry point, `num_sets`
-- Corroboration: `none available`; the workflow invokes the helper but does not independently restate its input count
+Diagnostics cover inspiral before NQC. This verifies adapter calls and output,
+without independently validating PN physics, full vector-spin/orbital coupling,
+or ringdown continuation. Prepared-reference waveform bytes and attachment/NQC/
+phase numerical bounds remain separate requirements. Workflow configuration
+and these prospective bounds record no execution result.
 
-Claim evidence:
-- Claim: The `sebobv2-consistency-test` helper invocation uses exactly ten deterministic input sets.
-- Role: CI behavior
-- Deciding authority: [`sebobv2_consistency_check.py`](../../nrpy/examples/tests/sebobv2_consistency_check.py), module `__main__` entry point, `num_sets`
-- Corroboration: `none available`; the workflow invokes the helper but does not independently restate its input count
+### `sebobv1_jax` install-and-call step
 
-The `codegen-ubuntu` and `codegen-mac` rows' generate/build-scope cells state
-that both jobs build all SEOBNRv5 approximant/calibration variants (each
-approximant × {production, `-calibration_no_spin`, `-calibration_spin`,
-`-nrpy_calibrated`}) alongside the other named default projects.
+Both `codegen-ubuntu` and `codegen-mac` generate `sebobv1_jax`, run `pip install .` inside the generated package, import `SEOBNRv5_aligned_spin_coefficients`, and evaluate it eagerly (without `jax.jit`) on Python scalars `(1.5, 0.3, -0.2, 0.02, 2.4627455127717882e-05, 50.0)`, printing the returned `Commondata`. The step fails only on generation, install, import, or call exceptions; it asserts no numerical field values and runs no `pytest`, `float32`, traced, or GPU/TPU execution.
 
-Claim evidence:
-- Claim: `codegen-ubuntu` and `codegen-mac` each generate and build the default C/library projects, including all SEOBNRv5 approximant/calibration variants (each approximant × {production, `-calibration_no_spin`, `-calibration_spin`, `-nrpy_calibrated`}), with no generated executable, test, or numerical result run for any of them.
-- Role: CI behavior
-- Deciding authority: [main.yml](../../.github/workflows/main.yml), jobs `codegen-ubuntu`, `codegen-mac`
+Evidence (CI behavior): `.github/workflows/main.yml` (`codegen-ubuntu`, `codegen-mac`).
 
-A successful named build can establish only named generation plus toolchain
-compile/link compatibility. Generation completion or file existence is not a
-semantic result; build does not prove runtime, and process completion does not
-prove semantics. [Code Test Policy](code-test-policy.md) owns validation-layer
-names, proof limits, the status-only gate, and the narrow examples exception.
+### Proof Limits, Local CI Script, And Unverified Paths
 
-Einstein Toolkit documents Cactus testsuites as regression comparisons, not
-convergence or physics-correctness tests; see official
-[Adding a test case](https://docs.einsteintoolkit.org/et-docs/Adding_a_test_case),
-heading `A test case is...`. Therefore the ET job establishes configured
-ETLegacy regression checks under its image, not broad numerical validation.
+Compilation establishes compile/link compatibility; exit status alone gives no
+numerical assertion ([Code Test Policy](code-test-policy.md), [Examples Exception](examples-product-exception.md)).
+Cactus testsuites and waveform RMSE scripts test regression tolerances, not
+global convergence. Charm++ invocation is documented in its Quickstart; CI
+does not test superB restart, `Psi4`, elliptic residual stopping, load balancing,
+TRAM, sections, or zero-copy paths.
 
-Official Charm++ [Quickstart](https://charm.readthedocs.io/en/v8.0.0/quickstart.html),
-headings `Compiling the Example` and `Running the Example`, supports the
-external `charmc`/`charmrun +pN` toolchain shape. NRPy's workflow alone decides
-its pinned Charm++ path and exact tested projects. It does not runtime-test
-restart, Psi4 output, elliptic residual-stop behavior, active load balancing,
-TRAM, sections, priority, immediate, expedited, or zero-copy paths.
+The manual `.github/full_nrpy_local_ci.sh` analyzes Python, generates superB
+and Carpet/CarpetX without host builds, and compiles selected standalone
+projects. Its `--cuda` list covers wave, elliptic, black-hole, hydro, and TOV
+examples, but TOVola ignores the token and builds plain C. The script installs
+no `nvcc` and runs no binary.
 
-Waveform comparison helpers directly parse generated executable stdout and
-compute their own amplitude-plus-phase regression metric. The Cactus testsuite
-route instead delegates numerical comparison to its fixture and tolerance
-configuration; the checked-in `WaveToyNRPy` test sets `RELTOL 1e-11`. NRPy's
-workflow parses the testsuite summary and fails on a nonzero failure count.
-Neither regression route proves physical accuracy beyond its stated fixtures or
-inputs, and workflow configuration does not establish execution outcomes.
-The Charm++ process-success cell is retained descriptive legacy, not precedent
-for adding another generic status-only build or runtime cell.
+[Dendro Production Validation](../infrastructures/dendro/production-validation-and-deferred-checks.md)
+defines CLI options, reference rounding, and untested Dendro modes. Other
+unverified GitHub paths are CarpetX build/runtime, CUDA execution, geodesics,
+GRoovy, MANGA, and Kasner. Generated `project/` output follows
+[Generated Output Boundaries](../architecture/generated-output-boundaries.md).
 
-The local `.github/full_nrpy_local_ci.sh` helper is separate from GitHub job
-coverage. It installs dependencies, performs broad static analysis, invokes
-its configured generators, and builds selected non-Carpet/non-superB C/library
-projects. It generates superB and Carpet/CarpetX families without their
-external-host builds; it omits other example families documented in the
-helper's source. It then configures selected builds with `--cuda`, including
-curvilinear and multicoordinate wave, standalone elliptic, black-hole,
-hydro-without-hydro, and TOVola routes. TOVola has no
-argument parser or CUDA branch, so its extra `--cuda` token is ignored and that
-cell is an ordinary C build. The helper installs no CUDA toolkit, declares no
-GPU runner, runs no generated executable, and checks no GPU result. Treat it as
-a local command recipe requiring a prepared environment, not CI pass evidence.
-
-Dendro's job runs one helper per formulation. The helper generates the W and chi
-applications twice with separate caches and requires byte-identical
-trees, then configures and builds each with `CPU_ARCH=x86-64-v3` against the
-Dendrolib master and the toml11 release selected by the generated `CMakeLists.txt`. One
-TwoPunctures solve is shared by all runs of each conformal-factor variant, and
-each check made for both variants is reported as one W-and-chi result. Profile P
-(maximum depth 13, FD6, eight steps, remesh, horizon, wave, and checkpoint
-cadence 4) checks the solved ADM energy and angular momentum against the closed
-forms for the conformal-factor rescaling, horizon irreducible masses against the
-puncture ADM masses, equal-mass reflection symmetry of the horizons, vanishing
-ADM momentum and in-plane angular momentum, vanishing odd-m wave modes and the
-reflection relation C(l,-m) = (-1)^l conj C(l,m) over all 21 modes with l = 2-4
-at two radii, point reflection of the checkpointed puncture centers at step 4
-and their motion along the puncture momenta, byte-identical diagnostic outputs
-in `dat/`, `bah/`, and `vtu/` after a stop at step 4 and restore, and agreement
-of a 3-rank run, which writes a horizon checkpoint, with the diagnostics of the main runs
-within a fixed relative and absolute tolerance, with equal unexcised node counts (horizon observables through the irreducible mass;
-the finder's convergence residuals are not compared). The restore comparison
-normalizes the GridInfo wall-time column and excludes the per-launch
-`dgr__PARAM_DUMP__*.toml` files; it compares every other file under `dat/`, `bah/`, and `vtu/`.
-Run A's constraint and ADM
-rows and horizon observables at steps 0, 4, and 8 must also match a stored
-reference, `nrpy/examples/tests/dendro_application_check_reference.py`, within a
-fixed relative and absolute tolerance; because it covers the evolved state after
-the remesh tests that `BSSN_REMESH_TEST_FREQ = 4` schedules at steps 4 and 8, including node counts (the only evidence that a remesh occurred), it is the job's regression check on
-the evolution equations, gauge, and grid transfer. Profile O (maximum depth 10,
-four steps) checks that the initial Hamiltonian-constraint norm falls by at
-least half per order increase from FD4 to FD8 on one shared mesh, an ordering
-check rather than a convergence test, plus a 1-rank repeat. The W and chi
-variants must agree at step 0 in node count, `E`, `J_z`, and the Psi4 modes. Every evolution run the
-helper checks (runs A, B, B restored, C, and the profile-O runs) must pass
-one sanity check: finite output, constraint rows at the configured cadence, a
-node ceiling, and no unread-parameter warning. Negative cases require exit
-status 1-123 and a named diagnostic for a W/chi cross-restore, `--tpid` on more
-than one rank, a TwoPunctures parameter mismatch, a missing TwoPunctures file,
-an unsupported element order, an unsupported refinement mode, an excessive CFL
-factor that blows up the evolution, a nonfinite `BSSN_CFL_FACTOR`,
-`BSSN_SSL_SIGMA`, or `ETA_CONST`, an unwritable ADM file (a directory in its
-place), `TPID_REPLACE_LAPSE_WITH_SQRT_CHI = false`, an integer given for a
-real-valued parameter, and a lapse blow-up with constraint output off; a run
-given an unread key must warn about it and still succeed, and a run with
-`BSSN_RESTORE_SOLVER = 1` and no checkpoint metadata must warn that no
-metadata was found, start from the initial data, and write its first
-constraint row at step 0.
-
-To run the helper, execute `python nrpy/examples/tests/dendro_application_check.py
---formulation bssn --work-dir DIR` from the repository root; `--formulation fccz4`
-selects the other formulation. Both options
-are required, and `DIR` must not exist; the helper removes it on exit.
-`--launcher` defaults to `mpiexec --oversubscribe --bind-to none`, `--ranks` to 4
-(at least 4, above the 3-rank comparison run), and `--build-jobs` to 4; the
-1-, 3-, and 4-rank description above holds at the default `--ranks`. Run without
-arguments, the helper runs only its doctests, which is the job's first Dendro
-step. Configuring each generated project downloads Dendrolib and toml11, so the
-run needs network access. `--update-reference` imports `black` and merges the
-candidate into the stored reference file, so run the two formulations' update legs
-one after the other. The helper always configures with `-DCPU_ARCH=x86-64-v3`, so
-CI never configures the `native` default, and it creates `dat/`, `vtu/`, `cp/`,
-and `bah/` in each run directory, so the solver's own directory creation is not
-exercised. Both Dendro workflows set `OMP_NUM_THREADS: 1`. `main.yml` runs the
-job on pushes and pull requests to `main` and on its twice-monthly schedule, and
-the helper prints the resolved Dendrolib commit for each variant. The job installs
-`liblapack-dev`, which is not among the packages whose versions the helper prints.
-
-Claim evidence:
-- Claim: The Dendro helper requires `--formulation` and a nonexistent `--work-dir`, defaults to `mpiexec --oversubscribe --bind-to none`, 4 ranks (at least 4), and 4 build jobs, runs only its doctests without arguments, needs network access, always configures with `-DCPU_ARCH=x86-64-v3`, pre-creates `dat/`, `vtu/`, `cp/`, and `bah/` in each run directory, merges `--update-reference` candidates through `black`, and prints the resolved Dendrolib commit per variant; both Dendro workflows set `OMP_NUM_THREADS: 1`, and `main.yml` runs on pushes and pull requests to `main` and on a twice-monthly schedule.
-- Role: CI behavior
-- Deciding authority: [dendro_application_check.py](../../nrpy/examples/tests/dendro_application_check.py), `main`, `Leg.run`, `Leg.generate_and_build`, `Leg.prepare`, `Leg.record_versions`; [main.yml](../../.github/workflows/main.yml), `on` and `dendro-validation`; [dendrolib-canary.yml](../../.github/workflows/dendrolib-canary.yml), `env`
-- Corroboration: none available; the configuration shows the job shape, not any run outcome
-
-The stored reference is a generated `trusted_dict` keyed by formulation and
-conformal factor. It changes only through the helper's `--update-reference`
-mode, which writes run A's values as a candidate instead of comparing; the
-candidate is reviewed as a diff and then compared in a second run without the
-flag. An intentional change to the evolution, gauge, remesh, or Dendrolib
-that changes these numerical values requires regenerating the reference in
-the same change, and the weekly run against Dendrolib master fails when an upstream
-change alters these values beyond the tolerance. The constraint and ADM rows are
-printed with up to ten significant digits; the horizon radii and circumferences
-with ten, area and irreducible mass with sixteen, and time and centroid in fixed
-point. The last printed digits can vary between math-library paths and rank
-counts; a one-unit difference in the tenth digit lies within the tolerance for the
-ten-digit columns, but the time and centroid columns, printed with three and six
-decimals, have no such margin, so a rounding-boundary change in their last printed
-digit exceeds it. The ADM linear-momentum components and the angular-momentum components J_x and J_y
-vanish for this configuration, so their printed digits are round-off and the
-absolute tolerance, not the stored value, bounds them. The check reports the
-worst entry.
-
-Claim evidence:
-- Claim: the Dendro helper compares run A's constraint and ADM rows and horizon observables at steps 0, 4, and 8 with the stored `trusted_dict` reference within a fixed relative and absolute tolerance, so the weekly Dendrolib-master run fails when an upstream change alters those values beyond the tolerance; the reference changes only through `--update-reference`, which writes a candidate instead of comparing and refuses to write when any check failed or when `--dendrolib-ref` selects an explicit branch or tag.
-- Role: CI behavior
-- Deciding authority: [dendro_application_check.py](../../nrpy/examples/tests/dendro_application_check.py), `REFERENCE_STEPS`, `REFERENCE_RTOL`, `REFERENCE_ATOL`, `read_reference`, `Leg.check_reference`, `Leg.run`, `main`; [dendrolib-canary.yml](../../.github/workflows/dendrolib-canary.yml), `dendro-validation-dendrolib-master`
-- Corroboration: [dendro_application_check_reference.py](../../nrpy/examples/tests/dendro_application_check_reference.py), `trusted_dict`; [Test Oracles And Safe Updates](test-oracles-and-safe-updates.md), `Two-Process Oracle Update`
-
-A separate workflow, `dendrolib-canary.yml`, runs the same helper legs
-weekly and on manual dispatch with `--dendrolib-ref master`. The helper then
-shallow-clones that Dendrolib branch from the repository declared in the
-generated `CMakeLists.txt`, configures both variants with
-`FETCHCONTENT_SOURCE_DIR_DENDROLIB` pointing at the clone, and prints the
-resolved commit. Pull requests and pushes also build against master through
-the generated CMake project. The weekly run checks upstream changes even when
-no NRPy change triggers the main workflow. An upstream change that breaks the
-applications or moves their stored-reference values beyond tolerance can fail
-either workflow. Results are evidence only for the resolved revision; reference
-changes require the same review and independent comparison as before.
-
-Claim evidence:
-- Claim: `dendrolib-canary.yml` runs the Dendro helper legs weekly and on manual dispatch against the head of Dendrolib's master branch, printing the resolved commit, while `dendro-validation` in `main.yml` also uses master through the generated CMake project; a pass or failure is evidence only for the printed Dendrolib commit, and the configuration does not establish any run outcome.
-- Role: CI behavior
-- Deciding authority: [dendrolib-canary.yml](../../.github/workflows/dendrolib-canary.yml), `on`, `dendro-validation-dendrolib-master`; [dendro_application_check.py](../../nrpy/examples/tests/dendro_application_check.py), `Leg.generate_and_build`, `--dendrolib-ref`
-- Corroboration: [main.yml](../../.github/workflows/main.yml), `dendro-validation`; [CMakeLists.py](../../nrpy/infrastructures/Dendro/CMakeLists.py), the emitted Dendrolib `FetchContent_Declare`
-
-The helper's profile limits, among them Kreiss-Oliger dissipation enabled,
-`--fd-order 6`, no Yo et al. option, and the packaged q1 file never read, are
-stated in [Production Validation And Deferred
-Checks](../infrastructures/dendro/production-validation-and-deferred-checks.md).
-The apt packages, compilers, and `requirements.txt` packages are not pinned; the helper
-prints their resolved versions, and a pass is evidence only for those versions.
-Every subprocess has an argument vector, a timeout, and a bounded log tail on
-failure, and the work directory is removed unconditionally.
-
-Claim evidence:
-- Claim: the `dendro-validation` job generates, builds, runs, and checks both complete, standalone Dendro applications in W and chi variants through `dendro_application_check.py`, with the checks and rejections listed in this section.
-- Role: CI behavior
-- Deciding authority: [main.yml](../../.github/workflows/main.yml), `dendro-validation`; [dendro_application_check.py](../../nrpy/examples/tests/dendro_application_check.py), `Leg.run`, `Leg.run_variant`, `Leg.check_run_a`, `Leg.check_reference`, `Leg.compare_runs`, `Leg.run_negatives`
-- Corroboration: [dendro_bssn.py](../../nrpy/examples/dendro_bssn.py) and [dendro_fccz4.py](../../nrpy/examples/dendro_fccz4.py), current command-line interface; [CMakeLists.py](../../nrpy/infrastructures/Dendro/CMakeLists.py), Dendrolib master and the selected toml11 release
-
-Claim evidence:
-- Claim: the helper's pass results cover only its CI profiles, eight-step or shorter evolutions, and Kreiss-Oliger-enabled generation; they are not evidence for long-time, merger, production-resolution, or Dendro generation with `enable_KreissOliger_dissipation = False`, with `--fd-order` 4 or 8, or with `--ybs-gamma` or `--ybs-momentum`, or for the packaged q1 parameter file and the printed run commands.
-- Role: CI behavior
-- Deciding authority: [dendro_application_check.py](../../nrpy/examples/tests/dendro_application_check.py), `PROFILE_P`, `PROFILE_O`, `COMMON_OVERRIDES`, `Leg.generate_and_build`
-- Corroboration: [Production Validation And Deferred Checks](../infrastructures/dendro/production-validation-and-deferred-checks.md), `Detail`
-
-Explicitly unsupported or unverified by these configurations: CarpetX build or
-runtime; JAX generated basic test, returned-value checks, float32 inputs, or accelerator runtime;
-any CUDA executable/GPU result; Dendro general boundaries, local time stepping,
-GPU execution, threaded kernels, three-rank horizon-checkpoint contents and
-restore, generation and build with `enable_KreissOliger_dissipation = False`,
-`--fd-order` 4 or 8, or either Yo et al. option, or the packaged q1 parameter file
-and the printed run commands;
-Dendro builds under AddressSanitizer or UndefinedBehaviorSanitizer, generated
-C++ self-tests under CTest, faults injected into the generated C++ at run time
-(invalid block offsets, halos, element orders, nonfinite values, and null or
-out-of-range block, field, and projection arguments), or builds against a
-pinned Dendro-GR commit; long-time, merger, or
-production-resolution Dendro evolution; geodesic/raytracing projects; GRoovy;
-active MANGA build; Kasner; and scientific correctness beyond the stated
-regression, property, and waveform assertions.
-
-Claim evidence:
-- Claim: the `dendro-validation` job builds each generated Dendro application with the generated CMake project against Dendrolib `master` and runs the helper's checks, including the invalid-input and output-failure cases of `Leg.run_negatives`; it runs no AddressSanitizer or UndefinedBehaviorSanitizer build, no generated C++ self-test under CTest, no fault injected into the generated C++ at run time, and no build against a pinned Dendro-GR commit, so a pass is not evidence for any of these.
-- Role: CI behavior
-- Deciding authority: [main.yml](../../.github/workflows/main.yml), `dendro-validation`; [dendro_application_check.py](../../nrpy/examples/tests/dendro_application_check.py), `Leg.generate_and_build`, `Leg.run_negatives`
-- Corroboration: [CMakeLists.py](../../nrpy/infrastructures/Dendro/CMakeLists.py), `output_CFunctions_function_prototypes_and_construct_CMakeLists`, Dendrolib `GIT_TAG "master"` and no test targets
-
-These jobs intentionally create generated `project/` outputs. Treat those as CI
-products, not committed documentation or hand-authored source, unless a selected
-generated file has been deliberately registered as frozen evidence.
-
-The helper's fixed output frequencies and its restart and rank comparison rules
-are stated in [Production Validation And Deferred
-Checks](../infrastructures/dendro/production-validation-and-deferred-checks.md).
+Evidence (CI behavior): `.github/workflows/main.yml`; `.github/full_nrpy_local_ci.sh`; `nrpy/examples/et_WaveToyfiles/test/test.ccl`; `dendro_application_check.py`.
 
 ## Sources
 
-- [../../.github/workflows/main.yml](../../.github/workflows/main.yml) - `codegen-ubuntu`; [.github/full_nrpy_local_ci.sh](../../.github/full_nrpy_local_ci.sh) - `example_scripts`, `cuda_example_scripts`
-- [../../.github/workflows/main.yml](../../.github/workflows/main.yml) - `codegen-mac`
-- [../../.github/workflows/main.yml](../../.github/workflows/main.yml) - `einsteintoolkit-validation`; official Einstein Toolkit [Adding a test case](https://docs.einsteintoolkit.org/et-docs/Adding_a_test_case) - `A test case is...`
-- [../../.github/workflows/main.yml](../../.github/workflows/main.yml) - `dendro-validation`
-- [dendro_application_check.py](../../nrpy/examples/tests/dendro_application_check.py) - `Leg.run`, profiles, checks, and negative cases
-- [dendro_application_check_reference.py](../../nrpy/examples/tests/dendro_application_check_reference.py) - stored run-A reference values
-- [solver_context.py](../../nrpy/infrastructures/Dendro/solver_context.py) - `Ctx::diagnostic_output`, `Ctx::adm_output` output precision
-- [diagnostics_file_output.py](../../nrpy/infrastructures/BHaH/BHaHAHA/diagnostics_file_output.py) - horizon diagnostics column formats
-- [dendrolib-canary.yml](../../.github/workflows/dendrolib-canary.yml) - weekly `dendro-validation-dendrolib-master`
-- [dendro_bssn.py](../../nrpy/examples/dendro_bssn.py) - current BSSN generation interface
-- [dendro_fccz4.py](../../nrpy/examples/dendro_fccz4.py) - current fCCZ4 generation interface
-- [CMakeLists.py](../../nrpy/infrastructures/Dendro/CMakeLists.py) - current generated source and target emission
+- [main.yml](../../.github/workflows/main.yml) - main workflow jobs
+- [dendrolib-canary.yml](../../.github/workflows/dendrolib-canary.yml) - `dendro-validation-dendrolib-master`
+- [sebobv2-projected-attachment.yml](../../.github/workflows/sebobv2-projected-attachment.yml) - scoped SEBOBv2/PN/frame checks
+- [single_file_static_analysis.sh](../../.github/single_file_static_analysis.sh) - `run_test_step`, target execution
+- [spheroidal_fisheye_roundtrip.yml](../../.github/workflows/spheroidal_fisheye_roundtrip.yml) - `generated-bhah-roundtrip`
+- [full_nrpy_local_ci.sh](../../.github/full_nrpy_local_ci.sh) - `example_scripts`, `cuda_example_scripts`
+- [sebob_consistency_check.py](../../nrpy/examples/tests/sebob_consistency_check.py) - `calculate_rmse`, `process_input_set`, `__main__`
+- [sebobv2_consistency_check.py](../../nrpy/examples/tests/sebobv2_consistency_check.py) - `calculate_rmse`, `process_input_set`, `__main__`
+- [Projected checker](../../nrpy/examples/tests/sebobv2_projected_attachment_check.py) - cases, RKF45, matching, bytes, tripwire, bounded execution
+- [PN sampler checker](../../nrpy/examples/tests/seobnr_spin_sampling_check.py) - generation, RHS/storage/geometry, bounds, refinement, rejection, CLI
+- [Frame checker](../../nrpy/examples/tests/seobnr_precessing_frame_check.py) - mode selections, generation, independent references, point/history/storage checks, CLI
+- [sebobv2.py](../../nrpy/examples/sebobv2.py) - `generate_project`, `register_CFunction_main_c`, adapter sandbox
+- [spheroidal_fisheye_roundtrip_check.py](../../nrpy/examples/tests/spheroidal_fisheye_roundtrip_check.py) - `main`, generated BHaH N1/N8 coordinate checks
+- [dendro_application_check.py](../../nrpy/examples/tests/dendro_application_check.py) - `Leg.run`, `PROFILE_P`, `PROFILE_O`, `Leg.run_negatives`
+- [dendro_application_check_reference.py](../../nrpy/examples/tests/dendro_application_check_reference.py) - `trusted_dict`
+- [CMakeLists.py](../../nrpy/infrastructures/Dendro/CMakeLists.py) - `FetchContent_Declare` for Dendrolib `master`
 - [test.ccl](../../nrpy/examples/et_WaveToyfiles/test/test.ccl) - `TEST WaveToyNRPy_test`, `RELTOL 1e-11`
-- [../../.github/workflows/main.yml](../../.github/workflows/main.yml) - `charmpp-validation`; official Charm++ [Quickstart](https://charm.readthedocs.io/en/v8.0.0/quickstart.html) - `Compiling the Example`, `Running the Example`
-- [../../.github/workflows/main.yml](../../.github/workflows/main.yml) - `sebob-consistency-test`
-- [../../.github/workflows/main.yml](../../.github/workflows/main.yml) - `sebobv2-consistency-test`
-- [sebobv2-projected-attachment.yml](../../.github/workflows/sebobv2-projected-attachment.yml) - `on`, `projected-reference-and-matching`, `Analyze the modified Python modules`, `Apply the canonical Hessian normalization to comparison sources`, generation/build steps, projected checker invocation, `Check generated prescribed frames, signed modes, and polarizations`, `Check the generated PN mean-axis sampler and raw control`, `Check the PN-to-frame adapter and unchanged IMR output`
-- [single_file_static_analysis.sh](../../.github/single_file_static_analysis.sh) - `run_test_step` and target-file execution
-- [SEOBNRv5_aligned_spin_Hamiltonian.py](../../nrpy/equations/seobnr/SEOBNRv5_aligned_spin_Hamiltonian.py) - `SEOBNRv5_aligned_spin_Hamiltonian_quantities.__init__`, Hessian doctests and `__main__`
-- [SEOBNRv5_quasi_precessing_spin_Hamiltonian.py](../../nrpy/equations/seobnr/SEOBNRv5_quasi_precessing_spin_Hamiltonian.py) - `SEOBNRv5_quasi_precessing_spin_Hamiltonian_quantities.__init__`, Hessian and `AinplaneSS_avg` doctests and `__main__`
-- [SEOBNRv5_spin_evolution_equations.py](../../nrpy/equations/seobnr/SEOBNRv5_spin_evolution_equations.py) - `SEOBNRv5_spin_evolution_equations.__init__`, exact identities, proper-rotation doctests, and `__main__`
-- [sebobv2_projected_attachment_check.py](../../nrpy/examples/tests/sebobv2_projected_attachment_check.py) - `__main__`, `main`, `CASE_DATA`, `REFERENCE_SOURCE`, `read_waveform`, `check_handoff`, `check_matching`, `check_phase_overlap`, `compile_pn_tripwire`, `run_checked`
-- [seobnr_precessing_frame_check.py](../../nrpy/examples/tests/seobnr_precessing_frame_check.py) - `MODE_SELECTIONS`, `generate`, `DRIVER_BODY`, `DRIVER_HELPERS`, `Product.compare`, `lie_rotation`, `stf_reference`, `check_points`, `check_histories`, `check_seed_history`, `check_storage`, `main`, `__main__`
-- [seobnr_spin_sampling_check.py](../../nrpy/examples/tests/seobnr_spin_sampling_check.py) - `CASES`, `PROFILES`, `generate`, `HEADER`, `DRIVER`, `point_metrics`, `measure_output`, `bounds`, `refinement_metrics`, `check_rejection`, `main`, and `__main__`
-- [SEOBNRv5_quasi_precessing_spin_dynamics.py](../../nrpy/infrastructures/BHaH/seobnr/dynamics/SEOBNRv5_quasi_precessing_spin_dynamics.py) - `register_CFunction_SEOBNRv5_quasi_precessing_spin_dynamics`, central selection, retained values/slopes, and cleanup
-- [SEOBNRv5_quasi_precessing_spin_sample.py](../../nrpy/infrastructures/BHaH/seobnr/dynamics/SEOBNRv5_quasi_precessing_spin_sample.py) - `register_CFunction_SEOBNRv5_quasi_precessing_spin_sample`, raw and mean sampling and domain rejection
-- [SEOBNRv5_coprecessing_angles.py](../../nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_coprecessing_angles.py) - `register_CFunction_SEOBNRv5_coprecessing_frame`, `register_CFunction_SEOBNRv5_coprecessing_angles`
-- [SEOBNRv5_coprecessing_rotations.py](../../nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_coprecessing_rotations.py) - `register_CFunction_SEOBNRv5_J_frame`, `register_CFunction_SEOBNRv5_coprecessing_rotations`
-- [sebobv2.py](../../nrpy/examples/sebobv2.py) - `generate_project`, `register_CFunction_main_c`
-- [../../README.md](../../README.md) - `## Project Families and Example Generators`
-- [../../README.md](../../README.md) - `## What Gets Generated?`
-- [../../nrpy/examples/tests/sebob_consistency_check.py](../../nrpy/examples/tests/sebob_consistency_check.py) - `calculate_rmse`
-- [../../nrpy/examples/tests/sebob_consistency_check.py](../../nrpy/examples/tests/sebob_consistency_check.py) - `process_input_set`
-- [../../nrpy/examples/tests/sebob_consistency_check.py](../../nrpy/examples/tests/sebob_consistency_check.py) - module `__main__` entry point, `num_sets`
-- [../../nrpy/examples/tests/sebobv2_consistency_check.py](../../nrpy/examples/tests/sebobv2_consistency_check.py) - `calculate_rmse`
-- [../../nrpy/examples/tests/sebobv2_consistency_check.py](../../nrpy/examples/tests/sebobv2_consistency_check.py) - `process_input_set`
-- [../../nrpy/examples/tests/sebobv2_consistency_check.py](../../nrpy/examples/tests/sebobv2_consistency_check.py) - module `__main__` entry point, `num_sets`
+- [README.md](../../README.md) - `## Project Families and Example Generators`, `## What Gets Generated?`
+- [Adding a test case](https://docs.einsteintoolkit.org/et-docs/Adding_a_test_case) - `A test case is...`
+- [Charm++ Quickstart](https://charm.readthedocs.io/en/v8.0.0/quickstart.html) - `Compiling the Example`, `Running the Example`
 
 ## See Also
 
-- Parent: [Validation](index.md)
 - Depends on: [Code Test Policy](code-test-policy.md)
 - Contrasts with: [Static Analysis](static-analysis.md)
-- See also: [Aligned-Spin Hamiltonian](../equations/seobnr/aligned-spin-hamiltonian.md)
-- See also: [Precessing Dynamics](../equations/seobnr/precessing-dynamics.md)
-- See also: [Precessing Rotations And Ringdown](../equations/seobnr/precessing-rotations-and-ringdown.md)
-- See also: [SEOBNR BOB Generated Library](../infrastructures/bhah/seobnr-bob-generated-library.md)
-- Example: [Waveform JAX PN Generators](../examples/waveform-jax-pn-generators.md)
-- See also: [Glossary](../glossary.md)
-- See also: [Workflows](../workflows.md)
+- See also: [Test Oracles And Safe Updates](test-oracles-and-safe-updates.md)

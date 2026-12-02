@@ -15,7 +15,7 @@ The NR constants are expressed in terms of the binary masses (m1, m2), and spins
 """
 
 # Step P1: Import needed modules:
-from typing import Dict, cast
+from typing import Any, Dict, cast
 
 import sympy as sp
 
@@ -30,7 +30,41 @@ thismodule = __name__
 
 
 class SEOBNR_aligned_spin_constants:
-    """Compute SEOBNR aligned-spin constants and optional precessing-remnant stages."""
+    """
+    Compute SEOBNR aligned-spin constants and optional precessing-remnant stages.
+
+    The (2,2) peak-amplitude fit nu * hNR["(2 , 2)"] and the (2,2) peak-frequency
+    fit omegaNR["(2 , 2)"] are also written out in the merger-ringdown modules.
+    BOB uses the opposite sign convention for the peak frequency.
+
+    Doctests:
+    >>> import sympy as sp
+    >>> from nrpy.equations.seobnr.BOB_aligned_spin_waveform_quantities import (
+    ...     BOB_aligned_spin_waveform_quantities,
+    ... )
+    >>> from nrpy.equations.seobnr.SEOBNRv5_aligned_spin_merger_quantities import (
+    ...     SEOBNRv5_aligned_spin_merger_quantities,
+    ... )
+    >>> const = SEOBNR_aligned_spin_constants()
+    >>> bob = BOB_aligned_spin_waveform_quantities()
+    >>> merger = SEOBNRv5_aligned_spin_merger_quantities()
+    >>> values = {
+    ...     sp.Symbol("m1", real=True): sp.Rational(3, 5),
+    ...     sp.Symbol("m2", real=True): sp.Rational(2, 5),
+    ...     sp.Symbol("chi1", real=True): sp.Rational(3, 10),
+    ...     sp.Symbol("chi2", real=True): -sp.Rational(1, 5),
+    ... }
+    >>> h22 = (const.nu * const.hNR["(2 , 2)"]).subs(values)
+    >>> w22 = const.omegaNR["(2 , 2)"].subs(values)
+    >>> abs(sp.N(h22 - bob.h_t_attach.subs(values), 30)) < sp.Float("1e-25")
+    True
+    >>> abs(sp.N(h22 - merger.h_t_attach.subs(values), 30)) < sp.Float("1e-25")
+    True
+    >>> abs(sp.N(w22 + bob.w_t_attach.subs(values), 30)) < sp.Float("1e-25")
+    True
+    >>> abs(sp.N(w22 - merger.w_t_attach.subs(values), 30)) < sp.Float("1e-25")
+    True
+    """
 
     a_f_nonprecessing_reference: sp.Expr
     a_f_precessing: sp.Expr
@@ -106,7 +140,6 @@ class SEOBNR_aligned_spin_constants:
         :param calibration_spin: Flag to enable/disable calibration of the spinning parameters
         :param nrpy_calibrated: Flag to use the nrpy calibrated versions
         :raises ValueError: If both calibration_no_spin and calibration_spin are True, or if nrpy_calibrated is True together with either calibration mode
-        :return None:
         """
         # The calibration process for the SEOBNRv5 is done in two steps:
         # 1. Calibration of the non-spinning coefficients
@@ -166,12 +199,13 @@ class SEOBNR_aligned_spin_constants:
         self.final_spin_non_precessing_HBR2016()
         self.final_mass_non_precessing_UIB2016()
         self.rISCO = self.Kerr_ISCO_radius(self.a_f)
+        nrpyAbs_to_Abs: Dict[Any, Any] = {sp.Function("nrpyAbs"): sp.Abs}
         self.rstop = -1 * coord_less_bound(self.Delta_t, sp.sympify(0)).subs(
-            sp.Function("nrpyAbs"), sp.Abs
+            nrpyAbs_to_Abs
         ) + f2r(0.98) * self.rISCO * coord_greater_bound(
             self.Delta_t, sp.sympify(0)
         ).subs(
-            sp.Function("nrpyAbs"), sp.Abs
+            nrpyAbs_to_Abs
         )
         # strain NR fits at t_match
         self.hNR: Dict[str, sp.Expr] = {}
@@ -183,19 +217,19 @@ class SEOBNR_aligned_spin_constants:
             self.omegaNR.update({f"({l} , {m})": sp.sympify(0)})
 
         self.hNR["(2 , 2)"] = sp.Abs(
-            0.430147 * chi**3 * nu
-            - 0.084939 * chi**3
-            + 0.619889 * chi**2 * nu**2
-            - 0.020826 * chi**2
-            - 13.357614 * chi * nu**3
-            + 7.194264 * chi * nu**2
-            - 1.743135 * chi * nu
-            + 0.18694 * chi
-            + 71.979698 * nu**4
-            - 46.87586 * nu**3
-            + 12.440405 * nu**2
-            - 0.868289 * nu
-            + 1.467097
+            f2r(0.43014673069078152023) * nu * chi**3
+            - f2r(0.08493901280736430859) * chi**3
+            + f2r(0.61988944517825661507) * nu**2 * chi**2
+            - f2r(0.02082621429567295401) * chi**2
+            - f2r(13.35761402231352157344) * nu**3 * chi
+            + f2r(7.19426416189229733789) * nu**2 * chi
+            - f2r(1.74313546783413597652) * nu * chi
+            + f2r(0.18693991146784910695) * chi
+            + f2r(71.97969776036882194603) * nu**4
+            - f2r(46.87585958426210908101) * nu**3
+            + f2r(12.44040490932310127903) * nu**2
+            - f2r(0.86828935763242798274) * nu
+            + f2r(1.46709663479911811557)
         )
 
         self.omegaNR["(2 , 2)"] = (
@@ -374,11 +408,7 @@ class SEOBNR_aligned_spin_constants:
     def compute_calibration_params(
         self,
     ) -> None:
-        """
-        Compute the calibration parameters for the SEOBNRv5 aligned-spin model.
-
-        :return None:
-        """
+        """Compute the calibration parameters for the SEOBNRv5 aligned-spin model."""
         m1 = self.m1
         m2 = self.m2
         chi1 = self.chi1
@@ -527,7 +557,7 @@ class SEOBNR_aligned_spin_constants:
             for j in range(nJ + 1):
                 ksum += k[i, j] * nu_i[i] * aeff_j[j]
 
-        return cast(sp.Expr, sp.Abs(LISCOeff - 2 * atot * (EISCOeff - 1) + nu * ksum))
+        return sp.Abs(LISCOeff - 2 * atot * (EISCOeff - 1) + nu * ksum)
 
     def final_spin_non_precessing_HBR2016(
         self,
@@ -536,8 +566,6 @@ class SEOBNR_aligned_spin_constants:
         Compute the final spin for the SEOBNRv5 aligned-spin model.
         The spin is calculated using the non-precessing HBR2016 fits with version "M3J4"
         as outlined in https://lscsoft.docs.ligo.org/lalsuite/lalinference/nrutils_8py_source.html
-
-        :return None:
         """
         q = self.m2 / self.m1
         atot = (self.chi1 + self.chi2 * q * q) / ((1 + q) * (1 + q))
@@ -645,8 +673,6 @@ class SEOBNR_aligned_spin_constants:
         Compute the final mass for the SEOBNRv5 aligned-spin model.
         The mass is calculated using the non-precessing UIB2016 fits with version "v2"
         as outlined in https://lscsoft.docs.ligo.org/lalsuite/lalinference/nrutils_8py_source.html
-
-        :return None:
         """
         m1 = self.m1
         m2 = self.m2

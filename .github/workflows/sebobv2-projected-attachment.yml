@@ -13,6 +13,9 @@ on:
       - 'nrpy/c_codegen.py'
       - 'nrpy/c_function.py'
       - 'nrpy/params.py'
+      - 'nrpy/helpers/cse_preprocess_postprocess.py'
+      - 'nrpy/helpers/custom_c_codegen_functions.py'
+      - 'nrpy/helpers/float_to_rational.py'
       - 'nrpy/helpers/parallel_codegen.py'
       - 'nrpy/infrastructures/BHaH/CodeParameters.py'
       - 'nrpy/infrastructures/BHaH/BHaH_defines_h.py'
@@ -32,6 +35,9 @@ on:
       - 'nrpy/c_codegen.py'
       - 'nrpy/c_function.py'
       - 'nrpy/params.py'
+      - 'nrpy/helpers/cse_preprocess_postprocess.py'
+      - 'nrpy/helpers/custom_c_codegen_functions.py'
+      - 'nrpy/helpers/float_to_rational.py'
       - 'nrpy/helpers/parallel_codegen.py'
       - 'nrpy/infrastructures/BHaH/CodeParameters.py'
       - 'nrpy/infrastructures/BHaH/BHaH_defines_h.py'
@@ -58,27 +64,29 @@ jobs:
       - name: Check out the scalar comparison source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Pin the scalar comparison independently of the candidate. Preparation
-          # below corrects only its canonical noncircular Hessian normalization.
-          ref: '0f4c0b9b5fa7545f2168ad6a2c21dd37b0aa0ce4'
+          # Independent upstream source includes the revised attachment fit and
+          # code-generation corrections. Preparation changes only its Hessians.
+          repository: nrpy/nrpy
+          ref: 'ea0fca86ba0bf6453df0679b02726ca879a52b7c'
           path: scalar_reference
 
       - name: Check out the projected comparison source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Before the configuration split and rotation correction; the optional
-          # rotation calculation is disabled in this waveform comparison.
-          ref: '13e8cccae86f54e431bb8a8d38df566d91039134'
+          # The same independent upstream revision retains runtime selection;
+          # its optional rotation calculation is disabled for this comparison.
+          repository: nrpy/nrpy
+          ref: 'ea0fca86ba0bf6453df0679b02726ca879a52b7c'
           path: projected_reference
 
       - name: Apply the canonical Hessian normalization to comparison sources
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          # These pinned sources predate the independently checked correction:
+          # This pinned upstream source predates the checked Hessian correction:
           # first derivatives already divide Hreal by nu, so differentiating
           # them again must not introduce a second nu division. Correct only
-          # these definitions; retain all other historical equations and callers.
+          # these definitions; retain all other upstream equations and callers.
           for reference in ("scalar_reference", "projected_reference"):
               path = Path(reference) / "nrpy/equations/seobnr/SEOBNRv5_aligned_spin_Hamiltonian.py"
               text = path.read_text()
@@ -136,6 +144,7 @@ jobs:
           set -euo pipefail
           for source in \
             nrpy/equations/seobnr/SEOBNRv5_aligned_spin_Hamiltonian.py \
+            nrpy/equations/seobnr/SEOBNRv5_aligned_spin_constants.py \
             nrpy/equations/seobnr/SEOBNRv5_quasi_precessing_spin_Hamiltonian.py \
             nrpy/equations/seobnr/SEOBNRv5_spin_evolution_equations.py \
             nrpy/equations/seobnr/SEOBNRv5_coprecessing_rotations_quantities.py \

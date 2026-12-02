@@ -6,8 +6,9 @@ recovered orbital and spin reference with a separate numerical calculation.
 It also checks that attachment times, ringing frequencies, and damping
 times remain consistent, and that the waveform samples are finite and
 ordered in time. A link-time tripwire checks that the aligned-spin executable
-omits PN spin evolution. Optional baseline executables check that aligned-spin
-and projected-attachment waveform outputs remain unchanged.
+omits PN spin evolution. Optional independently prepared upstream executables
+check that aligned-spin and projected-attachment waveform outputs agree when
+the equations and code-generation corrections are matched.
 
 The production calculation uses the eighth-order Runge-Kutta
 Prince-Dormand method (RK8PD, an embedded 8/9 pair). The reference calculation
@@ -772,8 +773,8 @@ def main(
 
     :param project: Generated projected-attachment SEBOBv2 project with diagnostics.
     :param aligned_project: Generated aligned-spin SEBOBv2 project.
-    :param baseline: Optional unchanged scalar-control project.
-    :param projected_baseline: Optional pre-configuration-split projected project.
+    :param baseline: Optional independently prepared upstream scalar-control project.
+    :param projected_baseline: Optional prepared upstream projected project using runtime selection.
     :raises RuntimeError: If numerical reference, generated output, or a control fails.
     """
     project = project.resolve()
@@ -1054,7 +1055,7 @@ def main(
                 )
                 if output.read_bytes() != trusted_projected.read_bytes():
                     raise RuntimeError(
-                        f"{name}: projected output changed from the unchanged executable"
+                        f"{name}: projected output differs from the prepared upstream executable"
                     )
                 print(f"{name}: projected control byte-identical", flush=True)
             scalar_file = work / f"{name}.scalar.par"
@@ -1114,7 +1115,7 @@ def main(
                 )
                 if scalar.read_bytes() != trusted.read_bytes():
                     raise RuntimeError(
-                        f"{name}: scalar output changed from the unchanged executable"
+                        f"{name}: scalar output differs from the prepared upstream executable"
                     )
                 print(f"{name}: scalar control byte-identical", flush=True)
 
@@ -1140,12 +1141,14 @@ if __name__ == "__main__":
         help="Built aligned-spin project; required with --project.",
     )
     argument_parser.add_argument(
-        "--baseline", type=Path, help="Optional unchanged scalar comparison project."
+        "--baseline",
+        type=Path,
+        help="Optional prepared upstream scalar comparison project.",
     )
     argument_parser.add_argument(
         "--projected-baseline",
         type=Path,
-        help="Optional projected comparison project accepting the old runtime flag.",
+        help="Optional prepared upstream projected project accepting the runtime flag.",
     )
     cli_args = argument_parser.parse_args()
     if any(

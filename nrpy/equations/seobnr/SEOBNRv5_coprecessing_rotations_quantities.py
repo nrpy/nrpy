@@ -198,10 +198,7 @@ class SEOBNRv5_Coprecessing_Rotations:
         :param beta: Rotation angle.
         :return: d^l_m1,m2(beta).
         """
-        return cast(
-            sp.Expr,
-            cls.wigner_d_small_template(l, m1, m2).xreplace({cls._WIGNER_BETA: beta}),
-        )
+        return cls.wigner_d_small_template(l, m1, m2).xreplace({cls._WIGNER_BETA: beta})
 
     @classmethod
     def wigner_D_quaternion(cls, l: int, m1: int, m2: int, q: List[sp.Expr]) -> sp.Expr:
