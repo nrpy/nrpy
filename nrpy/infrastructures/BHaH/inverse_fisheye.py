@@ -197,7 +197,7 @@ for (int layer=0; layer<{num_transitions}; layer++) {{
   const {calc_type} b[3] = {{1, 1, axis_ratio*axis_ratio}};
   const {calc_type} h[3] = {{x[0], x[1], b[2]*x[2]}};
   const {calc_type} rho = sqrt(({calc_type})x[0]*x[0]+({calc_type})x[1]*x[1]+b[2]*x[2]*x[2]);
-  {calc_type} f[4];
+  {calc_type} f[4] = {{0}};
   inverse_fisheye_layer{suffix}(R[layer], w[layer], rho, derivative_order, f);
   lam += delta*f[0];
   if (derivative_order >= 1) {{
