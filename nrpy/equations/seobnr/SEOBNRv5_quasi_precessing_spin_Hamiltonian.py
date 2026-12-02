@@ -13,10 +13,11 @@ calibrations to model the inspiral phase of a binary black hole merger.
 
 The Hamiltonian is expressed in terms of the binary masses (m1, m2),
 vectorial spins (chi1_x, chi1_y, chi1_z, chi2_x, chi2_y, chi2_z),
-their projections onto the orbital angular momentum (chi1_l, chi2_l),
-their projections onto the Newtonian angular momentum (chi1_ln, chi2_ln),
-and canonical variables (r, phi, pr, pphi). This implementation is based on
-the SEOBNRv5HM model (see Section III.A of https://arxiv.org/pdf/2303.18143 for the full list of terms)
+their projections onto the orbital angular-momentum unit vector (chi1_l, chi2_l),
+their projections onto the Newtonian angular-momentum unit vector (chi1_ln, chi2_ln),
+and dimensionless canonical variables (r, phi, prstar, pphi). The tortoise momentum
+satisfies prstar = xi * pr, as in Eq. (42) of https://arxiv.org/pdf/2303.18143v2.
+This implementation uses the partial-precessing Hamiltonian in Section III.A of that paper
 and is used in the SEBOBv2 formalism described in Mahesh, McWilliams, and Etienne,
 "Spinning Effective-to-Backwards-One Body".
 """
@@ -31,42 +32,70 @@ thismodule = __name__
 
 
 class SEOBNRv5_quasi_precessing_spin_Hamiltonian_quantities:
-    """Class for computing the SEOBNRv5 generic-spin Hamiltonian and associated quantities."""
+    """Compute the SEOBNRv5 partial-precessing Hamiltonian and canonical derivatives."""
 
     def __init__(self) -> None:
         """
-        Compute the SEOBNRv5 generic-spin Hamiltonian.
+        Compute the black-hole, orbit-averaged partial-precessing Hamiltonian.
 
-        This constructor sets up the necessary symbolic variables and expressions
-        used in the computation of the generic-spin SEOBNRv5 Hamiltonian. It
-        initializes class variables like mass parameters, spin parameters, and
-        various coefficients required for the Hamiltonian's effective potential
-        calculations.
+        ``Hreal`` is the physical EOB energy divided by total mass ``M``.
+        All ``dHreal_*`` expressions are canonical derivatives of ``Hreal/nu``,
+        including both circular and noncircular second derivatives. Masses,
+        spin components, their independently specified unit-vector projections,
+        and calibration parameters ``a6`` and ``dSO`` are held fixed.
+        ``pr = prstar/xi`` follows Eq. (42), with ``xi`` from Eq. (44), of
+        https://arxiv.org/pdf/2303.18143v2.
 
-        Care needs to be taken in documenting the precessing v/s partially precessing
-        equations as the orbit averaging and assumptions of circularity result in
-        different expressions for the metric potential. Without the correct equation numbers,
-        it can be hard to visually differentiate between the two cases and can lead
-        to false positives in bug analyses.
+        The black-hole multipole constants equal one; their tilded deviations
+        in Eqs. (4)-(5) vanish. In-plane terms use the circular-orbit averaging
+        in Eqs. (49)-(54). ``AinplaneSS_avg`` exposes the averaged potential
+        from Eq. (49a), including its 4PN spin-spin coefficient.
 
-        All potentials entering the effective Hamiltonian are computed under the assumption
-        that the system of interest is a black hole binary. That is all multipolar coefficients
-        hat{C}_{*} in Equations 4 and 5 of https://arxiv.org/pdf/2303.18143 are set to zero,
-        and their contributions to the potentials are neglected in the code.
+        Restricting the noncircular Hessian to zero radial momentum must agree
+        with differentiating the independently restricted circular Hamiltonian:
 
-        The key outputs of the SEOBNRv5_generic_spin_Hamiltonian_quantities class are:
-            - 'xi': The tortoise parameter
-                        (Equation 44 of https://arxiv.org/pdf/2303.18143).
-            - 'Hreal': The Hamiltonian
-                        (Equation 7 of https://arxiv.org/pdf/2303.18143).
-            - First derivatives of the Hamiltonian
-                        needed for ODE integration.
-            - First and second derivatives of the Hamiltonian
-                        needed for initial conditions.
-            - The instantaneous and circular frequency
-                        needed for waveform and flux calculations.
+        >>> h = SEOBNRv5_quasi_precessing_spin_Hamiltonian_quantities()
+        >>> h.dHreal_dr_dr.subs(h.prstar, 0) == h.dHreal_dr_dr_circ
+        True
+        >>> h.dHreal_dr_dpphi.subs(h.prstar, 0) == h.dHreal_dr_dpphi_circ
+        True
 
+        Check the noncircular Hessian by finite differences at the nonspinning
+        point q=2, r=12, prstar=-0.02, pphi=sqrt(12), a6=dSO=0. Spin and
+        calibration arguments stay fixed while r and pphi vary independently:
 
+        >>> import mpmath as mp
+        >>> m1, m2 = sp.symbols("m1 m2", real=True)
+        >>> fixed = {s: 0 for s in h.Hreal.free_symbols - {h.r, h.pphi}}
+        >>> fixed.update({m1: sp.Rational(2, 3), m2: sp.Rational(1, 3),
+        ...               h.prstar: -sp.Rational(1, 50)})
+        >>> exprs = [h.Hreal / h.nu, h.dHreal_dr_dr, h.dHreal_dr_dpphi]
+        >>> evaluate = sp.lambdify((h.r, h.pphi),
+        ...     [expr.subs(fixed) for expr in exprs], "mpmath", cse=True)
+        >>> with mp.workdps(50):
+        ...     r0, p0, step = mp.mpf(12), mp.sqrt(12), mp.mpf("1e-5")
+        ...     energy, hrr, hrp = evaluate(r0, p0)
+        ...     rr_fd = (evaluate(r0 + step, p0)[0] - 2 * energy
+        ...              + evaluate(r0 - step, p0)[0]) / step**2
+        ...     rp_fd = (evaluate(r0 + step, p0 + step)[0]
+        ...              - evaluate(r0 + step, p0 - step)[0]
+        ...              - evaluate(r0 - step, p0 + step)[0]
+        ...              + evaluate(r0 - step, p0 - step)[0]) / (4 * step**2)
+        ...     assert all(abs(value - fd) < mp.mpf("1e-12")
+        ...                + mp.mpf("1e-10") * abs(fd)
+        ...                for value, fd in ((hrr, rr_fd), (hrp, rp_fd)))
+
+        Eq. (49a) for equal masses and opposite transverse spins (c,0,0) and
+        (-c,0,0), with zero projections, isolates the in-plane 4PN coefficient:
+
+        >>> c = sp.Symbol("c", real=True)
+        >>> transverse = {m1: sp.Rational(1, 2), m2: sp.Rational(1, 2),
+        ...     h.chi1_x: c, h.chi2_x: -c, h.chi1_y: 0, h.chi2_y: 0,
+        ...     h.chi1_z: 0, h.chi2_z: 0, h.chi1_l: 0, h.chi2_l: 0,
+        ...     h.chi1_ln: 0, h.chi2_ln: 0}
+        >>> expected = -c**2 / (4 * h.r**4) + 25 * c**2 / (32 * h.r**5)
+        >>> sp.expand(h.AinplaneSS_avg.subs(transverse) - expected)
+        0
         """
         (
             m1,
@@ -459,7 +488,7 @@ class SEOBNRv5_quasi_precessing_spin_Hamiltonian_quantities:
                 * n_dot_ap_times_n_dot_am_avg
                 + (
                     -sp.Rational(41, 8) * self.nu**2
-                    + sp.Rational(583, 2) * self.nu
+                    + sp.Rational(583, 32) * self.nu
                     - sp.Rational(171, 64)
                 )
                 * n_dot_am_2_avg
@@ -471,6 +500,7 @@ class SEOBNRv5_quasi_precessing_spin_Hamiltonian_quantities:
                 * n_dot_ap_2_avg
             )
         )
+        self.AinplaneSS_avg = AinplaneSS_avg
         # Equation 49b of https://arxiv.org/pdf/2303.18143
         BinplanepSS_avg = (
             -(u**2) * n_dot_ap_2_avg
@@ -577,13 +607,13 @@ class SEOBNRv5_quasi_precessing_spin_Hamiltonian_quantities:
             self.r**3 + apsq * (self.r + 2)
         )
         Heff = Hodd + Heven
-        # Equation 7 of https://arxiv.org/pdf/2303.18143
+        # Eq. (7): Hreal = H_EOB/M; canonical derivatives use Hreal/nu.
         self.Hreal = sp.sqrt(1 + 2 * self.nu * (Heff - 1))
         self.dHreal_dr = sp.diff(self.Hreal, self.r) / self.nu
         self.dHreal_dprstar = sp.diff(self.Hreal, self.prstar) / self.nu
         self.dHreal_dpphi = sp.diff(self.Hreal, self.pphi) / self.nu
-        self.dHreal_dr_dr = sp.diff(self.dHreal_dr, self.r) / self.nu
-        self.dHreal_dr_dpphi = sp.diff(self.dHreal_dr, self.pphi) / self.nu
+        self.dHreal_dr_dr = sp.diff(self.dHreal_dr, self.r)
+        self.dHreal_dr_dpphi = sp.diff(self.dHreal_dr, self.pphi)
         Hreal_circ = self.Hreal.subs(self.prstar, 0)
         self.dHreal_dr_circ = sp.diff(Hreal_circ, self.r) / self.nu
         self.dHreal_dpphi_circ = sp.diff(Hreal_circ, self.pphi) / self.nu

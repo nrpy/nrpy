@@ -1,5 +1,9 @@
 """
-Register CFunction for evolve the SEOBNRv5 spins and angular momenta using GSL.
+Register SEOBNRv5 PN spin evolution, angular momentum, and frequency sampling.
+
+GSL integrates dimensionless spins, the orbital axis, and orbital frequency.
+One generation-time selection controls both the RHS and the sampled state.
+Mean-axis sampling uses PN frequency derivatives at the retained ODE knots.
 
 Authors: Siddharth Mahesh
         sm0193 **at** mix **dot** wvu **dot** edu
@@ -16,44 +20,89 @@ from typing import Union, cast
 import nrpy.c_function as cfc
 import nrpy.helpers.parallel_codegen as pcg
 import nrpy.params as par
+from nrpy.infrastructures.BHaH.seobnr.dynamics.SEOBNRv5_quasi_precessing_spin_angular_momentum import (
+    register_CFunction_SEOBNRv5_quasi_precessing_spin_angular_momentum,
+)
+from nrpy.infrastructures.BHaH.seobnr.dynamics.SEOBNRv5_quasi_precessing_spin_equations import (
+    register_CFunction_SEOBNRv5_quasi_precessing_spin_equations,
+)
+from nrpy.infrastructures.BHaH.seobnr.dynamics.SEOBNRv5_quasi_precessing_spin_sample import (
+    register_CFunction_SEOBNRv5_quasi_precessing_spin_sample,
+)
 
 
-def register_CFunction_SEOBNRv5_quasi_precessing_spin_dynamics() -> (
-    Union[None, pcg.NRPyEnv_type]
-):
+def register_CFunction_SEOBNRv5_quasi_precessing_spin_dynamics(
+    enable_mean_axis: bool = False,
+    ode_atol: float = 1e-12,
+    ode_rtol: float = 1e-11,
+    initial_step_divisor: float = 5.0,
+) -> Union[None, pcg.NRPyEnv_type]:
     """
-    Register CFunction for integrating the SEOBNRv5 spin evolution equations using GSL.
+    Register the PN RHS, angular momentum, sampler, GSL integration, and cleanup.
 
+    All choices below are fixed when generating C. The mean/model-axis choice
+    evaluates reduced Eq. (65) on the same normalized axis as the stored lnhat.
+    It never changes the ODE state during sample storage. The same retained
+    knots supply frequency derivatives for local four-knot Hermite sampling;
+    the chirp must be invertible on the sampled interval, with nonzero
+    omega_dot at these knots. Call
+    ``SEOBNRv5_quasi_precessing_spin_dynamics_free`` to release the splines
+    and derivative buffer before another integration.
+
+    :param enable_mean_axis: Use tangent mean-axis evolution and consistent sampling.
+    :param ode_atol: Absolute tolerance in the GSL adaptive spin integration.
+    :param ode_rtol: Relative tolerance in the GSL adaptive spin integration.
+    :param initial_step_divisor: Divide the initial orbital period by this value.
     :return: None if in registration phase, else the updated NRPy environment.
     """
     if pcg.pcg_registration_phase():
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None
 
-    # register spline parameters needed for orbital dynamics
+    # These registrations share the worker's dictionaries, all returned by NRPyEnv.
+    register_CFunction_SEOBNRv5_quasi_precessing_spin_equations(
+        enable_mean_axis=enable_mean_axis
+    )
+    register_CFunction_SEOBNRv5_quasi_precessing_spin_angular_momentum()
+    register_CFunction_SEOBNRv5_quasi_precessing_spin_sample(
+        enable_mean_axis=enable_mean_axis
+    )
+
+    # Register the spline storage shared by integration and cleanup.
+    spline_names = [
+        "chi1_lnhat",
+        "chi2_lnhat",
+        "chi1_l",
+        "chi2_l",
+        "chi1_x_spline",
+        "chi1_y_spline",
+        "chi1_z_spline",
+        "chi2_x_spline",
+        "chi2_y_spline",
+        "chi2_z_spline",
+        "lnhat_x",
+        "lnhat_y",
+        "lnhat_z",
+        "L_x",
+        "L_y",
+        "L_z",
+    ]
     par.register_CodeParameters(
         "spline_data",
         __name__,
-        [
-            "chi1_lnhat",
-            "chi2_lnhat",
-            "chi1_l",
-            "chi2_l",
-            "chi1_x_spline",
-            "chi1_y_spline",
-            "chi1_z_spline",
-            "chi2_x_spline",
-            "chi2_y_spline",
-            "chi2_z_spline",
-            "lnhat_x",
-            "lnhat_y",
-            "lnhat_z",
-            "L_x",
-            "L_y",
-            "L_z",
-        ],
+        spline_names,
         commondata=True,
         add_to_parfile=False,
+    )
+    par.register_CodeParameter(
+        "REAL *restrict",
+        __name__,
+        "spin_domega",
+        0,  # C null-pointer constant accepted by the parameter initializer.
+        commondata=True,
+        add_to_parfile=False,
+        add_to_set_CodeParameters_h=False,
+        description="PN frequency derivatives, nine components per retained knot; NULL in raw sampling.",
     )
 
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
@@ -75,17 +124,45 @@ static inline REAL *seobnr_realloc_real_or_exit(REAL *restrict ptr, const size_t
     desc = """
 Integrates the SEOBNRv5 quasi-precessing spin evolution equations of motion.
 
-Creates splines that are accessed by the orbital dynamics.
+Creates frequency-indexed splines for SEOBNRv5_quasi_precessing_spin_sample.
+The initial orbital axis e_z specifies the model's initial direction; spins
+are dimensionless chi_A with S_A = m_A^2 chi_A and m1 + m2 = 1.
+"""
+    if enable_mean_axis:
+        desc += """
+The evolved axis is the unit geometric mean/model axis. The L_x, L_y, L_z,
+chi1_lnhat, chi2_lnhat, chi1_l, and chi2_l splines are diagnostics only:
+the sampler reconstructs reduced Eq. (65) and projections from the sampled
+spins and normalized axis. Spin norms retain their interpolation error.
+At each retained knot, spin_domega stores RHS[component]/RHS[OMEGA_PN]
+in the order lnhat[0..2], chi1[0..2], chi2[0..2]. These derivatives set
+the slopes for local four-knot Hermite sampling on the same trajectory.
+The frequency-indexed model assumes an invertible chirp with nonzero
+omega_dot at these knots.
+"""
+    desc += """
 
 @param[in,out] commondata Common data struct containing model parameters and updated spin splines.
+
+@pre commondata is initialized and owns no live PN spin splines or derivative buffer.
 """
     cfunc_type = "void"
     name = "SEOBNRv5_quasi_precessing_spin_dynamics"
     params = "commondata_struct *restrict commondata"
-    body = """
+    body = ""
+    if not enable_mean_axis:
+        body += r"""
+// Raw sampling does not allocate frequency derivatives.
+commondata->spin_domega = NULL;
+"""
+    body += """
 const gsl_odeiv2_step_type *restrict T = gsl_odeiv2_step_rk8pd;
 gsl_odeiv2_step *restrict s = gsl_odeiv2_step_alloc(T, NUMVARS_SPIN);
-gsl_odeiv2_control *restrict c = gsl_odeiv2_control_standard_new(1e-12, 1e-11, 1.0, 1.0);
+"""
+    body += f"""
+gsl_odeiv2_control *restrict c = gsl_odeiv2_control_standard_new({ode_atol}, {ode_rtol}, 1.0, 1.0);
+"""
+    body += """
 gsl_odeiv2_system sys = {SEOBNRv5_quasi_precessing_spin_equations, NULL, NUMVARS_SPIN, commondata};
 gsl_odeiv2_evolve *restrict e = gsl_odeiv2_evolve_alloc (NUMVARS_SPIN);
 
@@ -105,12 +182,28 @@ z[CHI2_X] = commondata->chi2_x;
 z[CHI2_Y] = commondata->chi2_y;
 z[CHI2_Z] = commondata->chi2_z;
 z[OMEGA_PN] = commondata->initial_omega;
+"""
+    if enable_mean_axis:
+        body += r"""
+// The initial e_z axis is already unit and equals the first stored lnhat.
+REAL z_mean[NUMVARS_SPIN];
+memcpy(z_mean, z, sizeof(z_mean));
+SEOBNRv5_quasi_precessing_spin_angular_momentum(z_mean, L, commondata);
+"""
+    else:
+        body += r"""
 SEOBNRv5_quasi_precessing_spin_angular_momentum(z, L, commondata);
+"""
+    body += """
 int rhs_status[1] = {GSL_SUCCESS};
 char rhs_name[] = "gsl_odeiv2_evolve_apply";
 
 // Step 2: Set the adaptive step size from the orbital frequency.
-REAL h = 2 * M_PI / commondata->initial_omega / 5;
+"""
+    body += f"""
+REAL h = 2 * M_PI / commondata->initial_omega / {initial_step_divisor:.17g};
+"""
+    body += """
 
 // Step 3: Allocate temporary spin-dynamics sample buffers at a modest fixed
 // capacity and grow them geometrically (Step 5.a) instead of reserving a
@@ -187,15 +280,38 @@ while (t < tmax && stop == 0) {
   } // END IF: spin-dynamics output buffers need growth
 
   // Step 5.b: Store the current spin-dynamics sample.
-  SEOBNRv5_quasi_precessing_spin_angular_momentum(z, L, commondata);
-  L_mod_inv = 1./sqrt(L[0]*L[0] + L[1]*L[1] + L[2]*L[2]);
-  L_x[nsteps] = L[0];
-  L_y[nsteps] = L[1];
-  L_z[nsteps] = L[2];
+"""
+    if enable_mean_axis:
+        body += r"""
   ln_mod_inv = 1./sqrt(z[LN_X]*z[LN_X] + z[LN_Y]*z[LN_Y] + z[LN_Z]*z[LN_Z]);
   lnhat_x[nsteps] = z[LN_X]*ln_mod_inv;
   lnhat_y[nsteps] = z[LN_Y]*ln_mod_inv;
   lnhat_z[nsteps] = z[LN_Z]*ln_mod_inv;
+  // Diagnostic reduced Eq. (65) uses the stored unit axis, never a modified ODE state.
+  memcpy(z_mean, z, sizeof(z_mean));
+  z_mean[LN_X] = lnhat_x[nsteps];
+  z_mean[LN_Y] = lnhat_y[nsteps];
+  z_mean[LN_Z] = lnhat_z[nsteps];
+  SEOBNRv5_quasi_precessing_spin_angular_momentum(z_mean, L, commondata);
+"""
+    else:
+        body += r"""
+  SEOBNRv5_quasi_precessing_spin_angular_momentum(z, L, commondata);
+"""
+    body += """
+  L_mod_inv = 1./sqrt(L[0]*L[0] + L[1]*L[1] + L[2]*L[2]);
+  L_x[nsteps] = L[0];
+  L_y[nsteps] = L[1];
+  L_z[nsteps] = L[2];
+"""
+    if not enable_mean_axis:
+        body += r"""
+  ln_mod_inv = 1./sqrt(z[LN_X]*z[LN_X] + z[LN_Y]*z[LN_Y] + z[LN_Z]*z[LN_Z]);
+  lnhat_x[nsteps] = z[LN_X]*ln_mod_inv;
+  lnhat_y[nsteps] = z[LN_Y]*ln_mod_inv;
+  lnhat_z[nsteps] = z[LN_Z]*ln_mod_inv;
+"""
+    body += """
   chi1_lnhat[nsteps] = lnhat_x[nsteps]*z[CHI1_X] + lnhat_y[nsteps]*z[CHI1_Y] + lnhat_z[nsteps]*z[CHI1_Z];
   chi2_lnhat[nsteps] = lnhat_x[nsteps]*z[CHI2_X] + lnhat_y[nsteps]*z[CHI2_Y] + lnhat_z[nsteps]*z[CHI2_Z];
   chi1_l[nsteps] = (z[CHI1_X]*L[0] + z[CHI1_Y]*L[1] + z[CHI1_Z]*L[2])*L_mod_inv;
@@ -244,6 +360,37 @@ if (stop == OMEGA_PN || dt_last < 1e-12){
 commondata->omega_spin_min = nsteps > 0 ? omega[0] : commondata->initial_omega;
 commondata->omega_spin_max = nsteps > 0 ? omega[nsteps - 1] : commondata->initial_omega;
 
+"""
+    if enable_mean_axis:
+        body += r"""
+// Step 7.a: Evaluate PN frequency derivatives at the retained knots only.
+if (nsteps > SIZE_MAX / sizeof(REAL) / 9) {
+  fprintf(stderr, "Error: in SEOBNRv5_quasi_precessing_spin_dynamics(), spin_domega allocation size overflows\n");
+  exit(EXIT_FAILURE);
+} // END IF: derivative buffer size overflows
+commondata->spin_domega = (REAL *)malloc(9 * nsteps * sizeof(REAL));
+if (commondata->spin_domega == NULL) {
+  fprintf(stderr, "Error: in SEOBNRv5_quasi_precessing_spin_dynamics(), malloc() failed for spin_domega\n");
+  exit(EXIT_FAILURE);
+} // END IF: derivative buffer allocation failed
+for (size_t knot = 0; knot < nsteps; knot++) {
+  z_mean[LN_X] = lnhat_x[knot];
+  z_mean[LN_Y] = lnhat_y[knot];
+  z_mean[LN_Z] = lnhat_z[knot];
+  z_mean[CHI1_X] = chi1_x[knot];
+  z_mean[CHI1_Y] = chi1_y[knot];
+  z_mean[CHI1_Z] = chi1_z[knot];
+  z_mean[CHI2_X] = chi2_x[knot];
+  z_mean[CHI2_Y] = chi2_y[knot];
+  z_mean[CHI2_Z] = chi2_z[knot];
+  z_mean[OMEGA_PN] = omega[knot];
+  // The PN RHS is autonomous; its time argument is unused.
+  SEOBNRv5_quasi_precessing_spin_equations(0.0, z_mean, dzdt, commondata);
+  for (size_t component = 0; component < 9; component++)
+    commondata->spin_domega[9 * knot + component] = dzdt[component] / dzdt[OMEGA_PN];
+} // END LOOP: retained PN frequency knots
+"""
+    body += """
 // Step 8: Allocate output splines on commondata.
 commondata->chi1_lnhat.spline = gsl_spline_alloc(gsl_interp_cspline, nsteps);
 commondata->chi1_lnhat.acc = gsl_interp_accel_alloc();
@@ -341,6 +488,40 @@ free(omega);
         name=name,
         params=params,
         prefunc=prefunc,
+        include_CodeParameters_h=False,
+        body=body,
+    )
+
+    # Both orbital generation and numerical checks use this PN storage cleanup.
+    desc = """
+Release all SEOBNRv5 PN spin splines, accelerators, and frequency derivatives.
+
+@param[in,out] commondata PN interpolation storage; freed pointers are reset to NULL.
+"""
+    cfunc_type = "void"
+    name = "SEOBNRv5_quasi_precessing_spin_dynamics_free"
+    params = "commondata_struct *restrict commondata"
+    body = ""
+    for spline in spline_names:
+        body += rf"""
+if (commondata->{spline}.spline != NULL)
+  gsl_spline_free(commondata->{spline}.spline);
+if (commondata->{spline}.acc != NULL)
+  gsl_interp_accel_free(commondata->{spline}.acc);
+commondata->{spline}.spline = NULL;
+commondata->{spline}.acc = NULL;
+"""
+    body += r"""
+free(commondata->spin_domega);
+commondata->spin_domega = NULL;
+"""
+    cfc.register_CFunction(
+        subdirectory="dynamics",
+        includes=includes,
+        desc=desc,
+        cfunc_type=cfunc_type,
+        name=name,
+        params=params,
         include_CodeParameters_h=False,
         body=body,
     )

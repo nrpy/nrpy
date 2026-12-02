@@ -26,6 +26,218 @@ Configured GitHub job map:
 | `charmpp-validation` | Configured Ubuntu/Apptainer Charm++ context | Generates and builds the configured superB elliptic, spectroscopy, and collision projects | Runs the configured collision executable through `charmrun`; no explicit scientific-output assertion beyond process success. |
 | `sebob-consistency-test` | Configured Ubuntu matrix | Checks out the workflow-selected trusted revision; generates/builds trusted and current SEOBNRv5 variants | Each helper invocation rebuilds both executables, uses exactly ten deterministic inputs, and requires median current/trusted amplitude-plus-phase error not exceed the perturbation-derived baseline. |
 | `sebobv2-consistency-test` | Same Ubuntu matrix shape | Generates/builds trusted and current `sebobv2` at the workflow-selected trusted revision | Uses the same ten-input and median-error criterion. |
+| `projected-reference-and-matching` (`sebobv2-projected-attachment.yml`) | Path-filtered pull requests and pushes to `main`, plus manual dispatch | Analyzes the listed Python modules, including Hamiltonians, PN equations, dynamics/sampler registrars, and the spin-sampling checker; builds current `aligned` and diagnostic `projected-attachment` SEBOBv2 projects and independently corrected pinned scalar/projected references; generates prescribed-frame and PN-sampling C tests with ordinary and ASan/UBSan builds, plus a PN-adapter diagnostic sandbox | Runs projected reference/matching checks, corrected-reference waveform byte comparisons, strict-input rejections, and the aligned PN-call tripwire; explicitly invokes prescribed-frame and spin-sampling checkers and checks PN-adapter finite output, quaternion norm, mode power, and unchanged IMR stdout. |
+
+Claim evidence:
+- Claim: `sebobv2-projected-attachment.yml` configures `projected-reference-and-matching` to analyze the listed modules, build current aligned and diagnostic projected executables and independently corrected pinned scalar/projected references, invoke the projected checker with all comparison paths, run both `seobnr_precessing_frame_check.py --run --sanitizers` and `seobnr_spin_sampling_check.py --run --sanitizers`, and execute a PN-adapter diagnostic comparison. The workflow establishes configured checks, not a hosted pass.
+- Role: CI behavior
+- Deciding authority: [sebobv2-projected-attachment.yml](../../.github/workflows/sebobv2-projected-attachment.yml), `on`, `projected-reference-and-matching`, `Analyze the modified Python modules`, `Apply the canonical Hessian normalization to comparison sources`, `Check generated prescribed frames, signed modes, and polarizations`, `Check the generated PN mean-axis sampler and raw control`, `Check projected references through NQC and merger-ringdown`, and `Check the PN-to-frame adapter and unchanged IMR output`
+- Corroboration: [sebobv2_projected_attachment_check.py](../../nrpy/examples/tests/sebobv2_projected_attachment_check.py), [seobnr_precessing_frame_check.py](../../nrpy/examples/tests/seobnr_precessing_frame_check.py), and [seobnr_spin_sampling_check.py](../../nrpy/examples/tests/seobnr_spin_sampling_check.py), `__main__` and `main`, define the invoked options and checks.
+
+The dedicated analysis step explicitly includes
+`SEOBNRv5_aligned_spin_Hamiltonian.py`,
+`SEOBNRv5_quasi_precessing_spin_Hamiltonian.py`, and
+`SEOBNRv5_spin_evolution_equations.py`. For each listed module it runs direct
+Pylint with `--fail-under=10` and the single-file static-analysis script,
+whose target execution invokes the module's doctests and trusted-expression
+comparison. The equation checks cover the singly normalized canonical
+Hessians, the isolated Eq. (49a) in-plane coefficient, exact PN spin-norm,
+raw longitudinal-rate, and mean-rate tangency identities, body exchange, and
+a proper-rotation comparison.
+Their meanings and limits are documented in [Aligned-Spin
+Hamiltonian](../equations/seobnr/aligned-spin-hamiltonian.md) and [Precessing
+Dynamics](../equations/seobnr/precessing-dynamics.md).
+
+The scalar and projected reference sources are pinned independently of the
+candidate. Before generating their executables, the workflow removes only the
+extra `/ self.nu` from the aligned Hamiltonian definitions of
+`dHreal_dr_dr` and `dHreal_dr_dpphi`; their first derivative already
+differentiates `Hreal/nu`. The preparation requires each expected old expression
+to occur exactly once and retains the other historical equations and callers.
+Thus byte equality is required against independently corrected pinned
+references, not unmodified historical output. The reference, NQC, and IMR-phase
+numerical bounds are unchanged by this preparation.
+
+Claim evidence:
+- Claim: The dedicated workflow analyzes the aligned/quasi-precessing Hamiltonian and PN modules, and prepares its independently pinned comparison sources solely by removing the extra `nu` division from the aligned noncircular `rr` and `r,pphi` Hessians before generation. Byte comparisons use those corrected references; the numerical matching bounds remain required.
+- Role: CI behavior
+- Deciding authority: [sebobv2-projected-attachment.yml](../../.github/workflows/sebobv2-projected-attachment.yml), `Analyze the modified Python modules`, `Apply the canonical Hessian normalization to comparison sources`, and `Check projected references through NQC and merger-ringdown`
+- Corroboration: [single_file_static_analysis.sh](../../.github/single_file_static_analysis.sh), target execution; the Hamiltonian constructors' circular-restriction and finite-difference doctests; [SEOBNRv5_spin_evolution_equations.py](../../nrpy/equations/seobnr/SEOBNRv5_spin_evolution_equations.py), constructor doctests; [sebobv2_projected_attachment_check.py](../../nrpy/examples/tests/sebobv2_projected_attachment_check.py), `main`, `check_handoff`, `check_matching`, and `check_phase_overlap`.
+
+The projected checker takes `--project` for a built current project generated
+with `--waveform-configuration projected-attachment
+--projected-attachment-diagnostics` and requires `--aligned-project` with it.
+`--baseline` optionally supplies the historical scalar comparison executable,
+while `--projected-baseline` supplies the historical projected comparison
+executable that accepts scalar spin fields and `use_projected_attachment`.
+The dedicated workflow supplies both after the Hessian preparation above.
+For `CASE_DATA`, the checker compares the `10M` orbital and spin reference with
+RKF45 integration of the shared generated equations, checks attachment-time and
+QNM equality, NQC matching residuals, IMR phase overlap, and finite output with
+increasing times. It requires byte-identical current/baseline waveform stdout
+for each supplied baseline. Its aligned PN-call tripwire must preserve stdout;
+the historical scalar positive control must call PN dynamics and fail with the
+named diagnostic and empty stdout. Selected invalid CLI and strict-parfile inputs
+must likewise fail with exact diagnostics and empty stdout. `run_checked`
+bounds subprocess execution time and output-file size and checks return status;
+temporary comparison files are removed on exit. These assertions test the
+selected model calculations and inputs, not agreement with numerical relativity.
+
+Claim evidence:
+- Claim: With the project arguments above, the projected checker asserts reference and attachment numerics, waveform byte equality for supplied baselines, strict-input failure diagnostics with empty stdout, and absence of aligned PN calls using a tripwire and optional historical scalar positive control. The dedicated workflow supplies independently corrected pinned baselines; bounded subprocesses and temporary-file cleanup apply, and these checks do not establish numerical-relativity accuracy.
+- Role: descriptive behavior
+- Deciding authority: [sebobv2_projected_attachment_check.py](../../nrpy/examples/tests/sebobv2_projected_attachment_check.py), `__main__`, `main`, `CASE_DATA`, `REFERENCE_SOURCE`, `read_waveform`, `check_handoff`, `check_matching`, `check_phase_overlap`, `compile_pn_tripwire`, and `run_checked`
+- Corroboration: [sebobv2-projected-attachment.yml](../../.github/workflows/sebobv2-projected-attachment.yml), `Check projected references through NQC and merger-ringdown` supplies the current and baseline projects; configuration does not establish execution outcomes.
+
+Both current SEBOBv2 configurations generate aligned-spin orbital kernels.
+The quasi-precessing Hamiltonian's `AinplaneSS_avg` correction is therefore
+covered as an expression, not as a term in a full vector-spin-coupled orbital
+calculation. Projected generation keeps the raw PN default. The mean-axis
+model and its consistent sampler are exercised separately by the PN checker
+below; their mathematical basis is in [Precessing
+Dynamics](../equations/seobnr/precessing-dynamics.md#unit-mean-axis-construction).
+P5 orbital coupling remains unimplemented.
+
+Claim evidence:
+- Claim: Generated SEBOBv2 orbital comparisons exercise aligned-spin kernels in both configurations and raw PN sampling for projected attachment. The separate mean-axis PN checker exercises the implemented mean sampler; neither comparison exercises P5 quasi-precessing orbital coupling.
+- Role: CI behavior
+- Deciding authority: [sebobv2.py](../../nrpy/examples/sebobv2.py), `generate_project`, aligned-spin initial-condition and dynamics registrations; [sebobv2-projected-attachment.yml](../../.github/workflows/sebobv2-projected-attachment.yml), generation and comparison steps
+- Corroboration: [SEOBNRv5_quasi_precessing_spin_Hamiltonian.py](../../nrpy/equations/seobnr/SEOBNRv5_quasi_precessing_spin_Hamiltonian.py), `AinplaneSS_avg` doctest; [seobnr_spin_sampling_check.py](../../nrpy/examples/tests/seobnr_spin_sampling_check.py), `PROFILES` and `generate`, register the separate raw and mean PN calculations.
+
+The PN spin-sampling checker generates the actual public RHS, angular-momentum
+evaluator, integrator, sampler, cleanup, and registered `SEOBNRv5_spin_state`
+type through central dynamics registration in fresh processes. A GNU linker
+wrapper observes accepted production RK8PD steps without changing them.
+The reference independently steps the same generated time RHS in orbital
+frequency using RKF45, dividing the axis and spin rates by `omega_dot`, and
+refines its own integration tolerance. This provides numerical integration
+and interpolation validation, not independent PN-coefficient proof.
+
+| PN comparison | Checked behavior and scope |
+| --- | --- |
+| Compiled point RHS | Input immutability, mean-axis local normalization and tangency, physical-spin torque tangency, body exchange, and proper rotation; a raw-control input must retain the nonzero longitudinal Eq. (72) component. |
+| Stored state and raw control | Shared increasing knot arrays matched to observed accepted steps; stored PN slopes in axis/chi1/chi2 order; raw sampler values equal separate natural-cubic GSL evaluations. |
+| Mean sampled geometry | Unit returned axis, reduced Eq. (65) from the same sampled vectors, both spin-projection families, physical spin components and magnitudes, including zero-spin and single-spin cases. |
+| Frequency comparisons | Retained knots, interval midpoints and quarter points, points on both sides of Hermite-stencil switches, interior points of the first interval, and fixed shared frequencies within `INITIAL_OMEGA..WINDOW_END`; exact first and last support endpoints are additionally compared with observed production knot states. |
+| Numerical refinement | `PROFILES` separately varies ODE tolerances and the requested initial-step divisor; compares against independently refined RKF45 references and reports first-interval, knot, midpoint, and shared-frequency trends. Accepted first steps can differ when GSL rejects a requested step. |
+| Query order and finite values | Repeated and reverse-order queries must reproduce the earlier values exactly; compiled arrays and parsed measurements must be finite before maxima are computed. |
+| Domain and cleanup | Mean sampling rejects immediately below/above support, NaN, and both infinities with the exact named diagnostic. Generated cleanup clears spline, accelerator, and slope pointers and tolerates a repeated call; the rejection driver registers cleanup at exit. Representative raw and mean cases also use ASan/UBSan and leak checking. |
+
+`bounds` applies the prospective `COMPONENT_BOUND = 1e-7` absolute limit to
+all returned mean-state components against the fine reference and to spin
+magnitude errors, including the unchanged default integration settings.
+It separately requires the reference-refinement bound and geometric/RHS
+identities. Raw sampling has its own literal-spline control requirements.
+`refinement_metrics` reports error trends and possible roundoff plateaus;
+it does not require every refinement to decrease every error. A bound on the
+sampled points is not a global supremum over the frequency interval. None of
+these checks establishes full dissipative closure, arbitrary instantaneous
+trajectory equivalence, strong-field accuracy, or agreement with numerical
+relativity.
+
+Claim evidence:
+- Claim: The PN checker calls the compiled public functions, observes actual production steps, compares raw spline values and mean sampled geometry, and uses independently refined RKF45 stepping in frequency as a numerical reference for knots and off-knot queries. It checks finite values, query order, domain rejection, and generated cleanup with optional sanitizers. Its finite-point bounds and refinement reports do not prove PN coefficients, a global error supremum, or waveform accuracy.
+- Role: descriptive behavior
+- Deciding authority: [seobnr_spin_sampling_check.py](../../nrpy/examples/tests/seobnr_spin_sampling_check.py), `CASES`, `PROFILES`, `generate`, `HEADER`, `DRIVER`, `point_metrics`, `measure_output`, `bounds`, `refinement_metrics`, `check_rejection`, and `main`
+- Corroboration: [SEOBNRv5_quasi_precessing_spin_dynamics.py](../../nrpy/infrastructures/BHaH/seobnr/dynamics/SEOBNRv5_quasi_precessing_spin_dynamics.py), `register_CFunction_SEOBNRv5_quasi_precessing_spin_dynamics`, and [SEOBNRv5_quasi_precessing_spin_sample.py](../../nrpy/infrastructures/BHaH/seobnr/dynamics/SEOBNRv5_quasi_precessing_spin_sample.py), `register_CFunction_SEOBNRv5_quasi_precessing_spin_sample`, define the actual generated functions under test. The Hermite interpolation is not duplicated as a reference.
+
+Without arguments, `seobnr_spin_sampling_check.py` runs only metric and
+output-parser doctests. In an isolated repository copy on Linux with the
+Python dependencies, GCC/GSL, GNU linker wrapping, `clang-format`, `env`, and
+`prlimit` available, run from the repository root:
+
+```bash
+PYTHONPATH=. python -B nrpy/examples/tests/seobnr_spin_sampling_check.py --run --sanitizers
+```
+
+`--run` enables generation, compilation, and numerical checks;
+`--sanitizers` adds representative ASan/UBSan builds. `--default-only`
+restricts execution to default mean-axis `single`, `q3`, and `T2` inputs.
+`--output-dir DIR` retains generated sources, numerical output, and
+`results.json` in an absent or empty caller-owned directory; otherwise the
+owned temporary directory is removed on exit. These options require `--run`.
+The checker reuses `run_checked` for bounded subprocesses and creates caches
+inside its owned output. Measurements and resolved tool versions belong in
+command output or CI, not the KB.
+
+The dedicated workflow includes the checker in pull-request and push path
+filters, analyzes it with the RHS, dynamics, and sampler modules, and invokes
+`--run --sanitizers` under `timeout 600s` in
+`Check the generated PN mean-axis sampler and raw control`.
+
+Claim evidence:
+- Claim: The dedicated workflow path filters and analysis include the PN sampling checker and generating modules, and its named PN step explicitly invokes `seobnr_spin_sampling_check.py --run --sanitizers` with an overall timeout. Local C execution is opt-in; default execution is metric/parser doctests, with temporary cleanup unless output retention is requested.
+- Role: CI behavior
+- Deciding authority: [sebobv2-projected-attachment.yml](../../.github/workflows/sebobv2-projected-attachment.yml), `on`, `Analyze the modified Python modules`, and `Check the generated PN mean-axis sampler and raw control`; [seobnr_spin_sampling_check.py](../../nrpy/examples/tests/seobnr_spin_sampling_check.py), `main` and `__main__`
+- Corroboration: [sebobv2_projected_attachment_check.py](../../nrpy/examples/tests/sebobv2_projected_attachment_check.py), `run_checked`, supplies subprocess limits. Workflow configuration does not establish any execution outcome.
+
+The prescribed-frame checker generates each mode selection in a fresh Python
+process through the public registrars and `CFunction` output. Its C driver
+calls `SEOBNRv5_coprecessing_frame`, `SEOBNRv5_coprecessing_rotations`, and
+`SEOBNRv5_observer_strain` in sequence, with the shared `SEOBNRv5_J_frame`.
+It tests the actual generated numerical functions, rather than copied numerical
+bodies. `MODE_SELECTIONS` includes the default positive-m inputs through l=5,
+`(2,2)` alone, and reordered `[(3,3),(2,0),(2,1)]` with complex `m=0`.
+Every selected degree is compared in full signed-m order.
+
+| Comparison | Prescribed inputs and checked quantities |
+| --- | --- |
+| Full frame histories | Fixed axes, a precessing cone, north/south pole crossings, uniform and nonuniform time grids, short histories, and a smooth C3-joined history visiting `e_z`, `e_x`, and `-e_y`; compares quaternions up to sign, full rotation matrices, axial phase, unit norm, consecutive signs, and the required refinement-error reduction. Neighboring axes remain resolved and nonantipodal. |
+| Independent modes and strain | Cartesian complex symmetric trace-free (STF) quadrupoles provide history comparisons; 70-digit exponentials of angular-momentum matrices provide independent pointwise rotations for every selected degree. Neither reference evaluates the production Wigner expressions. |
+| Conventions and covariance | `BQ=I`, noncommuting rotations, source z phases, isolated real/imaginary mode inputs, complex `m=0` included once, J-chart switches, `q -> -q`, constant axial-gauge changes with compensating mode phases, observer poles, inverse rotation, mode power, and rigid source-observer rotation with the polarization-basis phase. |
+| Frequency independence | Changes auxiliary frequency labels while holding times and axes fixed and requires byte-identical output; those labels are never passed to the constructor. |
+| Storage and driver failures | Empty and singleton histories, allocation-size overflow, injected failure at every constructor allocation observed for singleton and spline histories, unchanged output on failure, released workspace, and malformed or oversized driver inputs. |
+
+Claim evidence:
+- Claim: The checker exercises the public generated constructor-to-modes-to-observer calculation for default, `(2,2)`-only, and reordered complex-`m=0` inputs, comparing full prescribed frames and axial phase, signed modes, strain, covariance, and storage behavior. Analytic histories, Cartesian STF tensors, and 70-digit angular-momentum exponentials provide references independent of production Wigner expressions; these checks do not validate PN physics.
+- Role: descriptive behavior
+- Deciding authority: [seobnr_precessing_frame_check.py](../../nrpy/examples/tests/seobnr_precessing_frame_check.py), `MODE_SELECTIONS`, `generate`, `DRIVER_BODY`, `DRIVER_HELPERS`, `lie_rotation`, `stf_reference`, `Product.compare`, `check_points`, `check_histories`, `check_seed_history`, and `check_storage`
+- Corroboration: [SEOBNRv5_coprecessing_angles.py](../../nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_coprecessing_angles.py), `register_CFunction_SEOBNRv5_coprecessing_frame`, and [SEOBNRv5_coprecessing_rotations.py](../../nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_coprecessing_rotations.py), the J-frame and mode/observer registrars, define the public functions called by the driver.
+
+Without arguments, `seobnr_precessing_frame_check.py` runs only inexpensive
+metric doctests. In an isolated repository copy on Linux with the Python
+dependencies, a GCC-compatible compiler, GNU linker allocation wrappers,
+`clang-format`, `env`, and `prlimit` available, run from the repository root:
+
+```bash
+PYTHONPATH=. python -B nrpy/examples/tests/seobnr_precessing_frame_check.py --run --sanitizers
+```
+
+`--run` enables generation, compilation, and numerical comparisons;
+`--sanitizers` adds AddressSanitizer and UndefinedBehaviorSanitizer builds with
+storage checks and representative prescribed inputs. `--run --seed-history-only`
+restricts the calculation to the C3-joined history using the `(2,2)` selection.
+The checker reuses `run_checked` for bounded subprocesses, keeps generated C,
+inputs, outputs, executables, and caches in an owned `TemporaryDirectory`
+respecting `TMPDIR`, and removes it on exit. Its fixed numerical bounds are
+acceptance criteria, not recorded results. Printed numerical measurements and
+tool versions belong in command output or CI, outside the KB.
+
+Claim evidence:
+- Claim: Prescribed-frame C execution requires explicit `--run`; `--sanitizers` adds ASan/UBSan builds and requires `--run`, while no arguments run only metric doctests. The helper uses bounded subprocesses and automatically removed temporary output, and the dedicated workflow explicitly invokes `--run --sanitizers`.
+- Role: descriptive behavior
+- Deciding authority: [seobnr_precessing_frame_check.py](../../nrpy/examples/tests/seobnr_precessing_frame_check.py), `main` and `__main__`; [sebobv2_projected_attachment_check.py](../../nrpy/examples/tests/sebobv2_projected_attachment_check.py), `run_checked`
+- Corroboration: [sebobv2-projected-attachment.yml](../../.github/workflows/sebobv2-projected-attachment.yml), `Check generated prescribed frames, signed modes, and polarizations`, supplies the explicit invocation in scoped CI.
+
+The dedicated workflow also generates a projected SEBOBv2 executable with
+`validate_sandbox_flag` and `enable_sandbox_diagnostics_flag` enabled. Its
+`Check the PN-to-frame adapter and unchanged IMR output` step runs the default
+projected input, requires finite `validation_waveform.txt` rows with increasing
+times, checks sampled orbital axes against quaternion images of the z axis,
+checks quaternion norm and total mode-power conservation, and compares
+stdout byte for byte with ordinary projected generation. The frame and mode
+diagnostics cover the existing inspiral before NQC. This configured check
+exercises the PN adapter's call sequence and output; it does not independently
+validate PN evolution, full vector-spin/orbital coupling, ringdown-frame
+continuation, or waveform accuracy against numerical relativity. The existing
+scalar/projected byte comparisons and reference, NQC, and IMR-phase bounds remain
+separate requirements.
+
+Claim evidence:
+- Claim: The dedicated workflow executes the default projected PN-adapter sandbox and requires finite common-time frame/mode/strain output, increasing times, agreement between the sampled orbital axis and the quaternion's image of the z axis, quaternion norm, mode-power conservation, and unchanged ordinary IMR stdout. This is configured inspiral-adapter coverage, not a hosted result or independent PN-physics validation; scalar/projected byte controls and scientific matching bounds remain required.
+- Role: CI behavior
+- Deciding authority: [sebobv2-projected-attachment.yml](../../.github/workflows/sebobv2-projected-attachment.yml), `Check the PN-to-frame adapter and unchanged IMR output` and `Check projected references through NQC and merger-ringdown`
+- Corroboration: [sebobv2.py](../../nrpy/examples/sebobv2.py), `generate_project` and `register_CFunction_main_c`, define the sandbox registration, pre-NQC call sequence, diagnostic columns, and ordinary IMR output; [sebobv2_projected_attachment_check.py](../../nrpy/examples/tests/sebobv2_projected_attachment_check.py), `main`, retains the scalar/projected comparisons and matching assertions.
 
 Claim evidence:
 - Claim: Both `codegen-ubuntu` and `codegen-mac` generate `sebobv1_jax`, run `pip install .` in the generated project, import `SEOBNRv5_aligned_spin_coefficients`, call it once without a JAX transformation such as `jax.jit`, with the Python-scalar inputs `(1.5, 0.3, -0.2, 0.02, 2.4627455127717882e-05, 50.0)`, and print the returned `Commondata`. The step fails only if generation, installation, import, or the call raises; it asserts no returned field or value and does not run the generated pytest, a float32 input, a traced function, or an accelerator.
@@ -279,6 +491,19 @@ Checks](../infrastructures/dendro/production-validation-and-deferred-checks.md).
 - [../../.github/workflows/main.yml](../../.github/workflows/main.yml) - `charmpp-validation`; official Charm++ [Quickstart](https://charm.readthedocs.io/en/v8.0.0/quickstart.html) - `Compiling the Example`, `Running the Example`
 - [../../.github/workflows/main.yml](../../.github/workflows/main.yml) - `sebob-consistency-test`
 - [../../.github/workflows/main.yml](../../.github/workflows/main.yml) - `sebobv2-consistency-test`
+- [sebobv2-projected-attachment.yml](../../.github/workflows/sebobv2-projected-attachment.yml) - `on`, `projected-reference-and-matching`, `Analyze the modified Python modules`, `Apply the canonical Hessian normalization to comparison sources`, generation/build steps, projected checker invocation, `Check generated prescribed frames, signed modes, and polarizations`, `Check the generated PN mean-axis sampler and raw control`, `Check the PN-to-frame adapter and unchanged IMR output`
+- [single_file_static_analysis.sh](../../.github/single_file_static_analysis.sh) - `run_test_step` and target-file execution
+- [SEOBNRv5_aligned_spin_Hamiltonian.py](../../nrpy/equations/seobnr/SEOBNRv5_aligned_spin_Hamiltonian.py) - `SEOBNRv5_aligned_spin_Hamiltonian_quantities.__init__`, Hessian doctests and `__main__`
+- [SEOBNRv5_quasi_precessing_spin_Hamiltonian.py](../../nrpy/equations/seobnr/SEOBNRv5_quasi_precessing_spin_Hamiltonian.py) - `SEOBNRv5_quasi_precessing_spin_Hamiltonian_quantities.__init__`, Hessian and `AinplaneSS_avg` doctests and `__main__`
+- [SEOBNRv5_spin_evolution_equations.py](../../nrpy/equations/seobnr/SEOBNRv5_spin_evolution_equations.py) - `SEOBNRv5_spin_evolution_equations.__init__`, exact identities, proper-rotation doctests, and `__main__`
+- [sebobv2_projected_attachment_check.py](../../nrpy/examples/tests/sebobv2_projected_attachment_check.py) - `__main__`, `main`, `CASE_DATA`, `REFERENCE_SOURCE`, `read_waveform`, `check_handoff`, `check_matching`, `check_phase_overlap`, `compile_pn_tripwire`, `run_checked`
+- [seobnr_precessing_frame_check.py](../../nrpy/examples/tests/seobnr_precessing_frame_check.py) - `MODE_SELECTIONS`, `generate`, `DRIVER_BODY`, `DRIVER_HELPERS`, `Product.compare`, `lie_rotation`, `stf_reference`, `check_points`, `check_histories`, `check_seed_history`, `check_storage`, `main`, `__main__`
+- [seobnr_spin_sampling_check.py](../../nrpy/examples/tests/seobnr_spin_sampling_check.py) - `CASES`, `PROFILES`, `generate`, `HEADER`, `DRIVER`, `point_metrics`, `measure_output`, `bounds`, `refinement_metrics`, `check_rejection`, `main`, and `__main__`
+- [SEOBNRv5_quasi_precessing_spin_dynamics.py](../../nrpy/infrastructures/BHaH/seobnr/dynamics/SEOBNRv5_quasi_precessing_spin_dynamics.py) - `register_CFunction_SEOBNRv5_quasi_precessing_spin_dynamics`, central selection, retained values/slopes, and cleanup
+- [SEOBNRv5_quasi_precessing_spin_sample.py](../../nrpy/infrastructures/BHaH/seobnr/dynamics/SEOBNRv5_quasi_precessing_spin_sample.py) - `register_CFunction_SEOBNRv5_quasi_precessing_spin_sample`, raw and mean sampling and domain rejection
+- [SEOBNRv5_coprecessing_angles.py](../../nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_coprecessing_angles.py) - `register_CFunction_SEOBNRv5_coprecessing_frame`, `register_CFunction_SEOBNRv5_coprecessing_angles`
+- [SEOBNRv5_coprecessing_rotations.py](../../nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_coprecessing_rotations.py) - `register_CFunction_SEOBNRv5_J_frame`, `register_CFunction_SEOBNRv5_coprecessing_rotations`
+- [sebobv2.py](../../nrpy/examples/sebobv2.py) - `generate_project`, `register_CFunction_main_c`
 - [../../README.md](../../README.md) - `## Project Families and Example Generators`
 - [../../README.md](../../README.md) - `## What Gets Generated?`
 - [../../nrpy/examples/tests/sebob_consistency_check.py](../../nrpy/examples/tests/sebob_consistency_check.py) - `calculate_rmse`
@@ -293,5 +518,10 @@ Checks](../infrastructures/dendro/production-validation-and-deferred-checks.md).
 - Parent: [Validation](index.md)
 - Depends on: [Code Test Policy](code-test-policy.md)
 - Contrasts with: [Static Analysis](static-analysis.md)
+- See also: [Aligned-Spin Hamiltonian](../equations/seobnr/aligned-spin-hamiltonian.md)
+- See also: [Precessing Dynamics](../equations/seobnr/precessing-dynamics.md)
+- See also: [Precessing Rotations And Ringdown](../equations/seobnr/precessing-rotations-and-ringdown.md)
+- See also: [SEOBNR BOB Generated Library](../infrastructures/bhah/seobnr-bob-generated-library.md)
+- Example: [Waveform JAX PN Generators](../examples/waveform-jax-pn-generators.md)
 - See also: [Glossary](../glossary.md)
 - See also: [Workflows](../workflows.md)

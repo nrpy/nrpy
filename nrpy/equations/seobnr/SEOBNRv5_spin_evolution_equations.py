@@ -1,26 +1,36 @@
 """
-Construct the SEOBNRv5 spin evolution equations for spin-precessing binaries.
+Construct the retained SEOBNRv5 black-hole spin and orbital PN expressions.
+
+The quasi-circular, orbit-averaged equations are given in Section III.C-G of
+Khalil et al., https://arxiv.org/pdf/2303.18143v2, with explicit expressions in
+https://arxiv.org/src/2303.18143v2/anc/PNexp_EOMs.m. They provide spin rates,
+the orbital-frequency rate, the scaled canonical angular momentum, and the raw
+published rate of the Newtonian angular-momentum direction. The PHM selection
+omits the radiation-reaction contribution to that direction rate.
+
+Input masses are positive fractions of the physical total mass and must satisfy
+``m1 + m2 = 1``. Time and frequency are dimensionless:
+``tau = t_phys / M_phys`` and ``omega = M_phys * Omega_phys`` in geometric
+units. The spin inputs are dimensionless ``chi1_*`` and ``chi2_*`` components.
+The ``ln_*`` components represent the published orbital-direction variable;
+its raw rate has the nonzero longitudinal term in Eq. (72), even for unit input.
+It is therefore not a norm-preserving unit-vector ODE.
+
+The additional ``ln_mean_dot_*`` outputs remove only that longitudinal rate.
+On a unit axis they define the tangent geometric mean/model-axis evolution.
+Through the retained PN and quadratic-spin orders, the mean-axis interpretation
+follows the direction map from Eqs. (64)-(65) and the conservative spin/direction
+transport in Eqs. (66), (71), (86), and (88).
+It does not identify the model axis with an instantaneous unaveraged direction.
+See ``wiki/equations/seobnr/precessing-dynamics.md`` for the mean-axis model.
+
+These expressions are used in SEOBNRv5PHM and in the SEBOBv2 formalism described
+in Mahesh, McWilliams, and Etienne, "Spinning Effective-to-Backwards-One Body".
 
 Authors: Siddharth Mahesh
-sm0193 at mix dot wvu dot edu
-Zachariah B. Etienne
-zachetie at gmail *dot com
-
-In the 5th version of the Spinning Effective One Body (SEOBNRv5) model,
-the orbital quantities and the spins are evolved separately, with the spin evolution equations informed
-by Taylor expanded post-Newtonian expressions in the quasi-circular limit.
-
-The spin evolution equations are a set of equations that depend on
-the binary masses (m1,m2), vectorial spins (chi1_x, chi1_y, chi1_z, chi2_x, chi2_y, chi2_z),
-the normal vector (ln_x, ln_y, ln_z) (the unit vector in the direction of the Newtonian angular momentum),
-and the orbital frequency (omega).
-
-The equations describe the time derivatives of the spin vectors, the orbital plane and the orbital frequency.
-They also specify the orbital angular momentum in terms of the dependent variables.
-They are used to evolve the spins and angular momenta in the SEOBNRv5PHM model
-(see Section III.C-G of https://arxiv.org/pdf/2303.18143 for the full list of terms)
-and are used in the SEBOBv2 formalism described in Mahesh, McWilliams, and Etienne,
-"Spinning Effective-to-Backwards-One Body".
+         sm0193 at mix dot wvu dot edu
+         Zachariah B. Etienne
+         zachetie at gmail *dot com
 """
 
 # Step P1: Import needed modules:
@@ -33,39 +43,106 @@ thismodule = __name__
 
 
 class SEOBNRv5_spin_evolution_equations:
-    """Class for computing the SEOBNRv5 spin evolution equations."""
+    """Construct the retained orbit-averaged black-hole PN expressions."""
 
     def __init__(self) -> None:
         """
-        Compute the SEOBNRv5 spin evolution equations.
+        Compute spin, frequency, angular-momentum, and orbital-direction expressions.
 
-        This constructor sets up the necessary symbolic variables and expressions
-        used in the computation of the SEOBNRv5 spin evolution equations. It
-        initializes class variables like mass parameters, spin parameters, and
-        various coefficients required for the dynamics of the spins, angular momenta
-        and PN velocity parameter v.
+        Equations (65), (66), (69), and (71) of
+        https://arxiv.org/pdf/2303.18143v2 use ``M = 1`` here, so
+        ``mu = nu = X1 * X2`` and ``v = omega**(1/3)``. Supply positive mass
+        fractions ``m1 = X1`` and ``m2 = X2`` with ``m1 + m2 = 1``. Although
+        the coefficients use normalized mass combinations, the spins use the
+        actual input masses squared: ``S_A = X_A**2 * chi_A``. Dimensional
+        masses are not valid inputs. Rates are with respect to
+        ``tau = t_phys / M_phys``, and ``omega = M_phys * Omega_phys``.
 
-        Care must be taken when expressing the right hand sides of thes equations. The
-        spin dependent factors are normalized by factors of 1 / (M mu). To account for the
-        mu in the denominator, we replace mu with the symmetric
-        mass ratio since mu = nu in M = 1 units.
+        For black holes the tilded spin-induced multipole deviations in
+        Eqs. (4)-(5) vanish. In particular, the supplement's quadrupole
+        deviations ``C21tild = C22tild = 0``; the untilded black-hole
+        spin-quadrupole constants equal one.
 
-        All potentials entering the effective Hamiltonian are computed under the assumption
-        that the system of interest is a black hole binary. That is all multipolar coefficients
-        hat{C}_{*} in Equations 4 and 5 of https://arxiv.org/pdf/2303.18143 are set to zero,
-        and their contributions to the potentials are neglected in the code.
+        The public outputs are:
+            - ``chi1_dot_x``, ``chi1_dot_y``, ``chi1_dot_z`` and
+              ``chi2_dot_x``, ``chi2_dot_y``, ``chi2_dot_z``: Eq. (66),
+              ``Omega_SA cross S_A``, divided by ``X_A**2``.
+            - ``ln_dot_x``, ``ln_dot_y``, ``ln_dot_z``: the raw Eq. (71)
+              rate, with the Eq. (77) radiation-reaction term omitted as in PHM.
+              Its nonzero longitudinal component is given by Eq. (72), so
+              these expressions do not define a norm-preserving unit-vector ODE.
+            - ``ln_mean_dot_x``, ``ln_mean_dot_y``, ``ln_mean_dot_z``:
+              ``ln_dot - ln * (ln.dot(ln_dot)) / ln.dot(ln)``. This deliberate
+              nonzero-axis extension equals ``P_m F_71`` on a unit mean axis.
+              Spin Eq. (66), chirp Eq. (69), and reduced Eq. (65) are evaluated
+              on that same mean axis without changing their expressions.
+            - ``omega_dot``: ``3 * v**2 * v_dot`` from the explicit Eq. (69).
+            - ``L_x``, ``L_y``, ``L_z``: the canonical angular momentum of
+              Eq. (65), divided by ``M * mu`` (equal to ``nu`` here).
 
-        The key outputs of the SEOBNRv5_spin_evolution_equations class are:
-            - 'S1dot': The time derivative of the spin vector of the first black hole
-                        (Equation 66 of https://arxiv.org/pdf/2303.18143).
-            - 'S2dot': The time derivative of the spin vector of the second black hole
-                        (Equation 66 of https://arxiv.org/pdf/2303.18143).
-            - 'lndot': The time derivative of the Newtonian angular momentum unit vector
-                        (Equation 71 of https://arxiv.org/pdf/2303.18143).
-            - 'omegadot': The time derivative of the orbital frequency
-                        (Equation 69 of https://arxiv.org/pdf/2303.18143).
-            - 'L'   : The dimensionless orbital angular momentum
-                        (Equation 65 of https://arxiv.org/pdf/2303.18143).
+        The checks use generic symbolic spins and normalized masses. Equation
+        (72) is tested at unit direction and as the Cartesian polynomial from
+        Eq. (71c), including its term proportional to ``n.dot(n) - 1``.
+        Under simultaneous body exchange both ``delta`` and the scalar triple
+        product ``T = n.dot(S1.cross(S2))`` change sign; their product and the
+        raw direction rate are invariant. The unequal-mass point checks a
+        nonzero raw longitudinal rate. The mean-axis checks require exact
+        tangency for any nonzero axis and the same tangent rate as raw Eq. (71).
+        The final checks rotate all vector inputs and outputs together while
+        keeping the scalar frequency rate invariant.
+
+        Doctests:
+        >>> pn = SEOBNRv5_spin_evolution_equations()
+        >>> x, v = sp.symbols("x v", positive=True)
+        >>> normalized = {pn.m1: x, pn.m2: 1 - x, pn.omega: v**3}
+        >>> chi1 = sp.Matrix([pn.chi1_x, pn.chi1_y, pn.chi1_z])
+        >>> chi2 = sp.Matrix([pn.chi2_x, pn.chi2_y, pn.chi2_z])
+        >>> n = sp.Matrix([pn.ln_x, pn.ln_y, pn.ln_z])
+        >>> S1, S2 = x**2 * chi1, (1 - x)**2 * chi2
+        >>> chi1_dot = sp.Matrix([pn.chi1_dot_x, pn.chi1_dot_y, pn.chi1_dot_z]).xreplace(normalized)
+        >>> chi2_dot = sp.Matrix([pn.chi2_dot_x, pn.chi2_dot_y, pn.chi2_dot_z]).xreplace(normalized)
+        >>> ln_dot = sp.Matrix([pn.ln_dot_x, pn.ln_dot_y, pn.ln_dot_z]).xreplace(normalized)
+        >>> ln_mean_dot = sp.Matrix([pn.ln_mean_dot_x, pn.ln_mean_dot_y, pn.ln_mean_dot_z]).xreplace(normalized)
+        >>> L = sp.Matrix([pn.L_x, pn.L_y, pn.L_z]).xreplace(normalized)
+        >>> omega_dot = pn.omega_dot.xreplace(normalized)
+        >>> sp.expand(S1.dot(x**2 * chi1_dot))
+        0
+        >>> sp.expand(S2.dot((1 - x)**2 * chi2_dot))
+        0
+        >>> nu, delta, T = x * (1 - x), 2 * x - 1, n.dot(S1.cross(S2))
+        >>> eq72 = T / nu * delta * (-v**9 / 4 + (35 * nu - 54) * v**11 / 96)
+        >>> off_unit = (n.dot(n) - 1) * T / nu * delta * (
+        ...     -sp.Rational(5, 8) * v**9 + (89 * nu - 27) * v**11 / 96)
+        >>> sp.cancel(n.dot(ln_dot) - eq72 - off_unit)
+        0
+        >>> sp.cancel(n.dot(ln_mean_dot))
+        0
+        >>> all(sp.cancel(component) == 0 for component in n.cross(ln_mean_dot - ln_dot))
+        True
+        >>> exchange = {x: 1 - x, **dict(zip(chi1, chi2)), **dict(zip(chi2, chi1))}
+        >>> for original, expected in ((chi1_dot, chi2_dot), (chi2_dot, chi1_dot),
+        ...                            (ln_dot, ln_dot), (ln_mean_dot, ln_mean_dot), (L, L)):
+        ...     assert all(sp.cancel(component) == 0
+        ...                for component in original.xreplace(exchange) - expected)
+        >>> sp.cancel(omega_dot.xreplace(exchange) - omega_dot)
+        0
+        >>> point = {x: sp.Rational(2, 3), v: sp.Rational(1, 4)}
+        >>> point.update(zip(n, [sp.Rational(9, 25), sp.Rational(12, 25), sp.Rational(4, 5)]))
+        >>> point.update(zip(chi1, [sp.Rational(7, 20), -sp.Rational(1, 5), sp.Rational(2, 5)]))
+        >>> point.update(zip(chi2, [-sp.Rational(3, 20), sp.Rational(3, 10), -sp.Rational(1, 4)]))
+        >>> raw_longitudinal = n.dot(ln_dot).xreplace(point)
+        >>> n.dot(n).xreplace(point), raw_longitudinal == eq72.xreplace(point), raw_longitudinal < 0
+        (1, True, True)
+        >>> rotation = sp.Matrix([[-10, 2, 11], [10, -5, 10], [5, 14, 2]]) / 15
+        >>> assert rotation.T * rotation == sp.eye(3) and rotation.det() == 1
+        >>> rotated_point = dict(point)
+        >>> for vector in (n, chi1, chi2):
+        ...     rotated_point.update(zip(vector, rotation * vector.xreplace(point)))
+        >>> for vector in (chi1_dot, chi2_dot, ln_dot, ln_mean_dot, L):
+        ...     assert all(sp.expand(component) == 0 for component in
+        ...                vector.xreplace(rotated_point) - rotation * vector.xreplace(point))
+        >>> sp.expand(omega_dot.xreplace(rotated_point) - omega_dot.xreplace(point))
+        0
         """
         (
             self.m1,
@@ -111,7 +188,7 @@ class SEOBNRv5_spin_evolution_equations:
         ln_dot_S1_cross_S2 = ln.dot(S1_cross_S2)
         # PN expansion parameter v
         v = self.omega ** sp.Rational(1, 3)
-        # S1_dot: Equation 66 of https://arxiv.org/pdf/2303.18143
+        # S1_dot: Equation 66 of https://arxiv.org/pdf/2303.18143v2
         S1_dot = (
             ln_cross_S1
             * (
@@ -274,10 +351,10 @@ class SEOBNRv5_spin_evolution_equations:
                 )
             )
         )
-        # v_dot: Equation 69 of https://arxiv.org/pdf/2303.18143
+        # v_dot: Equation 69 of https://arxiv.org/pdf/2303.18143v2
         # it is given as a combination of
         # nospin + spin-orbit + spin1-spin2 + spin-squared
-        # Equation 69b of https://arxiv.org/pdf/2303.18143
+        # Equation 69b of https://arxiv.org/pdf/2303.18143v2
         v_dot_nospin = (
             1
             + v**2 * (-sp.Rational(11, 4) * nu - sp.Rational(743, 336))
@@ -308,7 +385,7 @@ class SEOBNRv5_spin_evolution_equations:
                 - sp.Rational(4415, 4032)
             )
         )
-        # Equation 69c of https://arxiv.org/pdf/2303.18143
+        # Equation 69c of https://arxiv.org/pdf/2303.18143v2
         # has an overall 1/mu dependence
         v_dot_spin_orbit = nu_inverse * (
             (
@@ -382,7 +459,7 @@ class SEOBNRv5_spin_evolution_equations:
                 )
             )
         )
-        # Equation 69d of https://arxiv.org/pdf/2303.18143
+        # Equation 69d of https://arxiv.org/pdf/2303.18143v2
         # has an overall 1/mu**2 dependence but also a nu dependence
         # leaving it in this way so that the normalization is transparent
         v_dot_spin1_spin2 = (
@@ -423,7 +500,7 @@ class SEOBNRv5_spin_evolution_equations:
                 )
             )
         )
-        # Equation 69e of https://arxiv.org/pdf/2303.18143
+        # Equation 69e of https://arxiv.org/pdf/2303.18143v2
         # has an overall 1/mu**2 dependence
         v_dot_spin_squared = nu_inverse**2 * (
             # S1 part
@@ -549,17 +626,17 @@ class SEOBNRv5_spin_evolution_equations:
                 )
             )
         )
-        # Equation 69a of https://arxiv.org/pdf/2303.18143
+        # Equation 69a of https://arxiv.org/pdf/2303.18143v2
         v_dot = (
             sp.Rational(32, 5)
             * nu
             * v**9
             * (v_dot_nospin + v_dot_spin_orbit + v_dot_spin1_spin2 + v_dot_spin_squared)
         )
-        # L: Equation 65 of https://arxiv.org/pdf/2303.18143
+        # L: Equation 65 of https://arxiv.org/pdf/2303.18143v2
         # is given as a combination of
         # nospin + spin-orbit + spin1-spin2 + spin-squared
-        # Equation 65b of https://arxiv.org/pdf/2303.18143
+        # Equation 65b of https://arxiv.org/pdf/2303.18143v2
         L_nospin = ln * (
             1
             + (sp.Rational(1, 6) * nu + sp.Rational(3, 2)) * v**2
@@ -593,7 +670,7 @@ class SEOBNRv5_spin_evolution_equations:
             )
             * v**8
         )
-        # Equation 65c of https://arxiv.org/pdf/2303.18143
+        # Equation 65c of https://arxiv.org/pdf/2303.18143v2
         # has an overall 1/mu dependence
         L_spin_orbit = nu_inverse * (
             # S1 part
@@ -705,7 +782,7 @@ class SEOBNRv5_spin_evolution_equations:
                 )
             )
         )
-        # Equation 65d of https://arxiv.org/pdf/2303.18143
+        # Equation 65d of https://arxiv.org/pdf/2303.18143v2
         # has an overall 1/mu**2 dependence but also a nu dependence
         # leaving it in this way so that the normalization is transparent
         L_spin1_spin2 = (
@@ -765,7 +842,7 @@ class SEOBNRv5_spin_evolution_equations:
                 )
             )
         )
-        # Equation 65e of https://arxiv.org/pdf/2303.18143
+        # Equation 65e of https://arxiv.org/pdf/2303.18143v2
         # has an overall 1/mu**2 dependence
         L_spin_squared = nu_inverse**2 * (
             # S1 part
@@ -931,14 +1008,14 @@ class SEOBNRv5_spin_evolution_equations:
                 )
             )
         )
-        # Equation 65a of https://arxiv.org/pdf/2303.18143
+        # Equation 65a of https://arxiv.org/pdf/2303.18143v2
         # The following computes the dimensionless orbital angular momentum, L/(M*mu).
         # The overall M*mu factor from Eq. 65a is therefore omitted from the expression.
         L = (L_nospin + L_spin_orbit + L_spin1_spin2 + L_spin_squared) / v
-        # ln_dot: Equation 71 of https://arxiv.org/pdf/2303.18143
-        # is given as a combination of
-        # spin-orbit + spin1-spin2 + spin-squared
-        # Equation 71b of https://arxiv.org/pdf/2303.18143
+        # Raw ln_dot: Equation 71 of https://arxiv.org/pdf/2303.18143v2.
+        # Equation 72 gives its nonzero longitudinal part; PHM omits Eq. 77 RR.
+        # The retained terms are spin-orbit, spin1-spin2, and spin-squared.
+        # Equation 71b of https://arxiv.org/pdf/2303.18143v2
         # has an overall 1/mu dependence
         ln_dot_spin_orbit = nu_inverse * (
             # S1 part
@@ -988,7 +1065,7 @@ class SEOBNRv5_spin_evolution_equations:
                 )
             )
         )
-        # Equation 71c of https://arxiv.org/pdf/2303.18143
+        # Equation 71c of https://arxiv.org/pdf/2303.18143v2
         # has an overall 1/mu**2 dependence but also a nu dependence
         # leaving it in this way so that the normalization is transparent
         ln_dot_spin1_spin2 = (
@@ -1044,7 +1121,7 @@ class SEOBNRv5_spin_evolution_equations:
                 )
             )
         )
-        # Equation 71d of https://arxiv.org/pdf/2303.18143
+        # Equation 71d of https://arxiv.org/pdf/2303.18143v2
         # has an overall 1/mu**2 dependence
         ln_dot_spin_squared = nu_inverse**2 * (
             # S1 part
@@ -1076,8 +1153,11 @@ class SEOBNRv5_spin_evolution_equations:
                 )
             )
         )
-        # Equation 71a of https://arxiv.org/pdf/2303.18143
+        # Equation 71a of https://arxiv.org/pdf/2303.18143v2
         ln_dot = ln_dot_spin_orbit + ln_dot_spin1_spin2 + ln_dot_spin_squared
+        # Tangent geometric mean/model-axis rate, extended to any nonzero ln.
+        # The raw Eq. 71 outputs below retain their longitudinal component.
+        ln_mean_dot = ln_dot - ln * ln.dot(ln_dot) / ln.dot(ln)
         # Collect all vector components
         self.chi1_dot_x = S1_dot[0] / self.m1**2
         self.chi1_dot_y = S1_dot[1] / self.m1**2
@@ -1088,6 +1168,9 @@ class SEOBNRv5_spin_evolution_equations:
         self.ln_dot_x = ln_dot[0]
         self.ln_dot_y = ln_dot[1]
         self.ln_dot_z = ln_dot[2]
+        self.ln_mean_dot_x = ln_mean_dot[0]
+        self.ln_mean_dot_y = ln_mean_dot[1]
+        self.ln_mean_dot_z = ln_mean_dot[2]
         self.L_x = L[0]
         self.L_y = L[1]
         self.L_z = L[2]

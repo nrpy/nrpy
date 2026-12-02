@@ -50,6 +50,7 @@ aggregate rows and `wiki/source-map.md`.
 | `.darglint` | living |
 | `.github/workflows/main.yml` | living |
 | `.github/workflows/dendrolib-canary.yml` | living |
+| `.github/workflows/sebobv2-projected-attachment.yml` | living |
 | `.github/single_file_static_analysis.sh` | living |
 | `.github/full_nrpy_local_ci.sh` | living |
 | `bin/nrpyinline.py` | living |
@@ -107,6 +108,16 @@ aggregate rows and `wiki/source-map.md`.
 | `nrpy/infrastructures/BHaH/main_c.py` | living |
 | `nrpy/infrastructures/BHaH/bhah_lib.py` | living |
 | `nrpy/infrastructures/BHaH/Makefile_helpers.py` | living |
+| `nrpy/infrastructures/BHaH/cmdline_input_and_parfiles.py` | living |
+| `nrpy/infrastructures/BHaH/tests/cmdline_input_and_parfiles_cmdline_input_and_parfile_parser__openmp__strict.c` | living |
+| `nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_coprecessing_angles.py` | living |
+| `nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_coprecessing_rotations.py` | living |
+| `nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_projected_attachment_reference.py` | living |
+| `nrpy/infrastructures/BHaH/seobnr/dynamics/SEOBNRv5_quasi_precessing_spin_equations.py` | living |
+| `nrpy/infrastructures/BHaH/seobnr/dynamics/SEOBNRv5_quasi_precessing_spin_dynamics.py` | living |
+| `nrpy/infrastructures/BHaH/seobnr/dynamics/SEOBNRv5_quasi_precessing_spin_sample.py` | living |
+| `nrpy/infrastructures/BHaH/seobnr/inspiral_waveform/SEOBNRv5_aligned_spin_special_amplitude_coefficients.py` | living |
+| `nrpy/infrastructures/BHaH/seobnr/spline_struct.h` | living |
 | `nrpy/infrastructures/BHaH/general_relativity/ADM_Initial_Data_Reader__BSSN_Converter.py` | living |
 | `nrpy/infrastructures/BHaH/general_relativity/initial_data.py` | living |
 | `nrpy/infrastructures/BHaH/general_relativity/rhs_eval.py` | living |
@@ -258,6 +269,9 @@ aggregate rows and `wiki/source-map.md`.
 | `nrpy/examples/geodesic_visualizations/blueprint_analysis.py` | living |
 | `nrpy/examples/tests/sebob_consistency_check.py` | living |
 | `nrpy/examples/tests/sebobv2_consistency_check.py` | living |
+| `nrpy/examples/tests/sebobv2_projected_attachment_check.py` | living |
+| `nrpy/examples/tests/seobnr_precessing_frame_check.py` | living |
+| `nrpy/examples/tests/seobnr_spin_sampling_check.py` | living |
 | `nrpy/examples/q1.par.lowres.toml` | living |
 | `nrpy/examples/tests/dendro_application_check.py` | living |
 | `nrpy/examples/tests/dendro_application_check_reference.py` | living |
@@ -408,6 +422,9 @@ aggregate rows and `wiki/source-map.md`.
 | `https://arxiv.org/abs/2303.18039` | arXiv abstract page for SEOBNRv5HM aligned-spin waveform model. | living | partial | Background landing page; exact revision-to-equation mapping is outside this ingest. |
 | `https://arxiv.org/abs/2303.18046` | arXiv abstract page for SEOBNRv5PHM precessing waveform model. | living | partial | Background landing page; exact revision-to-equation mapping is outside this ingest. |
 | `https://arxiv.org/abs/2303.18143` | arXiv abstract page for SEOBNRv5 precessing dynamics groundwork. | living | partial | Background landing page; exact revision-to-equation mapping is outside this ingest. |
+| `https://arxiv.org/abs/2303.18143v2` | Versioned paper by Khalil et al., Theoretical groundwork supporting the precessing-spin two-body dynamics of the effective-one-body waveform models SEOBNRv5. | frozen | partial | Primary scientific source for the cited black-hole multipoles, energy and tortoise-momentum conventions, Eq. (49a) potential and orbit averaging, and PN Eqs. (64)-(67), (69), (71)-(72), and (86)-(88). The phase-averaged direction map, scalar/vector angular-momentum distinction, and circular first law support a unit mean/model axis through retained PN and quadratic-spin orders. Eq. (72) remains longitudinal in the raw ODE; the PHM selection following Eq. (77) omits direction radiation reaction. No arbitrary instantaneous-trajectory or full dissipative equivalence follows. |
+| `https://arxiv.org/src/2303.18143v2/anc/Hamiltonian.m` | Mathematica supplement linked by arXiv:2303.18143v2. | frozen | partial | `Hamiltonian with partial precessing-spin dynamics (Sec. III.A)`: `ASSplane` and the orbit-average substitutions corroborate the black-hole Eq. (49a) potential. The paper's Eq. (42) decides the tortoise-momentum convention. |
+| `https://arxiv.org/src/2303.18143v2/anc/PNexp_EOMs.m` | Mathematica supplement linked by arXiv:2303.18143v2. | frozen | partial | `Notation`, `Angular momentum`, `Spin-precession frequency`, `Evolution of lN`, and `Evolution of the orbital frequency` define the cited PN expressions. NRPy's black-hole selection sets `C21tild = C22tild = 0` and omits `lNdotRR`. The raw longitudinal rate is retained; the tangent mean-axis extension and Hermite sampler are defined by NRPy's equation and generating modules. |
 | `https://arxiv.org/abs/2508.20418` | arXiv abstract page for SEBOB aligned-spin attachment model. | living | partial | Background landing page; exact revision-to-equation mapping is outside this ingest. |
 | `https://arxiv.org/abs/2510.25012` | arXiv abstract page for BOBv2 waveform model. | living | partial | Background landing page; exact revision-to-equation/validation mapping is outside this ingest. |
 | `https://pypi.org/pypi/black/26.5.1/json` | PyPI release metadata for Black 26.5.1. | frozen | partial | Official release metadata for Black's Python 3.10+ runtime requirement and installation surface. |

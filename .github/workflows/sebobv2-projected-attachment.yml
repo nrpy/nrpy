@@ -4,9 +4,12 @@ on:
   pull_request:
     paths:
       - 'nrpy/equations/seobnr/**'
+      - 'nrpy/equations/rotation/SO3_rotations.py'
       - 'nrpy/infrastructures/BHaH/seobnr/**'
       - 'nrpy/examples/sebobv2.py'
       - 'nrpy/examples/tests/sebobv2_projected_attachment_check.py'
+      - 'nrpy/examples/tests/seobnr_precessing_frame_check.py'
+      - 'nrpy/examples/tests/seobnr_spin_sampling_check.py'
       - 'nrpy/c_codegen.py'
       - 'nrpy/c_function.py'
       - 'nrpy/params.py'
@@ -14,14 +17,18 @@ on:
       - 'nrpy/infrastructures/BHaH/CodeParameters.py'
       - 'nrpy/infrastructures/BHaH/BHaH_defines_h.py'
       - 'nrpy/infrastructures/BHaH/Makefile_helpers.py'
+      - 'nrpy/infrastructures/BHaH/cmdline_input_and_parfiles.py'
       - '.github/workflows/sebobv2-projected-attachment.yml'
   push:
     branches: [main]
     paths:
       - 'nrpy/equations/seobnr/**'
+      - 'nrpy/equations/rotation/SO3_rotations.py'
       - 'nrpy/infrastructures/BHaH/seobnr/**'
       - 'nrpy/examples/sebobv2.py'
       - 'nrpy/examples/tests/sebobv2_projected_attachment_check.py'
+      - 'nrpy/examples/tests/seobnr_precessing_frame_check.py'
+      - 'nrpy/examples/tests/seobnr_spin_sampling_check.py'
       - 'nrpy/c_codegen.py'
       - 'nrpy/c_function.py'
       - 'nrpy/params.py'
@@ -29,6 +36,7 @@ on:
       - 'nrpy/infrastructures/BHaH/CodeParameters.py'
       - 'nrpy/infrastructures/BHaH/BHaH_defines_h.py'
       - 'nrpy/infrastructures/BHaH/Makefile_helpers.py'
+      - 'nrpy/infrastructures/BHaH/cmdline_input_and_parfiles.py'
       - '.github/workflows/sebobv2-projected-attachment.yml'
   workflow_dispatch:
 
@@ -38,6 +46,7 @@ permissions:
 jobs:
   projected-reference-and-matching:
     runs-on: ubuntu-24.04
+    # Covers four generations, builds, and the bounded numerical comparisons.
     timeout-minutes: 25
     env:
       OMP_NUM_THREADS: '1'
@@ -49,10 +58,38 @@ jobs:
       - name: Check out the scalar comparison source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Unchanged reviewed PR head: isolate scalar regressions from this fix.
-          # The existing scalar job retains its upstream numerical comparison.
+          # Pin the scalar comparison independently of the candidate. Preparation
+          # below corrects only its canonical noncircular Hessian normalization.
           ref: '0f4c0b9b5fa7545f2168ad6a2c21dd37b0aa0ce4'
           path: scalar_reference
+
+      - name: Check out the projected comparison source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Before the configuration split and rotation correction; the optional
+          # rotation calculation is disabled in this waveform comparison.
+          ref: '13e8cccae86f54e431bb8a8d38df566d91039134'
+          path: projected_reference
+
+      - name: Apply the canonical Hessian normalization to comparison sources
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          # These pinned sources predate the independently checked correction:
+          # first derivatives already divide Hreal by nu, so differentiating
+          # them again must not introduce a second nu division. Correct only
+          # these definitions; retain all other historical equations and callers.
+          for reference in ("scalar_reference", "projected_reference"):
+              path = Path(reference) / "nrpy/equations/seobnr/SEOBNRv5_aligned_spin_Hamiltonian.py"
+              text = path.read_text()
+              for variable in ("self.r", "self.pphi"):
+                  old = f"sp.diff(self.dHreal_dr, {variable}) / self.nu"
+                  new = f"sp.diff(self.dHreal_dr, {variable})"
+                  assert text.count(old) == 1, (reference, old)
+                  text = text.replace(old, new, 1)
+              path.write_text(text)
+              print(f"{reference}: canonical noncircular Hessian normalization applied")
+          PY
 
       - uses: actions/setup-python@v7.0.0
         with:
@@ -98,14 +135,28 @@ jobs:
         run: |
           set -euo pipefail
           for source in \
+            nrpy/equations/seobnr/SEOBNRv5_aligned_spin_Hamiltonian.py \
+            nrpy/equations/seobnr/SEOBNRv5_quasi_precessing_spin_Hamiltonian.py \
+            nrpy/equations/seobnr/SEOBNRv5_spin_evolution_equations.py \
+            nrpy/equations/seobnr/SEOBNRv5_coprecessing_rotations_quantities.py \
+            nrpy/infrastructures/BHaH/cmdline_input_and_parfiles.py \
+            nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_quasi_precessing_spin_coefficients.py \
             nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_projected_attachment_reference.py \
             nrpy/infrastructures/BHaH/seobnr/dynamics/SEOBNRv5_aligned_spin_pa_integration.py \
+            nrpy/infrastructures/BHaH/seobnr/dynamics/SEOBNRv5_quasi_precessing_spin_equations.py \
+            nrpy/infrastructures/BHaH/seobnr/dynamics/SEOBNRv5_quasi_precessing_spin_dynamics.py \
+            nrpy/infrastructures/BHaH/seobnr/dynamics/SEOBNRv5_quasi_precessing_spin_sample.py \
             nrpy/infrastructures/BHaH/seobnr/inspiral_waveform/SEOBNRv5_aligned_spin_special_amplitude_coefficients.py \
+            nrpy/infrastructures/BHaH/seobnr/nqc_corrections/SEBOBv2_NQC_corrections.py \
+            nrpy/infrastructures/BHaH/seobnr/merger_waveform/BOB_v2_setup_peak_attachment.py \
+            nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_coprecessing_angles.py \
+            nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_coprecessing_rotations.py \
             nrpy/examples/sebobv2.py \
+            nrpy/examples/tests/seobnr_precessing_frame_check.py \
+            nrpy/examples/tests/seobnr_spin_sampling_check.py \
             nrpy/examples/tests/sebobv2_projected_attachment_check.py
           do
-            # These tracked modules had score 10.00 before this fix; both new
-            # modules must also score 10.00. Check Pylint's exit status directly
+            # Enforce the reviewed 10.00 Pylint baseline directly
             # so the legacy wrapper's rating parser cannot report false success.
             python -m pylint --rcfile=.pylintrc --fail-under=10 "$source"
             bash .github/single_file_static_analysis.sh "$source"
@@ -115,11 +166,24 @@ jobs:
           isort --check-only nrpy/infrastructures/BHaH/seobnr/__init__.py
           mypy --strict --pretty --allow-untyped-calls nrpy/infrastructures/BHaH/seobnr/__init__.py
 
-      - name: Generate and compile scalar and projected executables
+      - name: Check generated prescribed frames, signed modes, and polarizations
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          TMPDIR: ${{ runner.temp }}
+        run: python nrpy/examples/tests/seobnr_precessing_frame_check.py --run --sanitizers
+
+      - name: Check the generated PN mean-axis sampler and raw control
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          TMPDIR: ${{ runner.temp }}
+        run: timeout 600s python nrpy/examples/tests/seobnr_spin_sampling_check.py --run --sanitizers
+
+      - name: Generate and compile both configurations and comparison executables
         run: |
           set -euo pipefail
           test -d "$RUNNER_TEMP"
-          mkdir "$RUNNER_TEMP/sebobv2-scalar" "$RUNNER_TEMP/sebobv2-projected"
+          mkdir "$RUNNER_TEMP/sebobv2-scalar" "$RUNNER_TEMP/sebobv2-projected-reference" \
+            "$RUNNER_TEMP/sebobv2-aligned" "$RUNNER_TEMP/sebobv2-projected"
           (
             cd "$RUNNER_TEMP/sebobv2-scalar"
             PYTHONPATH="$GITHUB_WORKSPACE/scalar_reference" \
@@ -128,10 +192,25 @@ jobs:
             make -C project/sebobv2 -j2
           )
           (
+            cd "$RUNNER_TEMP/sebobv2-projected-reference"
+            PYTHONPATH="$GITHUB_WORKSPACE/projected_reference" \
+              XDG_CACHE_HOME="$RUNNER_TEMP/sebobv2-projected-reference-cache" \
+              python -m nrpy.examples.sebobv2 --projected-attachment-diagnostics
+            make -C project/sebobv2 -j2
+          )
+          (
+            cd "$RUNNER_TEMP/sebobv2-aligned"
+            PYTHONPATH="$GITHUB_WORKSPACE" \
+              XDG_CACHE_HOME="$RUNNER_TEMP/sebobv2-aligned-cache" \
+              python -m nrpy.examples.sebobv2 --waveform-configuration aligned
+            make -C project/sebobv2 -j2
+          )
+          (
             cd "$RUNNER_TEMP/sebobv2-projected"
             PYTHONPATH="$GITHUB_WORKSPACE" \
               XDG_CACHE_HOME="$RUNNER_TEMP/sebobv2-projected-cache" \
-              python -m nrpy.examples.sebobv2 --projected-attachment-diagnostics
+              python -m nrpy.examples.sebobv2 \
+                --waveform-configuration projected-attachment --projected-attachment-diagnostics
             make -C project/sebobv2 -j2
           )
 
@@ -140,13 +219,53 @@ jobs:
           set -euo pipefail
           python nrpy/examples/tests/sebobv2_projected_attachment_check.py \
             --project "$RUNNER_TEMP/sebobv2-projected/project/sebobv2" \
-            --baseline "$RUNNER_TEMP/sebobv2-scalar/project/sebobv2"
+            --aligned-project "$RUNNER_TEMP/sebobv2-aligned/project/sebobv2" \
+            --baseline "$RUNNER_TEMP/sebobv2-scalar/project/sebobv2" \
+            --projected-baseline "$RUNNER_TEMP/sebobv2-projected-reference/project/sebobv2"
+
+      - name: Check the PN-to-frame adapter and unchanged IMR output
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python - <<'PY'
+          import math
+          import os
+          import sys
+          import tempfile
+          from pathlib import Path
+          from nrpy.examples.tests.sebobv2_projected_attachment_check import run_checked
+          with tempfile.TemporaryDirectory(prefix="sebobv2-frame-", dir=os.environ["RUNNER_TEMP"]) as directory:
+              work = Path(directory)
+              setup = "import os; os.cpu_count=lambda:2; import nrpy.examples.sebobv2 as e; e.validate_sandbox_flag=True; e.enable_sandbox_diagnostics_flag=True; e.generate_project('projected-attachment')"
+              run_checked(["env", f"XDG_CACHE_HOME={work / 'cache'}", sys.executable, "-c", setup], work, work / "generate.out", work / "generate.err")
+              project = work / "project/sebobv2"
+              run_checked(["make", "-j2"], project, work / "build.out", work / "build.err")
+              run_checked([str(project / "sebobv2")], project, work / "sandbox.out", work / "sandbox.err")
+              reference = Path(os.environ["RUNNER_TEMP"]) / "sebobv2-projected/project/sebobv2"
+              run_checked([str(reference / "sebobv2")], reference, work / "reference.out", work / "reference.err")
+              assert (work / "sandbox.out").read_bytes() == (work / "reference.out").read_bytes()
+              rows = [[float(value) for value in line.split()] for line in (project / "validation_waveform.txt").read_text().splitlines() if not line.startswith("#")]
+              assert rows and all(len(row) == 88 and all(math.isfinite(value) for value in row) for row in rows)
+              assert all(right[0] > left[0] for left, right in zip(rows, rows[1:]))
+              for row in rows:
+                  assert abs(sum(value * value for value in row[4:8]) - 1) < 5e-13
+                  before = 2 * sum(value * value for value in row[8:22])
+                  after = sum(value * value for value in row[22:86])
+                  assert math.isfinite(before) and math.isfinite(after)
+                  assert abs(before - after) <= 5e-12 * before + 1e-30
+              axes = [[float(value) for value in line.split()] for line in (project / "frame_invariant_diagnostics.txt").read_text().splitlines() if not line.startswith("#")]
+              assert len(axes) == len(rows) and all(len(row) == 10 and all(math.isfinite(value) for value in row) for row in axes)
+              assert max(abs(row[3 + i] - row[6 + i]) for row in axes for i in range(3)) < 5e-12
+              print("Generated PN adapter: common times, finite complete modes, axis-image agreement, quaternion norm, mode-power conservation, unchanged IMR bytes")
+          PY
 
       - name: Remove owned generated projects and caches
         if: always()
         run: |
           set -euo pipefail
           rm -rf "$RUNNER_TEMP/sebobv2-scalar" "$RUNNER_TEMP/sebobv2-projected" \
+            "$RUNNER_TEMP/sebobv2-aligned" "$RUNNER_TEMP/sebobv2-projected-reference" \
             "$RUNNER_TEMP/sebobv2-scalar-cache" "$RUNNER_TEMP/sebobv2-projected-cache" \
+            "$RUNNER_TEMP/sebobv2-aligned-cache" "$RUNNER_TEMP/sebobv2-projected-reference-cache" \
             "$RUNNER_TEMP/sebobv2-analysis-cache" "$RUNNER_TEMP/sebobv2-mypy" \
             "$GITHUB_WORKSPACE/project/sebobv2"

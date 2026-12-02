@@ -20,6 +20,7 @@ import nrpy.c_function as cfc
 import nrpy.equations.seobnr.SEOBNRv5_aligned_spin_constants as SEOBNRv5_const
 import nrpy.equations.seobnr.SEOBNRv5_aligned_spin_waveform_quantities as SEOBNRv5_wf
 import nrpy.helpers.parallel_codegen as pcg
+import nrpy.params as par
 
 
 def register_Cfunction_SEOBNRv5_aligned_spin_special_amplitude_coefficients_rholm() -> (
@@ -101,40 +102,54 @@ rhos[RHO55] = rho55;
     return pcg.NRPyEnv()
 
 
-def register_Cfunction_SEOBNRv5_aligned_spin_special_amplitude_coefficients() -> (
-    Union[None, pcg.NRPyEnv_type]
-):
+def register_Cfunction_SEOBNRv5_aligned_spin_special_amplitude_coefficients(
+    enable_projected_attachment: bool = False,
+) -> Union[None, pcg.NRPyEnv_type]:
     """
     Register C function for computing and storing special amplitude coefficients.
 
-    The generated function calls ``SEOBNRv5_evaluate_l2m2_qnm``; composition
-    roots must register that helper before code generation.
+    When ``enable_projected_attachment`` is True, the generated function calls
+    ``SEOBNRv5_evaluate_l2m2_qnm`` and ``SEOBNRv5_quasi_precessing_spin_sample``.
+    Register the QNM helper and central spin dynamics before code generation;
+    the latter supplies the shared sampler and its ``SEOBNRv5_spin_state`` type
+    in ``BHaH_defines.h``. The sampler provides the spin projections at the ISCO
+    and attachment frequencies.
 
     Projected calculations consume the previously prepared
     ``SEOBNRv5_projected_attachment_reference`` state.
+    This function owns the internal ``projected_attachment_active`` state read
+    by NQC after the attachment calculation; it is not a parameter-file input.
 
-    ``use_projected_attachment`` selects projected-spin attachment explicitly;
-    otherwise the generated function retains the aligned-spin attachment path.
-
+    :param enable_projected_attachment: Generate projected-spin attachment calculations; False generates aligned-spin attachment.
     :return: None if in registration phase, else the updated NRPy environment.
     """
     if pcg.pcg_registration_phase():
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None
 
+    par.register_CodeParameters(
+        "bool",
+        __name__,
+        ["projected_attachment_active"],
+        [False],
+        commondata=True,
+        add_to_parfile=False,
+        add_to_set_CodeParameters_h=False,
+    )
+
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
     desc = """
 Computes and stores special amplitude coefficients for inspiral waveform modes (2,1), (4,3), and (5,5).
-The commondata use_projected_attachment field selects projected-spin attachment;
-otherwise the aligned-spin attachment path is used.
+The attachment model is selected by enable_projected_attachment during code generation.
 
-@param[in,out] commondata Common data structure containing the model parameters.
+@param[in,out] commondata Model parameters, projected spin-sampler splines and accelerators, and stored coefficients.
 """
     cfunc_type = "void"
     prefunc = "#include<complex.h>"
     name = "SEOBNRv5_aligned_spin_special_coefficients"
     params = "commondata_struct *restrict commondata"
-    body = """
+    body = f"const int use_projected_attachment = {int(enable_projected_attachment)};\n"
+    body += """
     
 REAL *restrict times = (REAL *)malloc(commondata->nsteps_fine*sizeof(REAL));
 if (times == NULL){
@@ -188,8 +203,6 @@ if (Omega_circ == NULL){
 const REAL m1 = commondata->m1;
 const REAL m2 = commondata->m2;
 const REAL nu = m1 * m2/((m1 + m2) * (m1 + m2));
-const int use_projected_attachment = commondata->use_projected_attachment;
-// This function owns projected_attachment_active; downstream NQC code consumes it.
 commondata->projected_attachment_active = false;
 REAL rhos[NUMVARS_COEFFICIENTS];
 REAL hNR[NUMVARS_HNRFITS];
@@ -208,9 +221,12 @@ for (i = 0; i < commondata->nsteps_fine; i++){
   pphi[i] = commondata->dynamics_fine[IDX(i,PPHI)];
   times[i] = commondata->dynamics_fine[IDX(i,TIME)];
 } // END LOOP: fine dynamics samples
+"""
 
+    if enable_projected_attachment:
+        body += """
 // Step 2: Apply the prepared 10M state to projected remnant fits.
-if (use_projected_attachment) {
+{
   if (!commondata->projected_reference_ready) {
     fprintf(stderr,"Error: projected attachment requires a prepared 10M reference\\n");
     exit(EXIT_FAILURE);
@@ -231,111 +247,111 @@ if (use_projected_attachment) {
     const REAL chi2_y = commondata->chi2_r10_y;
     const REAL chi2_z = commondata->chi2_r10_z;
 """
-    v5_const = SEOBNRv5_const.SEOBNR_aligned_spin_constants()
-    v5_const.final_spin_precessing_HBR2016()
-    body += ccg.c_codegen(
-        [
-            v5_const.M_f,
-            v5_const.rISCO,
-            v5_const.chi1_mag_precessing,
-            v5_const.chi2_mag_precessing,
-        ],
-        [
-            "commondata->M_f",
-            "commondata->r_ISCO",
-            "const REAL chi1_mag",
-            "const REAL chi2_mag",
-        ],
-        verbose=False,
-        include_braces=False,
-        cse_varprefix="projected_reference",
-    )
-    body += r"""
+        v5_const = SEOBNRv5_const.SEOBNR_aligned_spin_constants()
+        v5_const.final_spin_precessing_HBR2016()
+        body += ccg.c_codegen(
+            [
+                v5_const.M_f,
+                v5_const.rISCO,
+                v5_const.chi1_mag_precessing,
+                v5_const.chi2_mag_precessing,
+            ],
+            [
+                "commondata->M_f",
+                "commondata->r_ISCO",
+                "const REAL chi1_mag",
+                "const REAL chi2_mag",
+            ],
+            verbose=False,
+            include_braces=False,
+            cse_varprefix="projected_reference",
+        )
+        body += r"""
     REAL cos_beta = 1.0;
     if (chi1_mag > 0.0)
 """
-    body += ccg.c_codegen(
-        v5_const.cos_beta_nonzero,
-        "cos_beta",
-        verbose=False,
-        include_braces=False,
-        enable_cse=False,
-    )
-    body += r"""
+        body += ccg.c_codegen(
+            v5_const.cos_beta_nonzero,
+            "cos_beta",
+            verbose=False,
+            include_braces=False,
+            enable_cse=False,
+        )
+        body += r"""
     REAL cos_gamma = 1.0;
     if (chi2_mag > 0.0)
 """
-    body += ccg.c_codegen(
-        v5_const.cos_gamma_nonzero,
-        "cos_gamma",
-        verbose=False,
-        include_braces=False,
-        enable_cse=False,
-    )
-    body += ccg.c_codegen(
-        [
-            v5_const.sin_beta_precessing,
-            v5_const.sin_gamma_precessing,
-            v5_const.cos_betas_precessing,
-            v5_const.cos_gammas_precessing,
-        ],
-        [
-            "const REAL sin_beta",
-            "const REAL sin_gamma",
-            "const REAL cos_betas",
-            "const REAL cos_gammas",
-        ],
-        verbose=False,
-        include_braces=False,
-        cse_varprefix="projected_angles",
-    )
-    body += r"""
+        body += ccg.c_codegen(
+            v5_const.cos_gamma_nonzero,
+            "cos_gamma",
+            verbose=False,
+            include_braces=False,
+            enable_cse=False,
+        )
+        body += ccg.c_codegen(
+            [
+                v5_const.sin_beta_precessing,
+                v5_const.sin_gamma_precessing,
+                v5_const.cos_betas_precessing,
+                v5_const.cos_gammas_precessing,
+            ],
+            [
+                "const REAL sin_beta",
+                "const REAL sin_gamma",
+                "const REAL cos_betas",
+                "const REAL cos_gammas",
+            ],
+            verbose=False,
+            include_braces=False,
+            cse_varprefix="projected_angles",
+        )
+        body += r"""
     REAL cos_alpha = 1.0;
     if (chi1_mag > 0.0 && chi2_mag > 0.0)
 """
-    body += ccg.c_codegen(
-        v5_const.cos_alpha_nonzero,
-        "cos_alpha",
-        verbose=False,
-        include_braces=False,
-        enable_cse=False,
-    )
-    body += ccg.c_codegen(
-        v5_const.ell_precessing,
-        "const REAL ell",
-        verbose=False,
-        include_braces=False,
-        cse_varprefix="projected_ell",
-    )
-    body += ccg.c_codegen(
-        v5_const.sqrt_arg_precessing,
-        "const REAL sqrt_arg",
-        verbose=False,
-        include_braces=False,
-        cse_varprefix="projected_sqrt_arg",
-    )
-    body += ccg.c_codegen(
-        v5_const.a_f_nonprecessing_reference,
-        "const REAL a_f_nonprecessing",
-        verbose=False,
-        include_braces=False,
-        cse_varprefix="projected_nonprecessing_spin",
-    )
-    body += ccg.c_codegen(
-        v5_const.sign_final_spin_precessing,
-        "const REAL sign_final_spin",
-        verbose=False,
-        include_braces=False,
-        cse_varprefix="projected_final_spin_sign",
-    )
-    body += ccg.c_codegen(
-        v5_const.a_f_precessing,
-        "commondata->a_f",
-        verbose=False,
-        include_braces=False,
-        cse_varprefix="projected_final_spin",
-    )
-    body += r"""
+        body += ccg.c_codegen(
+            v5_const.cos_alpha_nonzero,
+            "cos_alpha",
+            verbose=False,
+            include_braces=False,
+            enable_cse=False,
+        )
+        body += ccg.c_codegen(
+            v5_const.ell_precessing,
+            "const REAL ell",
+            verbose=False,
+            include_braces=False,
+            cse_varprefix="projected_ell",
+        )
+        body += ccg.c_codegen(
+            v5_const.sqrt_arg_precessing,
+            "const REAL sqrt_arg",
+            verbose=False,
+            include_braces=False,
+            cse_varprefix="projected_sqrt_arg",
+        )
+        body += ccg.c_codegen(
+            v5_const.a_f_nonprecessing_reference,
+            "const REAL a_f_nonprecessing",
+            verbose=False,
+            include_braces=False,
+            cse_varprefix="projected_nonprecessing_spin",
+        )
+        body += ccg.c_codegen(
+            v5_const.sign_final_spin_precessing,
+            "const REAL sign_final_spin",
+            verbose=False,
+            include_braces=False,
+            cse_varprefix="projected_final_spin_sign",
+        )
+        body += ccg.c_codegen(
+            v5_const.a_f_precessing,
+            "commondata->a_f",
+            verbose=False,
+            include_braces=False,
+            cse_varprefix="projected_final_spin",
+        )
+        body += r"""
     // Projected remnant support currently feeds only the (2,2) ringdown path.
     // Keep its mode-specific and generic aliases synchronized; higher-mode QNM
     // fields retain their coefficient-initialization values.
@@ -344,8 +360,10 @@ if (use_projected_attachment) {
     commondata->omega_qnm = commondata->omega_qnm_l2m2;
     commondata->tau_qnm = commondata->tau_qnm_l2m2;
   } // END BLOCK: projected-spin remnant evaluation at r=10M
-} // END IF: projected attachment requested
+} // END BLOCK: projected attachment remnant fits
+"""
 
+    body += r"""
 // Step 3: Construct natural cubic splines of the fine-sampled dynamics.
 
 gsl_interp_accel *restrict acc_r = gsl_interp_accel_alloc();
@@ -479,28 +497,35 @@ else{
   free(t_zoom);
   free(minus_r_zoom);
 } // END ELSE: interpolated r_ISCO search
+"""
 
+    if enable_projected_attachment:
+        body += r"""
 // Step 5: Finalize the attachment-time shift.
-if (use_projected_attachment) {
+{
   const REAL omega_rISCO = gsl_spline_eval(spline_Omega, commondata->t_ISCO, acc_Omega);
-  const REAL chi1_projected_rISCO = gsl_spline_eval(commondata->chi1_lnhat.spline, omega_rISCO, commondata->chi1_lnhat.acc);
-  const REAL chi2_projected_rISCO = gsl_spline_eval(commondata->chi2_lnhat.spline, omega_rISCO, commondata->chi2_lnhat.acc);
+  SEOBNRv5_spin_state spin_rISCO;
+  SEOBNRv5_quasi_precessing_spin_sample(commondata, omega_rISCO, &spin_rISCO);
+  const REAL chi1_projected_rISCO = spin_rISCO.chi1_lnhat;
+  const REAL chi2_projected_rISCO = spin_rISCO.chi2_lnhat;
   {
     const REAL chi1 = chi1_projected_rISCO;
     const REAL chi2 = chi2_projected_rISCO;
 """
-    body += ccg.c_codegen(
-        v5_const.Delta_t,
-        "const REAL projected_Delta_t",
-        verbose=False,
-        include_braces=False,
-        cse_varprefix="projected_delta_t",
-    )
-    body += r"""
+        body += ccg.c_codegen(
+            v5_const.Delta_t,
+            "const REAL projected_Delta_t",
+            verbose=False,
+            include_braces=False,
+            cse_varprefix="projected_delta_t",
+        )
+        body += r"""
     commondata->Delta_t = projected_Delta_t;
   } // END BLOCK: projected-spin Delta_t evaluation at r_ISCO
-} // END IF: projected Delta_t requested
+} // END BLOCK: projected attachment-time shift
+"""
 
+    body += r"""
 // Step 6: Build the (2,2) and (5,5) attachment states from the splines.
 REAL t_peak_22 = commondata->t_ISCO - commondata->Delta_t;
 REAL t_peak_55 = t_peak_22 - 10;
@@ -511,13 +536,20 @@ if (t_peak_22 > times[commondata->nsteps_fine - 1]){
 if (t_peak_55 > times[commondata->nsteps_fine - 1])
   t_peak_55 = times[commondata->nsteps_fine - 2];
 commondata->t_attach = t_peak_22;
+"""
 
-if (use_projected_attachment) {
+    if enable_projected_attachment:
+        body += r"""
+{
   const REAL omega_attach = gsl_spline_eval(spline_Omega, t_peak_22, acc_Omega);
-  commondata->chi1 = gsl_spline_eval(commondata->chi1_lnhat.spline, omega_attach, commondata->chi1_lnhat.acc);
-  commondata->chi2 = gsl_spline_eval(commondata->chi2_lnhat.spline, omega_attach, commondata->chi2_lnhat.acc);
-} // END IF: attachment-time spin projections applied
+  SEOBNRv5_spin_state spin_attach;
+  SEOBNRv5_quasi_precessing_spin_sample(commondata, omega_attach, &spin_attach);
+  commondata->chi1 = spin_attach.chi1_lnhat;
+  commondata->chi2 = spin_attach.chi2_lnhat;
+} // END BLOCK: attachment-time spin projections applied
+"""
 
+    body += r"""
 REAL dynamics_22[NUMVARS];
 REAL dynamics_55[NUMVARS];
 
