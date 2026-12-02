@@ -386,8 +386,8 @@ def _register_grid_defines(enable_rfm_precompute: bool) -> None:
     const int n_i2 = (i2_max) - (i2_min); \
     int threadIndex = (blockIdx.x * blockDim.x + threadIdx.x) + j*blockDim.x*gridDim.x; \
     if (threadIndex < n_i0 * n_i1 * n_i2) { \
-            int i0 = threadIndex % n_i0 + (i0_min); \
-            int i1 = (threadIndex / n_i0) % n_i1 + (i1_min); \
+            MAYBE_UNUSED int i0 = threadIndex % n_i0 + (i0_min); \
+            MAYBE_UNUSED int i1 = (threadIndex / n_i0) % n_i1 + (i1_min); \
             int i2 = threadIndex / (n_i0 * n_i1) + (i2_min); 
 
 #define END_CUDA_3D_LOOP }}

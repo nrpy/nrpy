@@ -225,7 +225,7 @@ to identify the apparent horizon with progressively refined grid resolutions.
 #ifdef __CUDACC__
     // Create a device side copy of griddata
     griddata_struct *d_griddata = NULL;
-    CUDA_MALLOC(d_griddata, sizeof(griddata_struct) * MAXNUMGRIDS);
+    CUDA_MALLOC(d_griddata, sizeof(griddata_struct));
 #endif
 
     // Step 2.d: Initialize griddata parameters to their default values.
@@ -309,7 +309,6 @@ to identify the apparent horizon with progressively refined grid resolutions.
 #ifdef __CUDACC__
     // Retrieve commondata & griddata from device
     CUDA_COPY_FROM(&commondata, d_commondata, sizeof(commondata_struct));
-    CUDA_COPY_FROM(d_griddata, griddata, sizeof(griddata_struct));
 #endif
 
     {
@@ -352,11 +351,6 @@ to identify the apparent horizon with progressively refined grid resolutions.
         MALLOC(commondata.diagnostics_arrays.integrand, N_angle * sizeof(REAL));
         MALLOC(commondata.diagnostics_arrays.theta, N_angle * sizeof(REAL));
         MALLOC(commondata.diagnostics_arrays.phi, N_angle * sizeof(REAL));
-#ifdef __CUDACC__
-        // Update device side with diagnostics arrays allocations
-        CUDA_COPY_TO(d_commondata, &commondata, sizeof(commondata_struct));
-        CUDA_COPY_TO(d_griddata, griddata, sizeof(griddata_struct));
-#endif
         if (commondata.diagnostics_arrays.metric_data_gfs == NULL || commondata.diagnostics_arrays.dst_pts == NULL || commondata.diagnostics_arrays.integrand== NULL || commondata.diagnostics_arrays.theta== NULL || commondata.diagnostics_arrays.phi == NULL) {
           if (commondata.diagnostics_arrays.metric_data_gfs != NULL)
             FREE(commondata.diagnostics_arrays.metric_data_gfs);
