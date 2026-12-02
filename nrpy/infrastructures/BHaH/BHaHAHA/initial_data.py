@@ -24,7 +24,7 @@ def register_CFunction_initial_data() -> None:
 #ifdef __CUDACC__
 __global__
 #endif
-void set_initial_data(commondata_struct *restrict commondata, griddata_struct *restrict griddata, REAL *coarse_to_fine, REAL dst_pts[][2])
+static void set_initial_data(commondata_struct *restrict commondata, griddata_struct *restrict griddata, REAL *coarse_to_fine, REAL dst_pts[][2])
 {
 #ifdef __CUDACC__
   // Set up cooperative group

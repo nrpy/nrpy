@@ -153,7 +153,7 @@ static const int16_t interp_src_gf_deriv_src_gf[{len(list_of_interp_src_gf_names
 #ifdef __CUDACC__
 __global__
 #endif
-void initialize_and_interpolate(commondata_struct *restrict commondata)
+static void initialize_and_interpolate(commondata_struct *restrict commondata)
 {
 #ifdef __CUDACC__
   // Set up cooperative group
@@ -261,8 +261,6 @@ void initialize_and_interpolate(commondata_struct *restrict commondata)
 } // END FUNCTION: initialize_and_interpolate
 
 
-#ifdef __CUDACC__
-__constant__ int8_t c_interp_src_gf_parity[35];
 /**
 * This function is a substep of bah_numgrid__interp_src_set_up, which initializes the interp_src numerical grid, i.e., the source grid for 1D radial-spoke
 * interpolations during the hyperbolic relaxation.
@@ -272,15 +270,12 @@ __constant__ int8_t c_interp_src_gf_parity[35];
 * @param commondata Pointer to the common data structure containing simulation parameters and data.
 * @param interp_sr_bcstruct Pointer to the bcstruct for the interp_src numerical grid.
 */
-
+#ifdef __CUDACC__
 __global__
 #endif
-void apply_bcs_interp_src(commondata_struct *restrict commondata, bc_struct *restrict interp_src_bcstruct)
+static void apply_bcs_interp_src(commondata_struct *restrict commondata, bc_struct *restrict interp_src_bcstruct)
 {
 #ifdef __CUDACC__
-  // Set interpolation source grid function parity array from device constant memory
-  int8_t *interp_src_gf_parity = c_interp_src_gf_parity;
-
   //Set up cooperative group
   namespace cg = cooperative_groups;
   cg::grid_group gpu_grid = cg::this_grid();
@@ -505,9 +500,6 @@ and computes necessary spatial derivatives.
     bc_struct *d_interp_src_bcstruct = NULL;
     CUDA_MALLOC(d_interp_src_bcstruct, sizeof(bc_struct));
     CUDA_COPY_TO(d_interp_src_bcstruct, &interp_src_bcstruct, sizeof(bc_struct));
-
-    // Set interpolation source grid function parity in device constant memory
-    cudaMemcpyToSymbol(c_interp_src_gf_parity, &interp_src_gf_parity, 35*sizeof(int8_t));
 #endif
 
     // Apply boundary conditions and compute necessary spacial derivatives

@@ -39,9 +39,6 @@ __device__
 #endif
 """
     body = r"""
-#ifdef __CUDACC__
-  static const int8_t evol_gf_parity[2] = {0,0};
-#endif
   // Unpack bc_info from bcstruct
   const bc_info_struct *bc_info = &bcstruct->bc_info;
 

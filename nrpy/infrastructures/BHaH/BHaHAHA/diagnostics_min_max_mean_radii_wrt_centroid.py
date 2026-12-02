@@ -40,7 +40,7 @@ def register_CFunction_diagnostics_min_max_mean_radii_wrt_centroid(
  * atomicMin function but for doubles, this function returns the previous 
  * value stored at the original address.
  */
-__device__ double atomicMin_double(double* address, double val)
+__device__ static double atomicMin_double(double* address, double val)
 {
   unsigned long long int* address_as_ull = (unsigned long long int*) address;
   unsigned long long int old = *address_as_ull, assumed;
@@ -58,7 +58,7 @@ __device__ double atomicMin_double(double* address, double val)
  * atomicMax function but for doubles, this function returns the previous 
  * value stored at the original address.
  */
-__device__ double atomicMax_double(double* address, double val)
+__device__ static double atomicMax_double(double* address, double val)
 {
   unsigned long long int* address_as_ull = (unsigned long long int*) address;
   unsigned long long int old = *address_as_ull, assumed;

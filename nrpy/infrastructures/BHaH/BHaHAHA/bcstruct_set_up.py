@@ -119,6 +119,9 @@ def BHaH_defines_set_gridfunction_defines_with_parity_types(
     """
     outstr = """
 /* PARITY TYPES FOR SRC GRID GRIDFUNCTIONS. */
+#ifdef __CUDACC__
+__constant__
+#endif
 """
     parity_conditions2: Dict[Tuple[int, int], int] = {}
     count = 4
@@ -868,9 +871,9 @@ __device__
     prefunc += """
 #ifdef __CUDACC__
 __global__
-void set_inner_pts(commondata_struct *restrict commondata, const params_struct *restrict bc_params, REAL *restrict xx0, REAL *restrict xx1, REAL *restrict xx2, bc_struct *restrict bcstruct, int *restrict which_inner_s)
+static void set_inner_pts(commondata_struct *restrict commondata, const params_struct *restrict bc_params, REAL *restrict xx0, REAL *restrict xx1, REAL *restrict xx2, bc_struct *restrict bcstruct, int *restrict which_inner_s)
 #else
-void set_inner_pts(commondata_struct *restrict commondata, const params_struct *restrict bc_params, REAL *restrict xx[3], bc_struct *restrict bcstruct) 
+static void set_inner_pts(commondata_struct *restrict commondata, const params_struct *restrict bc_params, REAL *restrict xx[3], bc_struct *restrict bcstruct) 
 #endif
 {
 #ifdef __CUDACC__
@@ -921,9 +924,9 @@ void set_inner_pts(commondata_struct *restrict commondata, const params_struct *
 
 #ifdef __CUDACC__
 __global__
-void count_num_inner_pts(commondata_struct *restrict commondata, const params_struct *restrict bc_params, REAL *restrict xx0, REAL *restrict xx1, REAL *restrict xx2, bc_struct *restrict bcstruct)
+static void count_num_inner_pts(commondata_struct *restrict commondata, const params_struct *restrict bc_params, REAL *restrict xx0, REAL *restrict xx1, REAL *restrict xx2, bc_struct *restrict bcstruct)
 #else
-void count_num_inner_pts(commondata_struct *restrict commondata, const params_struct *restrict bc_params, REAL *restrict xx[3], bc_struct *restrict bcstruct)
+static void count_num_inner_pts(commondata_struct *restrict commondata, const params_struct *restrict bc_params, REAL *restrict xx[3], bc_struct *restrict bcstruct)
 #endif
 {
 #ifdef __CUDACC__
@@ -989,9 +992,9 @@ void count_num_inner_pts(commondata_struct *restrict commondata, const params_st
 
 #ifdef __CUDACC__
 __global__
-void set_outer_pts(commondata_struct *restrict commondata, const params_struct *restrict bc_params, REAL *restrict xx0, REAL *restrict xx1, REAL *restrict xx2, bc_struct *restrict bcstruct) {
+static void set_outer_pts(commondata_struct *restrict commondata, const params_struct *restrict bc_params, REAL *restrict xx0, REAL *restrict xx1, REAL *restrict xx2, bc_struct *restrict bcstruct) {
 #else
-void set_outer_pts(commondata_struct *restrict commondata, const params_struct *restrict bc_params, REAL *restrict xx[3], bc_struct *restrict bcstruct) {
+static void set_outer_pts(commondata_struct *restrict commondata, const params_struct *restrict bc_params, REAL *restrict xx[3], bc_struct *restrict bcstruct) {
 #endif
   if (commondata->error_flag != BHAHAHA_SUCCESS)
     return;

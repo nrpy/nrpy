@@ -23,6 +23,8 @@ core_modules_list = [
     "general",
     "after_general",
     "nrpy.infrastructures.BHaH.diagnostics.progress_indicator",
+    "diag_norms_struct",
+    "diagnostics_arrays_struct",
     "commondata_struct",
     "params_struct",
     "finite_difference",
@@ -236,14 +238,51 @@ def _register_param_structs() -> None:
             else:
                 params_struct_lines.append(c_declaration)
 
+    diag_norms_struct = False
+    diagnostics_arrays_struct = False
     if "commondata_struct" in par.glb_extras_dict:
         for module, item_list in par.glb_extras_dict["commondata_struct"].items():
             for item in item_list:
                 c_code_line = f"  {item.c_declaration};"
+                if "diag_norms_struct" in item.c_declaration:
+                    diag_norms_struct = True
+                if "diagnostics_arrays_struct" in item.c_declaration:
+                    diagnostics_arrays_struct = True
                 if item.description:
                     c_code_line += f" // <- {module}: {item.description}"
                 commondata_struct_lines.append(f"{c_code_line}\n")
 
+
+    diag_norms_struct_str = ""
+    if diag_norms_struct:
+        diag_norms_struct_str += """
+typedef struct __diag_norms__ {
+  REAL min_radius;
+  REAL max_radius; 
+  REAL sum_Theta_squared_for_L2_norm;
+  REAL sum_curr_area;
+  REAL sum_x_centroid;
+  REAL sum_y_centroid;
+  REAL sum_z_centroid;
+  REAL max_Theta_squared_for_Linf_norm;
+  REAL sum_mean_radius;
+  REAL min_radius_squared;
+  REAL max_radius_squared;
+} diag_norms_struct; 
+"""
+    
+    diagnostics_arrays_struct_str = ""
+    if diagnostics_arrays_struct:
+        diagnostics_arrays_struct_str += """
+typedef struct __diagnostics_arrays__ {
+  REAL *restrict metric_data_gfs;
+  REAL(*dst_pts)[2];
+  REAL *restrict integrand;
+  REAL *restrict theta;
+  REAL *restrict phi;
+} diagnostics_arrays_struct;
+"""
+  
     params_struct_str = "typedef struct __params_struct__ {\n"
     params_struct_str += "".join(sorted(params_struct_lines))
     params_struct_str += "} params_struct;\n"
@@ -252,6 +291,8 @@ def _register_param_structs() -> None:
     commondata_struct_str += "".join(sorted(commondata_struct_lines))
     commondata_struct_str += "} commondata_struct;\n"
 
+    register_BHaH_defines("diag_norms_struct", diag_norms_struct_str)
+    register_BHaH_defines("diagnostics_arrays_struct", diagnostics_arrays_struct_str)
     register_BHaH_defines("params_struct", params_struct_str)
     register_BHaH_defines("commondata_struct", commondata_struct_str)
 

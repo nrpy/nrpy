@@ -124,7 +124,7 @@ enum {{
 #ifdef __CUDACC__
 __global__
 #endif
-void initialize_transform_and_rescale(commondata_struct *restrict commondata)
+static void initialize_transform_and_rescale(commondata_struct *restrict commondata)
 {
 #ifdef __CUDACC__
   // Set up cooperative group
@@ -321,8 +321,6 @@ void initialize_transform_and_rescale(commondata_struct *restrict commondata)
   } // END BLOCK: Step 4 transform Cartesian input data to rescaled spherical BSSN fields
 } // END FUNCTION: transform_and_rescale
 
-#ifdef __CUDACC__
-__constant__ int8_t c_external_input_gf_parity[14];
 /**
  *
  *Applies inner boundary conditions, including parity corrections for all gridfunctions.
@@ -332,14 +330,12 @@ __constant__ int8_t c_external_input_gf_parity[14];
  *
  * @return BHAHAHA_SUCCESS on successful setup, or an error code indicating the failure reason.
  */
+#ifdef __CUDACC__
 __global__
 #endif
-void apply_bcs_external_src(commondata_struct *restrict commondata, bc_struct *restrict external_input_bcstruct)
+static void apply_bcs_external_src(commondata_struct *restrict commondata, bc_struct *restrict external_input_bcstruct)
 {
 #ifdef __CUDACC__
-  //Set external input parity array from constant memory
-  int8_t *external_input_gf_parity= c_external_input_gf_parity;
-
   //Set up cooperative group
   namespace cg = cooperative_groups;
   cg::grid_group gpu_grid = cg::this_grid();
@@ -555,9 +551,6 @@ This function performs the following steps:
     // Step 5.c: Apply boundary conditions
     {
 #ifdef __CUDACC__
-      //Set external source grid function parity in device constant memory
-      cudaMemcpyToSymbol(c_external_input_gf_parity, &external_input_gf_parity, 14*sizeof(int8_t));
-
       void *Args[] = {&d_commondata, &d_external_input_bcstruct};
       COOPERATIVE_KERNEL(apply_bcs_external_src, Args);
 #else
