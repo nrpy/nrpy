@@ -93,6 +93,11 @@ static inline void interp3d_set_error_flag(int *flag, const int val) {
 #endif
 } // END FUNCTION: interp3d_set_error_flag
 
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__INTEL_COMPILER) && !defined(__NVCC__)
+#pragma GCC push_options
+#pragma GCC optimize("unroll-loops")
+#endif
+
 #define INTERP3D_STACK_MAX_ORDER 32
 
 // AVX2+FMA fast paths assume REAL == double (matching intrinsics/simd_intrinsics.h).
@@ -103,22 +108,11 @@ static inline void interp3d_set_error_flag(int *flag, const int val) {
 #define INTERP3D_UNLIKELY(x) __builtin_expect(!!(x), 0)
 #define INTERP3D_NOINLINE __attribute__((noinline))
 #define INTERP3D_ALIGN32 __attribute__((aligned(32)))
-#elif defined(_MSC_VER)
-#define INTERP3D_LIKELY(x) (x)
-#define INTERP3D_UNLIKELY(x) (x)
-#define INTERP3D_NOINLINE __declspec(noinline)
-#define INTERP3D_ALIGN32 __declspec(align(32))
 #else
 #define INTERP3D_LIKELY(x) (x)
 #define INTERP3D_UNLIKELY(x) (x)
 #define INTERP3D_NOINLINE
-#if defined(__cplusplus) && __cplusplus >= 201103L
-#define INTERP3D_ALIGN32 alignas(32)
-#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-#define INTERP3D_ALIGN32 _Alignas(32)
-#else
 #define INTERP3D_ALIGN32
-#endif
 #endif
 
 #ifdef _OPENMP
@@ -209,8 +203,6 @@ static inline void interp3d_basis_coeffs_3axes_avx2(const int INTERP_ORDER, cons
  */
 static inline void interp3d_basis_coeffs_4pts_strided_avx2(const int INTERP_ORDER, const REAL *restrict inv_denom, const __m256d vu,
                                                            double *restrict c_out, const int stride) {
-  if (INTERP_ORDER > INTERP3D_STACK_MAX_ORDER)
-    return;
   const __m256d one = _mm256_set1_pd(1.0);
   __m256d pref[INTERP3D_STACK_MAX_ORDER];
   __m256d p = one;
@@ -325,11 +317,6 @@ static inline __m256d interp3d_eval_packed4_order3(const double *restrict p_z, c
 } // END FUNCTION: interp3d_eval_packed4_order3
 """
     for order in (5, 7):
-        odd_tail = (
-            f"  s0 = _mm256_fmadd_pd(acc[{order - 1}], _mm256_set1_pd(c0[{order - 1}]), s0);\n"
-            if (order & 1)
-            else ""
-        )
         prefunc += f"""
 /**
  * Evaluate an order-{order} single-point packed 4-GF AVX2+FMA separable contraction.
@@ -364,7 +351,8 @@ static inline __m256d interp3d_eval_packed4_acc_{order}(const double *restrict p
     s0 = _mm256_fmadd_pd(acc[k], _mm256_set1_pd(c0[k]), s0);
     s1 = _mm256_fmadd_pd(acc[k + 1], _mm256_set1_pd(c0[k + 1]), s1);
   }} // END LOOP: for k over x0 weights
-{odd_tail}  return _mm256_add_pd(s0, s1);
+  s0 = _mm256_fmadd_pd(acc[{order - 1}], _mm256_set1_pd(c0[{order - 1}]), s0);
+  return _mm256_add_pd(s0, s1);
 }} // END FUNCTION: interp3d_eval_packed4_acc_{order}
 """
 
@@ -536,175 +524,87 @@ static INTERP3D_NOINLINE void interp3d_weights_4pts_3axes(const int N, const REA
                     _mm256_set1_pd(inv2)),
       c2, stride);
 } // END FUNCTION: interp3d_weights_4pts_3axes
-
+"""
+    for batch_q, c_stride, q_word in ((6, 8, "six"), (4, 4, "four")):
+        prefunc += f"""
 /**
- * Evaluate six same-cell destination points on a packed 4-GF stencil with a 2-wide AVX2+FMA kernel.
+ * Evaluate {q_word} same-cell destination points on a packed 4-GF stencil with a 2-wide AVX2+FMA kernel.
  *
  * @param N Interpolation stencil order.
  * @param[in] p_z Pointer to the stencil base in the packed 4-GF array.
  * @param ps1 Packed array stride along x1 in doubles.
  * @param ps2 Packed array stride along x2 in doubles.
- * @param[in] c0_8 Stride-8 x0 weights for the six points.
- * @param[in] c1_8 Stride-8 x1 weights for the six points.
- * @param[in] c2_8 Stride-8 x2 weights for the six points.
- * @param[out] out Array of six 4-GF output vectors.
+ * @param[in] c0_{c_stride} Stride-{c_stride} x0 weights for the {q_word} points.
+ * @param[in] c1_{c_stride} Stride-{c_stride} x1 weights for the {q_word} points.
+ * @param[in] c2_{c_stride} Stride-{c_stride} x2 weights for the {q_word} points.
+ * @param[out] out Array of {q_word} 4-GF output vectors.
  *
  * @pre 1 <= N <= 16, p_z is 32-byte aligned, and ps1, ps2 are multiples of 4 doubles.
  */
-static INTERP3D_NOINLINE void interp3d_eval_batch6_w2(const int N, const double *restrict p_z, const ptrdiff_t ps1, const ptrdiff_t ps2,
-                                                      const double *restrict c0_8, const double *restrict c1_8, const double *restrict c2_8,
-                                                      __m256d out[6]) {
-  double w[256 * 6];
-  for (int ix2 = 0; ix2 < N; ++ix2) {
-    const double *restrict c2p = c2_8 + ix2 * 8;
-    for (int ix1 = 0; ix1 < N; ++ix1) {
-      const double *restrict c1p = c1_8 + ix1 * 8;
-      double *restrict wp = w + (ix2 * N + ix1) * 6;
-      for (int q = 0; q < 6; ++q)
+static INTERP3D_NOINLINE void interp3d_eval_batch{batch_q}_w2(const int N, const double *restrict p_z, const ptrdiff_t ps1, const ptrdiff_t ps2,
+                                                      const double *restrict c0_{c_stride}, const double *restrict c1_{c_stride},
+                                                      const double *restrict c2_{c_stride}, __m256d out[{batch_q}]) {{
+  INTERP3D_ALIGN32 double w[256 * {batch_q}];
+  for (int ix2 = 0; ix2 < N; ++ix2) {{
+    const double *restrict c2p = c2_{c_stride} + ix2 * {c_stride};
+    for (int ix1 = 0; ix1 < N; ++ix1) {{
+      const double *restrict c1p = c1_{c_stride} + ix1 * {c_stride};
+      double *restrict wp = w + (ix2 * N + ix1) * {batch_q};
+      for (int q = 0; q < {batch_q}; ++q)
         wp[q] = c1p[q] * c2p[q];
-    } // END LOOP: for ix1 precomputing 2D weights
-  } // END LOOP: for ix2 precomputing 2D weights
-  __m256d sum[6];
-  for (int q = 0; q < 6; ++q)
+    }} // END LOOP: for ix1 precomputing 2D weights
+  }} // END LOOP: for ix2 precomputing 2D weights
+  __m256d sum[{batch_q}];
+  for (int q = 0; q < {batch_q}; ++q)
     sum[q] = _mm256_setzero_pd();
   int k0 = 0;
-  for (; k0 + 1 < N; k0 += 2) {
-    __m256d a0 = _mm256_setzero_pd(), a1 = _mm256_setzero_pd(), b0 = _mm256_setzero_pd(), b1 = _mm256_setzero_pd();
-    __m256d c0v = _mm256_setzero_pd(), c1v = _mm256_setzero_pd(), d0 = _mm256_setzero_pd(), d1 = _mm256_setzero_pd();
-    __m256d e0 = _mm256_setzero_pd(), e1 = _mm256_setzero_pd(), f0 = _mm256_setzero_pd(), f1 = _mm256_setzero_pd();
+  for (; k0 + 1 < N; k0 += 2) {{
+    __m256d a0[{batch_q}], a1[{batch_q}];
+    for (int q = 0; q < {batch_q}; ++q) {{
+      a0[q] = _mm256_setzero_pd();
+      a1[q] = _mm256_setzero_pd();
+    }} // END LOOP: for q zeroing accumulators
     const double *restrict pz = p_z + (ptrdiff_t)k0 * 4;
     const double *restrict wp = w;
-    for (int ix2 = 0; ix2 < N; ++ix2, pz += ps2) {
+    for (int ix2 = 0; ix2 < N; ++ix2, pz += ps2) {{
       const double *restrict r = pz;
-      for (int ix1 = 0; ix1 < N; ++ix1, r += ps1, wp += 6) {
+      for (int ix1 = 0; ix1 < N; ++ix1, r += ps1, wp += {batch_q}) {{
         const __m256d v0 = _mm256_load_pd(r + 0), v1 = _mm256_load_pd(r + 4);
-        __m256d ww = _mm256_set1_pd(wp[0]);
-        a0 = _mm256_fmadd_pd(v0, ww, a0);
-        a1 = _mm256_fmadd_pd(v1, ww, a1);
-        ww = _mm256_set1_pd(wp[1]);
-        b0 = _mm256_fmadd_pd(v0, ww, b0);
-        b1 = _mm256_fmadd_pd(v1, ww, b1);
-        ww = _mm256_set1_pd(wp[2]);
-        c0v = _mm256_fmadd_pd(v0, ww, c0v);
-        c1v = _mm256_fmadd_pd(v1, ww, c1v);
-        ww = _mm256_set1_pd(wp[3]);
-        d0 = _mm256_fmadd_pd(v0, ww, d0);
-        d1 = _mm256_fmadd_pd(v1, ww, d1);
-        ww = _mm256_set1_pd(wp[4]);
-        e0 = _mm256_fmadd_pd(v0, ww, e0);
-        e1 = _mm256_fmadd_pd(v1, ww, e1);
-        ww = _mm256_set1_pd(wp[5]);
-        f0 = _mm256_fmadd_pd(v0, ww, f0);
-        f1 = _mm256_fmadd_pd(v1, ww, f1);
-      } // END LOOP: for ix1 over x1 stencil
-    } // END LOOP: for ix2 over x2 stencil
-    const double *restrict ck0 = c0_8 + k0 * 8, *restrict ck1 = ck0 + 8;
-    sum[0] = _mm256_fmadd_pd(a0, _mm256_set1_pd(ck0[0]), _mm256_fmadd_pd(a1, _mm256_set1_pd(ck1[0]), sum[0]));
-    sum[1] = _mm256_fmadd_pd(b0, _mm256_set1_pd(ck0[1]), _mm256_fmadd_pd(b1, _mm256_set1_pd(ck1[1]), sum[1]));
-    sum[2] = _mm256_fmadd_pd(c0v, _mm256_set1_pd(ck0[2]), _mm256_fmadd_pd(c1v, _mm256_set1_pd(ck1[2]), sum[2]));
-    sum[3] = _mm256_fmadd_pd(d0, _mm256_set1_pd(ck0[3]), _mm256_fmadd_pd(d1, _mm256_set1_pd(ck1[3]), sum[3]));
-    sum[4] = _mm256_fmadd_pd(e0, _mm256_set1_pd(ck0[4]), _mm256_fmadd_pd(e1, _mm256_set1_pd(ck1[4]), sum[4]));
-    sum[5] = _mm256_fmadd_pd(f0, _mm256_set1_pd(ck0[5]), _mm256_fmadd_pd(f1, _mm256_set1_pd(ck1[5]), sum[5]));
-  } // END LOOP: for k0 over 2-point pairs
-  if (k0 < N) {
-    __m256d a[6];
-    for (int q = 0; q < 6; ++q)
+        for (int q = 0; q < {batch_q}; ++q) {{
+          const __m256d ww = _mm256_set1_pd(wp[q]);
+          a0[q] = _mm256_fmadd_pd(v0, ww, a0[q]);
+          a1[q] = _mm256_fmadd_pd(v1, ww, a1[q]);
+        }} // END LOOP: for q over batch points
+      }} // END LOOP: for ix1 over x1 stencil
+    }} // END LOOP: for ix2 over x2 stencil
+    const double *restrict ck0 = c0_{c_stride} + k0 * {c_stride}, *restrict ck1 = ck0 + {c_stride};
+    for (int q = 0; q < {batch_q}; ++q)
+      sum[q] = _mm256_fmadd_pd(a0[q], _mm256_set1_pd(ck0[q]), _mm256_fmadd_pd(a1[q], _mm256_set1_pd(ck1[q]), sum[q]));
+  }} // END LOOP: for k0 over 2-point pairs
+  if (k0 < N) {{
+    __m256d a[{batch_q}];
+    for (int q = 0; q < {batch_q}; ++q)
       a[q] = _mm256_setzero_pd();
     const double *restrict pz = p_z + (ptrdiff_t)k0 * 4;
     const double *restrict wp = w;
-    for (int ix2 = 0; ix2 < N; ++ix2, pz += ps2) {
+    for (int ix2 = 0; ix2 < N; ++ix2, pz += ps2) {{
       const double *restrict r = pz;
-      for (int ix1 = 0; ix1 < N; ++ix1, r += ps1, wp += 6) {
+      for (int ix1 = 0; ix1 < N; ++ix1, r += ps1, wp += {batch_q}) {{
         const __m256d v0 = _mm256_load_pd(r + 0);
-        for (int q = 0; q < 6; ++q)
+        for (int q = 0; q < {batch_q}; ++q)
           a[q] = _mm256_fmadd_pd(v0, _mm256_set1_pd(wp[q]), a[q]);
-      } // END LOOP: for ix1 over x1 stencil
-    } // END LOOP: for ix2 over x2 stencil
-    const double *restrict ck0 = c0_8 + k0 * 8;
-    for (int q = 0; q < 6; ++q)
+      }} // END LOOP: for ix1 over x1 stencil
+    }} // END LOOP: for ix2 over x2 stencil
+    const double *restrict ck0 = c0_{c_stride} + k0 * {c_stride};
+    for (int q = 0; q < {batch_q}; ++q)
       sum[q] = _mm256_fmadd_pd(a[q], _mm256_set1_pd(ck0[q]), sum[q]);
-  } // END IF: final odd x0 slice
-  for (int q = 0; q < 6; ++q)
+  }} // END IF: final odd x0 slice
+  for (int q = 0; q < {batch_q}; ++q)
     out[q] = sum[q];
-} // END FUNCTION: interp3d_eval_batch6_w2
+}} // END FUNCTION: interp3d_eval_batch{batch_q}_w2
+"""
 
-/**
- * Evaluate four same-cell destination points on a packed 4-GF stencil with a 2-wide AVX2+FMA kernel.
- *
- * @param N Interpolation stencil order.
- * @param[in] p_z Pointer to the stencil base in the packed 4-GF array.
- * @param ps1 Packed array stride along x1 in doubles.
- * @param ps2 Packed array stride along x2 in doubles.
- * @param[in] c0_4 Stride-4 x0 weights for the four points.
- * @param[in] c1_4 Stride-4 x1 weights for the four points.
- * @param[in] c2_4 Stride-4 x2 weights for the four points.
- * @param[out] out Array of four 4-GF output vectors.
- *
- * @pre 1 <= N <= 16, p_z is 32-byte aligned, and ps1, ps2 are multiples of 4 doubles.
- */
-static INTERP3D_NOINLINE void interp3d_eval_batch4_w2(const int N, const double *restrict p_z, const ptrdiff_t ps1, const ptrdiff_t ps2,
-                                                      const double *restrict c0_4, const double *restrict c1_4, const double *restrict c2_4,
-                                                      __m256d out[4]) {
-  INTERP3D_ALIGN32 double w[256 * 4];
-  for (int ix2 = 0; ix2 < N; ++ix2) {
-    const __m256d vc2 = _mm256_loadu_pd(c2_4 + ix2 * 4);
-    for (int ix1 = 0; ix1 < N; ++ix1)
-      _mm256_storeu_pd(w + (ix2 * N + ix1) * 4, _mm256_mul_pd(_mm256_loadu_pd(c1_4 + ix1 * 4), vc2));
-  } // END LOOP: for ix2 precomputing 2D weights
-  __m256d sum[4];
-  for (int q = 0; q < 4; ++q)
-    sum[q] = _mm256_setzero_pd();
-  int k0 = 0;
-  for (; k0 + 1 < N; k0 += 2) {
-    __m256d a0 = _mm256_setzero_pd(), a1 = _mm256_setzero_pd(), b0 = _mm256_setzero_pd(), b1 = _mm256_setzero_pd();
-    __m256d c0v = _mm256_setzero_pd(), c1v = _mm256_setzero_pd(), d0 = _mm256_setzero_pd(), d1 = _mm256_setzero_pd();
-    const double *restrict pz = p_z + (ptrdiff_t)k0 * 4;
-    const double *restrict wp = w;
-    for (int ix2 = 0; ix2 < N; ++ix2, pz += ps2) {
-      const double *restrict r = pz;
-      for (int ix1 = 0; ix1 < N; ++ix1, r += ps1, wp += 4) {
-        const __m256d v0 = _mm256_load_pd(r + 0), v1 = _mm256_load_pd(r + 4);
-        __m256d ww = _mm256_set1_pd(wp[0]);
-        a0 = _mm256_fmadd_pd(v0, ww, a0);
-        a1 = _mm256_fmadd_pd(v1, ww, a1);
-        ww = _mm256_set1_pd(wp[1]);
-        b0 = _mm256_fmadd_pd(v0, ww, b0);
-        b1 = _mm256_fmadd_pd(v1, ww, b1);
-        ww = _mm256_set1_pd(wp[2]);
-        c0v = _mm256_fmadd_pd(v0, ww, c0v);
-        c1v = _mm256_fmadd_pd(v1, ww, c1v);
-        ww = _mm256_set1_pd(wp[3]);
-        d0 = _mm256_fmadd_pd(v0, ww, d0);
-        d1 = _mm256_fmadd_pd(v1, ww, d1);
-      } // END LOOP: for ix1 over x1 stencil
-    } // END LOOP: for ix2 over x2 stencil
-    const double *restrict ck0 = c0_4 + k0 * 4, *restrict ck1 = ck0 + 4;
-    sum[0] = _mm256_fmadd_pd(a0, _mm256_set1_pd(ck0[0]), _mm256_fmadd_pd(a1, _mm256_set1_pd(ck1[0]), sum[0]));
-    sum[1] = _mm256_fmadd_pd(b0, _mm256_set1_pd(ck0[1]), _mm256_fmadd_pd(b1, _mm256_set1_pd(ck1[1]), sum[1]));
-    sum[2] = _mm256_fmadd_pd(c0v, _mm256_set1_pd(ck0[2]), _mm256_fmadd_pd(c1v, _mm256_set1_pd(ck1[2]), sum[2]));
-    sum[3] = _mm256_fmadd_pd(d0, _mm256_set1_pd(ck0[3]), _mm256_fmadd_pd(d1, _mm256_set1_pd(ck1[3]), sum[3]));
-  } // END LOOP: for k0 over 2-point pairs
-  if (k0 < N) {
-    __m256d a[4];
-    for (int q = 0; q < 4; ++q)
-      a[q] = _mm256_setzero_pd();
-    const double *restrict pz = p_z + (ptrdiff_t)k0 * 4;
-    const double *restrict wp = w;
-    for (int ix2 = 0; ix2 < N; ++ix2, pz += ps2) {
-      const double *restrict r = pz;
-      for (int ix1 = 0; ix1 < N; ++ix1, r += ps1, wp += 4) {
-        const __m256d v0 = _mm256_load_pd(r + 0);
-        for (int q = 0; q < 4; ++q)
-          a[q] = _mm256_fmadd_pd(v0, _mm256_set1_pd(wp[q]), a[q]);
-      } // END LOOP: for ix1 over x1 stencil
-    } // END LOOP: for ix2 over x2 stencil
-    const double *restrict ck0 = c0_4 + k0 * 4;
-    for (int q = 0; q < 4; ++q)
-      sum[q] = _mm256_fmadd_pd(a[q], _mm256_set1_pd(ck0[q]), sum[q]);
-  } // END IF: final odd x0 slice
-  for (int q = 0; q < 4; ++q)
-    out[q] = sum[q];
-} // END FUNCTION: interp3d_eval_batch4_w2
+    prefunc += r"""
 
 /**
  * Evaluate two same-cell destination points on a packed 4-GF stencil with a 4-wide AVX2+FMA kernel.
@@ -1496,7 +1396,9 @@ Out-of-bounds destination points are skipped (leaving their dst_data entries unt
         if (INTERP_ORDER == 3) {
           for (int g = soa_gf_start; g < NUM_INTERP_GFS; ++g)
             interp3d_contract_soa_order3_1gf(s1, s2, base_offset, src_gf_ptrs[g], coeff_x0, coeff_x1, coeff_x2, &dst_data[g][dst_pt]);
-        } else if (INTERP_ORDER >= 5 && INTERP_ORDER <= 16) {
+          continue;
+        } // END IF: AVX2 order-3 SoA
+        if (INTERP_ORDER >= 5 && INTERP_ORDER <= 16) {
           int g = soa_gf_start;
           for (; g + 1 < NUM_INTERP_GFS; g += 2) {
             if (INTERP_ORDER <= 8)
@@ -1517,22 +1419,21 @@ Out-of-bounds destination points are skipped (leaving their dst_data entries unt
             else
               interp3d_contract_soa_4v_1gf(INTERP_ORDER, s1, s2, base_offset, src_gf_ptrs[g], coeff_x0, coeff_x1, coeff_x2, &dst_data[g][dst_pt]);
           } // END IF: odd trailing gridfunction
-        } else
+          continue;
+        } // END IF: AVX2 orders 5 to 16
 #endif // defined(__AVX2__) && defined(__FMA__) && !defined(__CUDA_ARCH__)
-        {
-          for (int g = soa_gf_start; g < NUM_INTERP_GFS; g++) {
-            REAL sum2 = 0.0;
-            const REAL *restrict p_z = src_gf_ptrs[g] + base_offset;
-            for (int ix2 = 0; ix2 < INTERP_ORDER; ix2++, p_z += s2) {
-              REAL sum1 = 0.0;
-              const REAL *restrict r = p_z;
-              for (int ix1 = 0; ix1 < INTERP_ORDER; ix1++, r += s1)
-                sum1 += coeff_x1[ix1] * sum_lagrange_x0_simd(INTERP_ORDER, r, coeff_x0);
-              sum2 += coeff_x2[ix2] * sum1;
-            } // END LOOP: for ix2 over x2 stencil
-            dst_data[g][dst_pt] = sum2;
-          } // END LOOP: for g over SoA GFs
-        } // END BLOCK: portable SIMD SoA contraction
+        for (int g = soa_gf_start; g < NUM_INTERP_GFS; g++) {
+          REAL sum2 = 0.0;
+          const REAL *restrict p_z = src_gf_ptrs[g] + base_offset;
+          for (int ix2 = 0; ix2 < INTERP_ORDER; ix2++, p_z += s2) {
+            REAL sum1 = 0.0;
+            const REAL *restrict r = p_z;
+            for (int ix1 = 0; ix1 < INTERP_ORDER; ix1++, r += s1)
+              sum1 += coeff_x1[ix1] * sum_lagrange_x0_simd(INTERP_ORDER, r, coeff_x0);
+            sum2 += coeff_x2[ix2] * sum1;
+          } // END LOOP: for ix2 over x2 stencil
+          dst_data[g][dst_pt] = sum2;
+        } // END LOOP: for g over SoA GFs
       } // END LOOP: for dst_pt over destination points
       free(buf_heap);
     } // END IF: remaining SoA gridfunctions
@@ -1547,6 +1448,10 @@ Out-of-bounds destination points are skipped (leaving their dst_data entries unt
 """
 
     postfunc = r"""
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__INTEL_COMPILER) && !defined(__NVCC__)
+#pragma GCC pop_options
+#endif
+
 #ifdef STANDALONE
 
 #ifndef M_PI
