@@ -1153,7 +1153,7 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
     body = r"""
 #ifdef __CUDACC__
   commondata_struct *h_commondata = (commondata_struct*)malloc(sizeof(commondata_struct));
-  CUDA_COPY_FROM(h_commondata, commondata, sizeof(commondata_struct));
+  BHAH_COPY_FROM_DEVICE(h_commondata, commondata, sizeof(commondata_struct));
   const int Nxx_plus_2NGHOSTS0 = h_commondata->bcstruct_Nxx_plus_2NGHOSTS0;
   const int Nxx_plus_2NGHOSTS1 = h_commondata->bcstruct_Nxx_plus_2NGHOSTS1;
   const int Nxx_plus_2NGHOSTS2 = h_commondata->bcstruct_Nxx_plus_2NGHOSTS2;
@@ -1165,13 +1165,13 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
 
 #ifdef __CUDACC__
   bc_struct *d_bcstruct = NULL;
-  CUDA_MALLOC(d_bcstruct, sizeof(bc_struct));
-  CUDA_COPY_TO(d_bcstruct, bcstruct, sizeof(bc_struct));
+  BHAH_MALLOC_DEVICE(d_bcstruct, sizeof(bc_struct));
+  BHAH_COPY_TO_DEVICE(d_bcstruct, bcstruct, sizeof(bc_struct));
   
   params_struct *d_bc_params = NULL;
   if (bc_params != NULL) {
-    CUDA_MALLOC(d_bc_params, sizeof(params_struct));
-    CUDA_COPY_TO(d_bc_params, bc_params, sizeof(params_struct));
+    BHAH_MALLOC_DEVICE(d_bc_params, sizeof(params_struct));
+    BHAH_COPY_TO_DEVICE(d_bc_params, bc_params, sizeof(params_struct));
   }
 #endif
 
@@ -1182,7 +1182,7 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
 #ifdef __CUDACC__
     void *Args[] = {(void *)&commondata, (void *)&d_bc_params, (void *)&xx[0], (void *)&xx[1], (void *)&xx[2], &d_bcstruct};
     COOPERATIVE_KERNEL(count_num_inner_pts, Args); 
-    CUDA_COPY_FROM(bcstruct, d_bcstruct, sizeof(bc_struct));
+    BHAH_COPY_FROM_DEVICE(bcstruct, d_bcstruct, sizeof(bc_struct));
 #else 
     count_num_inner_pts(commondata, bc_params, xx, bcstruct);
 #endif
@@ -1190,20 +1190,20 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
 
     // Next allocate memory for inner_boundary_points:
     bcstruct->inner_bc_array = NULL;
-    MALLOC(bcstruct->inner_bc_array, sizeof(innerpt_bc_struct) * num_inner);
+    BHAH_MALLOC_HYBRID(bcstruct->inner_bc_array, sizeof(innerpt_bc_struct) * num_inner);
 #ifdef __CUDACC__
-    CUDA_COPY_TO(d_bcstruct, bcstruct, sizeof(bc_struct));
+    BHAH_COPY_TO_DEVICE(d_bcstruct, bcstruct, sizeof(bc_struct));
 #endif
 
     // Then set inner_bc_array:
 #ifdef __CUDACC__
     int *which_inner = NULL;
-    CUDA_MALLOC(which_inner, sizeof(int));
+    BHAH_MALLOC_DEVICE(which_inner, sizeof(int));
     set_inner_pts<<<12,64>>>(commondata, d_bc_params, xx[0], xx[1], xx[2], d_bcstruct, which_inner);
     cudaCheckErrors(cudaKernel, "set_inner_pts failure");
     cudaDeviceSynchronize();
-    CUDA_FREE(which_inner);
-    CUDA_COPY_FROM(h_commondata, commondata, sizeof(commondata_struct));
+    BHAH_FREE_DEVICE(which_inner);
+    BHAH_COPY_FROM_DEVICE(h_commondata, commondata, sizeof(commondata_struct));
 #else
     set_inner_pts(commondata, bc_params, xx, bcstruct);
 #endif
@@ -1235,7 +1235,7 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
     // x0min and x0max faces: Allocate memory for outer_bc_array and set bc_loop_bounds:
     //                        Note that x0min and x0max faces have exactly the same size.
     //                   Also, note that face/2 --v   offsets this factor of 2 ------------------------------------------v
-    MALLOC(bcstruct->pure_outer_bc_array[3 * which_gz + face / 2 ], sizeof(outerpt_bc_struct) * 2 *
+    BHAH_MALLOC_HYBRID(bcstruct->pure_outer_bc_array[3 * which_gz + face / 2 ], sizeof(outerpt_bc_struct) * 2 *
                    ((x0min_face_range[1] - x0min_face_range[0]) * (x0min_face_range[3] - x0min_face_range[2]) *
                     (x0min_face_range[5] - x0min_face_range[4])));
     // x0min face: Can't set bc_info->bc_loop_bounds[which_gz][face] = { i0min,i0max, ... } since it's not const :(
@@ -1254,7 +1254,7 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
     // x1min and x1max faces: Allocate memory for outer_bc_array and set bc_loop_bounds:
     //                        Note that x1min and x1max faces have exactly the same size.
     //                   Also, note that face/2 --v   offsets this factor of 2 ------------------------------------------v
-    MALLOC(bcstruct->pure_outer_bc_array[3 * which_gz + face / 2],
+    BHAH_MALLOC_HYBRID(bcstruct->pure_outer_bc_array[3 * which_gz + face / 2],
         sizeof(outerpt_bc_struct) * 2 *
         ((x1min_face_range[1] - x1min_face_range[0]) * (x1min_face_range[3] - x1min_face_range[2]) * (x1min_face_range[5] - x1min_face_range[4])));
     // x1min face: Can't set bc_info->bc_loop_bounds[which_gz][face] = { i0min,i0max, ... } since it's not const :(
@@ -1273,7 +1273,7 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
     // x2min and x2max faces: Allocate memory for outer_bc_array and set bc_loop_bounds:
     //                        Note that x2min and x2max faces have exactly the same size.
     //                   Also, note that face/2 --v   offsets this factor of 2 ------------------------------------------v
-    MALLOC(bcstruct->pure_outer_bc_array[3 * which_gz + face / 2],
+    BHAH_MALLOC_HYBRID(bcstruct->pure_outer_bc_array[3 * which_gz + face / 2],
         sizeof(outerpt_bc_struct) * 2 *
         ((x2min_face_range[1] - x2min_face_range[0]) * (x2min_face_range[3] - x2min_face_range[2]) * (x2min_face_range[5] - x2min_face_range[4])));
     // x2min face: Can't set bc_info->bc_loop_bounds[which_gz][face] = { i0min,i0max, ... } since it's not const :(
@@ -1289,12 +1289,12 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
   } // END LOOP over ghostzones
 
 #ifdef __CUDACC__
-  CUDA_COPY_TO(d_bcstruct, bcstruct, sizeof(bc_struct));
+  BHAH_COPY_TO_DEVICE(d_bcstruct, bcstruct, sizeof(bc_struct));
   set_outer_pts<<<1, 64>>>(commondata, d_bc_params, xx[0], xx[1], xx[2], d_bcstruct);
   cudaCheckErrors(cudaKernel, "set_outer_points failure");
-  CUDA_COPY_FROM(bcstruct, d_bcstruct, sizeof(bc_struct));
-  CUDA_FREE(d_bcstruct);
-  CUDA_FREE(d_bc_params);
+  BHAH_COPY_FROM_DEVICE(bcstruct, d_bcstruct, sizeof(bc_struct));
+  BHAH_FREE_DEVICE(d_bcstruct);
+  BHAH_FREE_DEVICE(d_bc_params);
 #else
   set_outer_pts(commondata, bc_params, xx, bcstruct);
 #endif

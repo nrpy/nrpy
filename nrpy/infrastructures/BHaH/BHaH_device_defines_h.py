@@ -111,6 +111,42 @@ int bhahaha_gpu_set_error(int *error_flag, int code)
     cudaDeviceSynchronize();                                          \
     cudaCheckErrors(cudaKernel, #kernel_name);                        \
   } while (0); 
+
+/**
+ * Function that leverages CUDA's atomicCAS to compute the minimum between 
+ * a double stored at the initial address and a new double. Akin to CUDA's 
+ * atomicMin function but for doubles, this function returns the previous 
+ * value stored at the original address.
+ */
+__device__ static REAL atomicMin_double(REAL* address, REAL val)
+{
+  unsigned long long int* address_as_ull = (unsigned long long int*) address;
+  unsigned long long int old = *address_as_ull, assumed;
+  do {
+    assumed = old;
+    old = atomicCAS(address_as_ull, assumed, 
+        __double_as_longlong(fmin(val, __longlong_as_double(assumed))));
+  } while (assumed != old);
+  return __longlong_as_double(old);
+}
+
+/**
+ * Function that leverages CUDA's atomicCAS to compute the maximium between 
+ * a double stored at the initial address and a new double. Akin to CUDA's 
+ * atomicMax function but for doubles, this function returns the previous 
+ * value stored at the original address.
+ */
+__device__ static REAL atomicMax_double(REAL* address, REAL val)
+{
+  unsigned long long int* address_as_ull = (unsigned long long int*) address;
+  unsigned long long int old = *address_as_ull, assumed;
+  do {
+    assumed = old;
+    old = atomicCAS(address_as_ull, assumed, 
+        __double_as_longlong(fmax(val, __longlong_as_double(assumed))));
+  } while (assumed != old);
+  return __longlong_as_double(old);
+}
 """
 # endregion
 
@@ -460,7 +496,7 @@ def output_device_headers(
     :return: Header filename.
     """
     parallelization = par.parval_from_str("parallelization")
-    if parallelization != "cuda":
+    if parallelization != "cuda" and parallelization != "hybrid":
         return ""
 
     gpu_defines = CUDA_BHaH_device_defines_h(
@@ -473,15 +509,16 @@ def output_device_headers(
         set_parity_on_auxevol=set_parity_on_auxevol,
     )
 
-    BHaH_CUDA_global_defines_h(
-        project_dir,
-        gpu_defines.combined_decl_dict,
-    )
+    if parallelization == "cuda":
+        BHaH_CUDA_global_defines_h(
+            project_dir,
+            gpu_defines.combined_decl_dict,
+        )
 
-    BHaH_CUDA_global_init_h(
-        project_dir,
-        gpu_defines.combined_decl_dict,
-    )
+        BHaH_CUDA_global_init_h(
+            project_dir,
+            gpu_defines.combined_decl_dict,
+        )
     return gpu_defines.bhah_CUDA_defines_filename
 
 

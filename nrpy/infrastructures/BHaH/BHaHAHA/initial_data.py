@@ -115,12 +115,12 @@ static void set_initial_data(commondata_struct *restrict commondata, griddata_st
   REAL(*dst_pts)[2] = NULL;
   if (commondata->use_coarse_horizon) {
     const int num_dst_pts = Nxx1 * Nxx2;
-    MALLOC(coarse_to_fine, sizeof(REAL) * Nxx1 * Nxx2);
-    MALLOC(dst_pts, num_dst_pts * sizeof(*dst_pts));
+    BHAH_MALLOC_HYBRID(coarse_to_fine, sizeof(REAL) * Nxx1 * Nxx2);
+    BHAH_MALLOC_HYBRID(dst_pts, num_dst_pts * sizeof(*dst_pts));
     if (dst_pts == NULL || coarse_to_fine == NULL) {
-      FREE(commondata->coarse_horizon);
+      BHAH_FREE_HYBRID(commondata->coarse_horizon);
       for (int ii = 0; ii < 3; ii++)
-        FREE(commondata->coarse_horizon_r_theta_phi[ii]); 
+        BHAH_FREE_HYBRID(commondata->coarse_horizon_r_theta_phi[ii]); 
       commondata->error_flag = INITIAL_DATA_MALLOC_ERROR;
       return;
     }
@@ -128,12 +128,12 @@ static void set_initial_data(commondata_struct *restrict commondata, griddata_st
 #ifdef __CUDACC__
   // Create device side copies of commondata and griddata
   commondata_struct *d_commondata = NULL;
-  CUDA_MALLOC(d_commondata, sizeof(commondata_struct));
-  CUDA_COPY_TO(d_commondata, commondata, sizeof(commondata_struct));
+  BHAH_MALLOC_DEVICE(d_commondata, sizeof(commondata_struct));
+  BHAH_COPY_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
 
   griddata_struct *d_griddata = NULL;
-  CUDA_MALLOC(d_griddata, sizeof(griddata_struct));
-  CUDA_COPY_TO(d_griddata, griddata, sizeof(griddata_struct));
+  BHAH_MALLOC_DEVICE(d_griddata, sizeof(griddata_struct));
+  BHAH_COPY_TO_DEVICE(d_griddata, griddata, sizeof(griddata_struct));
 #endif
     
 #ifdef __CUDACC__
@@ -152,19 +152,19 @@ static void set_initial_data(commondata_struct *restrict commondata, griddata_st
 
 #ifdef __CUDACC__
   // Retrieve commondata
-  CUDA_COPY_FROM(commondata, d_commondata, sizeof(commondata_struct));
+  BHAH_COPY_FROM_DEVICE(commondata, d_commondata, sizeof(commondata_struct));
   // Free device side copies of commondata and griddata
-  CUDA_FREE(d_commondata);
-  CUDA_FREE(d_griddata);
+  BHAH_FREE_DEVICE(d_commondata);
+  BHAH_FREE_DEVICE(d_griddata);
 #endif
 
   // Free memory
   if (commondata->use_coarse_horizon) {
-    FREE(coarse_to_fine);
-    FREE(dst_pts);
-    FREE(commondata->coarse_horizon);
+    BHAH_FREE_HYBRID(coarse_to_fine);
+    BHAH_FREE_HYBRID(dst_pts);
+    BHAH_FREE_HYBRID(commondata->coarse_horizon);
     for (int ii = 0; ii < 3; ii++)
-      FREE(commondata->coarse_horizon_r_theta_phi[ii]);
+      BHAH_FREE_HYBRID(commondata->coarse_horizon_r_theta_phi[ii]);
   }
 
   commondata->use_coarse_horizon = 1; // for next time initial_data() is called

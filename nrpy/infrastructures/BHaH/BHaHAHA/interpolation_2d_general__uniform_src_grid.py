@@ -52,6 +52,16 @@ def register_CFunction_interpolation_2d_general__uniform_src_grid(
 #endif
 //#define DEBUG
 
+#ifndef MAYBE_UNUSED
+#if __cplusplus >= 201703L
+#define MAYBE_UNUSED [[maybe_unused]]
+#elif defined(__GNUC__) || defined(__clang__) || defined(__NVCC__)
+#define MAYBE_UNUSED __attribute__((unused))
+#else
+#define MAYBE_UNUSED
+#endif // END check for GCC, Clang, or NVCC
+#endif // END MAYBE_UNUSED
+
 #ifdef STANDALONE
 // Remove the bah_ prefix if compiling as a standalone code, as this function goes by other names in other codes.
 #define bah_interpolation_2d_general__uniform_src_grid interpolation_2d_general__uniform_src_grid
@@ -74,36 +84,36 @@ int bhahaha_gpu_set_error(int *error_flag, int code)
 
 
 #ifdef __CUDACC__
-// CUDA_3D_LOOP: Similar to LOOP_OMP, in practice, but different in structure, uses threads of a 1D CUDA block structure to evaluate a 3D "loop"
-#define CUDA_3D_LOOP(i0, i0_min, i0_max, i1, i1_min, i1_max, i2, i2_min, i2_max) \
+// DEVICE_LOOP: Similar to LOOP_OMP, in practice, but different in structure, uses threads of a 1D CUDA block structure to evaluate a 3D "loop"
+#define DEVICE_LOOP(i0, i0_min, i0_max, i1, i1_min, i1_max, i2, i2_min, i2_max) \
   for (int j = 0; j < ( (i0_max - i0_min)*(i1_max-i1_min)*(i2_max - i2_min) )/(blockDim.x*gridDim.x) + 1; j++) { \
-    int threadIndex = (blockIdx.x * blockDim.x + threadIdx.x) + j*blockDim.x*gridDim.x;\
-    if (threadIndex < (i0_max - i0_min)*(i1_max-i1_min)*(i2_max - i2_min)) { \
-            int i0 = threadIndex / ((i2_max - i2_min)*(i1_max-i1_min)); \
-            int i1 = (threadIndex - ((i2_max - i2_min)*(i1_max-i1_min))*i0)/ (i2_max-i2_min); \
-            int i2 = threadIndex - ((i2_max - i2_min)*(i1_max-i1_min))*i0 - (i2_max-i2_min)*i1; \
-            i0 += i0_min; \
-            i1 += i1_min; \
-            i2 += i2_min;
+    const int n_i0 = (i0_max) - (i0_min); \
+    const int n_i1 = (i1_max) - (i1_min); \
+    const int n_i2 = (i2_max) - (i2_min); \
+    int threadIndex = (blockIdx.x * blockDim.x + threadIdx.x) + j*blockDim.x*gridDim.x; \
+    if (threadIndex < n_i0 * n_i1 * n_i2) { \
+            MAYBE_UNUSED int i0 = threadIndex % n_i0 + (i0_min); \
+            MAYBE_UNUSED int i1 = (threadIndex / n_i0) % n_i1 + (i1_min); \
+            int i2 = threadIndex / (n_i0 * n_i1) + (i2_min); 
 
-#define END_CUDA_3D_LOOP }}
+#define END_DEVICE_LOOP }}
 #endif
 
 #ifdef __CUDACC__
 #define LOOP_3D_NO_PRAGMA(...) \
-  CUDA_3D_LOOP(__VA_ARGS__)
+  DEVICE_LOOP(__VA_ARGS__)
 #define LOOP_3D_PRAGMA(__OMP_PRAGMA__, ...) \
-  CUDA_3D_LOOP(__VA_ARGS__)
+  DEVICE_LOOP(__VA_ARGS__)
 
 #define LOOP_2D_NO_PRAGMA(...) \
-  CUDA_3D_LOOP(macro_i0, 0, 1, __VA_ARGS__)
+  DEVICE_LOOP(macro_i0, 0, 1, __VA_ARGS__)
 #define LOOP_2D_PRAGMA(__OMP_PRAGMA__, ...) \
-  CUDA_3D_LOOP(macro_i0, 0, 1, __VA_ARGS__)
+  DEVICE_LOOP(macro_i0, 0, 1, __VA_ARGS__)
 
 #define LOOP_1D_NO_PRAGMA(...) \
-  CUDA_3D_LOOP(macro_i0, 0, 1, macro_i1, 0, 1,  __VA_ARGS__)
+  DEVICE_LOOP(macro_i0, 0, 1, macro_i1, 0, 1,  __VA_ARGS__)
 #define LOOP_1D_PRAGMA(__OMP_PRAGMA__, ...) \
-  CUDA_3D_LOOP(macro_i0, 0, 1, macro_i1, 0, 1, __VA_ARGS__)
+  DEVICE_LOOP(macro_i0, 0, 1, macro_i1, 0, 1, __VA_ARGS__)
 #else
 #define LOOP_3D_NO_PRAGMA(...) \
   LOOP_NOOMP(__VA_ARGS__)
@@ -124,7 +134,7 @@ int bhahaha_gpu_set_error(int *error_flag, int code)
 #define LOOP(...) \
     GET_LOOP(__VA_ARGS__, LOOP_3D_PRAGMA, LOOP_3D_NO_PRAGMA, 0, LOOP_2D_PRAGMA, LOOP_2D_NO_PRAGMA, 0, LOOP_1D_PRAGMA, LOOP_1D_NO_PRAGMA)(__VA_ARGS__)
 #ifdef __CUDACC__
-#define END_LOOP END_CUDA_3D_LOOP
+#define END_LOOP END_DEVICE_LOOP
 #else
 #define END_LOOP
 #endif

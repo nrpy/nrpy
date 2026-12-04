@@ -54,9 +54,6 @@ __device__
   // Set up cooperative group
   namespace cg = cooperative_groups;
   cg::grid_group gpu_grid = cg::this_grid();
-  
-  // Set up shared memory
-  extern __shared__ REAL s;
 #endif
   const int grid = 0;
   const params_struct *restrict params = &griddata[grid].params;

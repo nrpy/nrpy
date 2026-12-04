@@ -46,7 +46,6 @@ def register_CFunction_MoL_step_forward_in_time(
     enable_curviBCs: bool = False,
     enable_intrinsics: bool = False,
     rational_const_alias: str = "const",
-    bhahaha: bool = False,
     rhs_accumulation_string: str = "",
 ) -> None:
     r"""
@@ -61,7 +60,6 @@ def register_CFunction_MoL_step_forward_in_time(
     :param enable_curviBCs: Flag to enable curvilinear boundary conditions.
     :param enable_intrinsics: A flag to specify if hardware instructions should be used.
     :param rational_const_alias: Overload const specifier for Rational definitions
-    :param bhahaha: Boolean that determines bhahaha unique code
     :raises ValueError: If unsupported Butcher table specified since adaptive RK steps are not implemented in MoL.
 
     Doctest:
@@ -166,7 +164,7 @@ MAYBE_UNUSED params_struct *restrict params = &griddata[grid].params;
         gf_aliases += "MAYBE_UNUSED const bc_struct *restrict bcstruct = &griddata[grid].bcstruct;\n"
 
     cfunc_decorators = ""
-    if bhahaha:
+    if parallelization == "hybrid":
         cfunc_decorators += r"""
 #ifdef __CUDACC__
 __device__
@@ -175,7 +173,7 @@ __device__
     body = f"""
 // C code implementation of -={{ {MoL_method} }}=- Method of Lines timestepping.
 """
-    if bhahaha:
+    if parallelization == "hybrid":
         body += """
 #ifdef __CUDACC__
 // Set up cooperative group
@@ -245,7 +243,6 @@ const REAL time_start = commondata->time;
                 gf_aliases=gf_aliases,
                 post_post_rhs_string=post_post_rhs_string,
                 rational_const_alias=rational_const_alias,
-                bhahaha=bhahaha,
             )
             + "// -={ END k1 substep }=-\n\n"
         )
@@ -275,7 +272,6 @@ const REAL time_start = commondata->time;
                 gf_aliases=gf_aliases,
                 post_post_rhs_string=post_post_rhs_string,
                 rational_const_alias=rational_const_alias,
-                bhahaha=bhahaha,
             )
             + "// -={ END k2 substep }=-\n\n"
         )
@@ -303,7 +299,6 @@ const REAL time_start = commondata->time;
                 gf_aliases=gf_aliases,
                 post_post_rhs_string=post_post_rhs_string,
                 rational_const_alias=rational_const_alias,
-                bhahaha=bhahaha,
             )
             + "// -={ END k3 substep }=-\n\n"
         )
@@ -362,7 +357,6 @@ const REAL time_start = commondata->time;
                         gf_aliases=gf_aliases,
                         post_post_rhs_string=post_post_rhs_string,
                         rational_const_alias=rational_const_alias,
-                        bhahaha=bhahaha,
                     )
                     + f"// -={{ END k{str(s + 1)} substep }}=-\n\n"
                 )
@@ -390,7 +384,6 @@ const REAL time_start = commondata->time;
                         post_post_rhs_string=post_post_rhs_string,
                         rational_const_alias=rational_const_alias,
                         rk_step=None,
-                        bhahaha=bhahaha,
                     )
                 )
             else:
@@ -492,7 +485,6 @@ const REAL time_start = commondata->time;
                             gf_aliases=gf_aliases,
                             post_post_rhs_string=post_post_rhs_string,
                             rational_const_alias=rational_const_alias,
-                            bhahaha=bhahaha,
                         )
                         + f"// -={{ END k{s + 1} substep }}=-\n\n"
                     )
@@ -504,9 +496,8 @@ const int tid0 = threadIdx.x + blockIdx.x*blockDim.x; \
 const int stride0 = blockDim.x * gridDim.x; \
   for(int (ii)=(tid0);(ii)<d_params[streamid].Nxx_plus_2NGHOSTS0*d_params[streamid].Nxx_plus_2NGHOSTS1*d_params[streamid].Nxx_plus_2NGHOSTS2*NUM_EVOL_GFS;(ii)+=(stride0))
 """
-    else:
-        if bhahaha:
-            prefunc = r"""
+    elif parallelization == "hybrid":
+        prefunc = r"""
 #ifdef __CUDACC__
 #define LOOP_ALL_GFS_GPS(ii) \
 LOOP((ii), 0, params->Nxx_plus_2NGHOSTS0*params->Nxx_plus_2NGHOSTS1*params->Nxx_plus_2NGHOSTS2*NUM_EVOL_GFS)
@@ -519,8 +510,8 @@ _Pragma("omp parallel for simd") \
 #define END_LOOP_ALL_GFS_GPS
 #endif
 """
-        else:
-            prefunc = r"""
+    else:
+        prefunc = r"""
 #define LOOP_ALL_GFS_GPS(ii) \
 _Pragma("omp parallel for simd") \
   for(int (ii)=0;(ii)<params->Nxx_plus_2NGHOSTS0*params->Nxx_plus_2NGHOSTS1*params->Nxx_plus_2NGHOSTS2*NUM_EVOL_GFS;(ii)++)
@@ -543,7 +534,7 @@ _Pragma("omp parallel for simd") \
 // Note: t_0 and nn_0 are updated at regrid (when dt may change),
 //       so that the time formula remains correct across dt changes.
 """
-    if bhahaha:
+    if parallelization == "hybrid":
         body += """
 #ifdef __CUDACC__
 CUDA_ONE_THREAD(gpu_grid) {
@@ -555,7 +546,7 @@ commondata->time = commondata->t_0 + (REAL)(commondata->nn - commondata->nn_0 + 
 // Increment the timestep n:
 commondata->nn++;
 """
-    if bhahaha:
+    if parallelization == "hybrid":
         body += """
 #ifdef __CUDACC__
 } END_CUDA_ONE_THREAD;

@@ -15,6 +15,7 @@ import warnings
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+import nrpy.params as par
 from nrpy.c_function import CFunction_dict
 from nrpy.helpers.generic import clang_format
 
@@ -178,8 +179,7 @@ def _construct_makefile_content(
     create_lib: bool,
     static_lib: bool,
     use_openmp: bool = True,
-    bhahaha: bool = False,
-    dual_compile: bool = False,
+    hybrid_compile: bool = False,
 ) -> str:
     """
     Construct the entire Makefile content using a template.
@@ -197,7 +197,7 @@ def _construct_makefile_content(
     :param create_lib: Whether the target is a library.
     :param static_lib: Whether the target is a static library.
     :param use_openmp: If True, request OpenMP and use it when supported; if False, omit it.
-    :param bhahaha: Boolean that determines bhahaha unique code
+    :param hybrid_compile: Boolean Turns on hybrid compilation options if the (sub-)project can be compiled with nvcc or gcc 
     :return: The complete string content of the Makefile.
     """
     if cc == "nvcc":
@@ -209,6 +209,7 @@ ifeq ($(origin CC),default)
 CC := {cc}
 endif"""
 
+    parallelization = par.parval_from_str("parallelization")
     openmp_default = "1" if use_openmp else "0"
     pic_cflags = "-fPIC" if create_lib and not static_lib else ""
     pic_nvccflags = "-Xcompiler -fPIC" if pic_cflags else ""
@@ -255,7 +256,7 @@ OPENMP_SUPPORTED := 1
 endif
 endif
 endif"""
-        if bhahaha:
+        if hybrid_compile:
             openmp_block += f"""
 ifeq ($(OPENMP_SUPPORTED),1)
   ifeq ($(CC), nvcc)
@@ -293,7 +294,7 @@ endif"""
 ALL_CFLAGS = $(CFLAGS) $(OMP_CFLAGS) $(PIC_CFLAGS)
 ALL_CXXFLAGS = $(CXXFLAGS) $(OMP_CXXFLAGS) $(PIC_CFLAGS)
 ALL_LDFLAGS = $(LDFLAGS) $(OMP_LDFLAGS)"""
-        if bhahaha:
+        if hybrid_compile:
             flags_block = f"""CFLAGS = {cflags}
 CXXFLAGS = {cxxflags}
 NVCCFLAGS = 
@@ -344,7 +345,7 @@ endef
                 else "$(CC) $(ALL_CPPFLAGS) $(ALL_CFLAGS)"
             )
         )
-        if dual_compile and source_extension == "c":
+        if parallelization == "hybrid" and source_extension == "c":
             compile_rules_list.append(f"""%.o: %.{source_extension}
 \t@mkdir -p $(dir $(DEPDIR)/$(@:.o=.d))
 \t{compiler_command} $(DEPFLAGS) $(FORCECUDA) -c $< -o $@""")
@@ -379,7 +380,7 @@ endef
         target_recipe = "\t$(RM) $@\n\t$(AR) rcs $@ $(OBJECTS)"
     else:
         shared_flag = " -shared" if create_lib else ""
-        nvcc_link_flags = " $(NVCCFLAGS)" if cc == "nvcc" or bhahaha else ""
+        nvcc_link_flags = " $(NVCCFLAGS)" if cc == "nvcc" or hybrid_compile else ""
         target_recipe = (
             f"\t$(LINKER){nvcc_link_flags} $(ALL_LDFLAGS){shared_flag} "
             "-o $@ $(OBJECTS) $(ALL_LDLIBS)"
@@ -476,8 +477,7 @@ def output_CFunctions_function_prototypes_and_construct_Makefile(
     include_dirs: Optional[List[str]] = None,
     src_code_file_ext: str = "c",
     use_openmp: bool = True,
-    bhahaha: bool = False,
-    dual_compile: bool = False,
+    hybrid_compile: bool = False,
 ) -> None:
     """
     Output C functions registered to CFunction_dict and construct a Makefile for compiling C code.
@@ -496,7 +496,7 @@ def output_CFunctions_function_prototypes_and_construct_Makefile(
     :param include_dirs: List of include directories.
     :param src_code_file_ext: Extension for C source files.
     :param use_openmp: If True, request OpenMP and use it when supported; if False, omit it.
-    :param bhahaha: Boolean that determines bhahaha unique code
+    :param hybrid_compile: Boolean Turns on hybrid compilation options if the (sub-)project can be compiled with nvcc or gcc
     :raises TypeError: If 'addl_libraries' is not a list.
     """
     # Step 1: Validate inputs and initialize local state
@@ -605,8 +605,7 @@ def output_CFunctions_function_prototypes_and_construct_Makefile(
         create_lib=create_lib,
         static_lib=static_lib,
         use_openmp=use_openmp,
-        bhahaha=bhahaha,
-        dual_compile=dual_compile,
+        hybrid_compile=hybrid_compile,
     )
 
     (project_path / _MAKEFILE).write_text(makefile_content, encoding="utf-8")

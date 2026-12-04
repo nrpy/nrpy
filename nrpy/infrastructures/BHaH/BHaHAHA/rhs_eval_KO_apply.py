@@ -103,7 +103,6 @@ __device__
         enable_rfm_precompute=enable_rfm_precompute,
         read_xxs=not enable_rfm_precompute,
         OMP_collapse=OMP_collapse,
-        cuda_parallel_pair=True,
     )
 
     cfc.register_CFunction(
@@ -216,7 +215,6 @@ __device__
         enable_rfm_precompute=enable_rfm_precompute,
         read_xxs=not enable_rfm_precompute,
         OMP_collapse=OMP_collapse,
-        cuda_parallel_pair=True,
     )
     par.set_parval_from_str("fd_order", orig_fd_order)
 

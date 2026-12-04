@@ -32,45 +32,7 @@ def register_CFunction_diagnostics_min_max_mean_radii_wrt_centroid(
         return None
 
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
-    prefunc = r"""
-#ifdef __CUDACC__
-/**
- * Function that leverages CUDA's atomicCAS to compute the minimum between 
- * a double stored at the initial address and a new double. Akin to CUDA's 
- * atomicMin function but for doubles, this function returns the previous 
- * value stored at the original address.
- */
-__device__ static double atomicMin_double(double* address, double val)
-{
-  unsigned long long int* address_as_ull = (unsigned long long int*) address;
-  unsigned long long int old = *address_as_ull, assumed;
-  do {
-    assumed = old;
-    old = atomicCAS(address_as_ull, assumed, 
-        __double_as_longlong(fmin(val, __longlong_as_double(assumed))));
-  } while (assumed != old);
-  return __longlong_as_double(old);
-}
-
-/**
- * Function that leverages CUDA's atomicCAS to compute the maximium between 
- * a double stored at the initial address and a new double. Akin to CUDA's 
- * atomicMax function but for doubles, this function returns the previous 
- * value stored at the original address.
- */
-__device__ static double atomicMax_double(double* address, double val)
-{
-  unsigned long long int* address_as_ull = (unsigned long long int*) address;
-  unsigned long long int old = *address_as_ull, assumed;
-  do {
-    assumed = old;
-    old = atomicCAS(address_as_ull, assumed, 
-        __double_as_longlong(fmax(val, __longlong_as_double(assumed))));
-  } while (assumed != old);
-  return __longlong_as_double(old);
-}
-#endif
-"""
+    prefunc = ""
     desc = "BHaHAHA apparent horizon diagnostics: Compute Theta L2 and Linfinity norms."
     cfunc_type = "void"
     name = "diagnostics_min_max_mean_radii_wrt_centroid"
@@ -135,7 +97,7 @@ __device__
 
 
 #ifdef __CUDACC__
-  CUDA_3D_LOOP(i0, NGHOSTS, NGHOSTS + Nxx0, i1, NGHOSTS, NGHOSTS + Nxx1, i2, NGHOSTS, NGHOSTS + Nxx2) {
+  DEVICE_LOOP(i0, NGHOSTS, NGHOSTS + Nxx0, i1, NGHOSTS, NGHOSTS + Nxx1, i2, NGHOSTS, NGHOSTS + Nxx2) {
       const REAL weight2 = weights[(i2 - NGHOSTS) % weight_stencil_size];
       MAYBE_UNUSED const REAL xx2 = xx[2][i2];
       const REAL weight1 = weights[(i1 - NGHOSTS) % weight_stencil_size];
@@ -203,7 +165,7 @@ __device__
           if (radius_squared > s_max_radius_squared[tid])
             s_max_radius_squared[tid]  = radius_squared;
 } // END LOOP: cuda i# over radial, theat, phi horizon-grid points
-END_CUDA_3D_LOOP;          
+END_DEVICE_LOOP;          
 #endif
 
 #ifdef __CUDACC__

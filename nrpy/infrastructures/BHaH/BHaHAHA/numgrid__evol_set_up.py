@@ -211,22 +211,22 @@ void bah_numgrid__evol_set_up_kernel(commondata_struct *restrict commondata, gri
   // Step 6: Allocate cell-centered grid coordinate arrays xx[0], xx[1], xx[2]
   for (int dir = 0; dir < 3; dir++) {
     griddata[grid].xx[dir] = NULL;
-    MALLOC(griddata[grid].xx[dir], sizeof(REAL) * Nxx_plus_2NGHOSTS[dir]);
+    BHAH_MALLOC_HYBRID(griddata[grid].xx[dir], sizeof(REAL) * Nxx_plus_2NGHOSTS[dir]);
     if (griddata[grid].xx[dir] == NULL) {
       // Memory allocation failed for grid coordinate arrays.
       commondata->error_flag = NUMGRID_EVOL_MALLOC_ERROR_COORD_ARRAYS;
       for (int i = 0; i < dir; i++)
-        FREE(griddata[grid].xx[i]);
+        BHAH_FREE_HYBRID(griddata[grid].xx[i]);
       return;
     }
   }
 
   // Step 7: Allocate reference-metric precompute lookup arrays.
   griddata[grid].rfmstruct = NULL;
-  MALLOC(griddata[grid].rfmstruct, sizeof(rfm_struct));
+  BHAH_MALLOC_HYBRID(griddata[grid].rfmstruct, sizeof(rfm_struct));
   if (griddata[grid].rfmstruct == NULL) {
     for (int i = 0; i < 3; i++)
-      FREE(griddata[grid].xx[i]);
+      BHAH_FREE_HYBRID(griddata[grid].xx[i]);
     commondata->error_flag = NUMGRID_EVOL_MALLOC_ERROR_RFM_STRUCT;
     return;
   }
@@ -235,12 +235,12 @@ void bah_numgrid__evol_set_up_kernel(commondata_struct *restrict commondata, gri
 #ifdef __CUDACC__
   // Create device side copy of commondata and griddata
   commondata_struct *d_commondata = NULL;
-  CUDA_MALLOC(d_commondata, sizeof(commondata_struct));
-  CUDA_COPY_TO(d_commondata, commondata, sizeof(commondata_struct));
+  BHAH_MALLOC_DEVICE(d_commondata, sizeof(commondata_struct));
+  BHAH_COPY_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
 
   griddata_struct *d_griddata = NULL;
-  CUDA_MALLOC(d_griddata, sizeof(griddata_struct));
-  CUDA_COPY_TO(d_griddata, griddata, sizeof(griddata_struct));
+  BHAH_MALLOC_DEVICE(d_griddata, sizeof(griddata_struct));
+  BHAH_COPY_TO_DEVICE(d_griddata, griddata, sizeof(griddata_struct));
 #endif
   
   // Initialize cell-centered grid coordinate arrays and define reference metric precompute lookup arrays.
@@ -263,12 +263,12 @@ void bah_numgrid__evol_set_up_kernel(commondata_struct *restrict commondata, gri
     commondata->bcstruct_Nxx_plus_2NGHOSTS2 = params->Nxx_plus_2NGHOSTS2;
 #ifdef __CUDACC__
     // Update device side commondata copy
-    CUDA_COPY_TO(d_commondata, commondata, sizeof(commondata_struct));
+    BHAH_COPY_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
 #endif
     
 #ifdef __CUDACC__
     bah_bcstruct_set_up(d_commondata, &griddata->params, griddata[grid].xx, &griddata[grid].bcstruct);
-    CUDA_COPY_FROM(commondata, d_commondata, sizeof(commondata_struct));
+    BHAH_COPY_FROM_DEVICE(commondata, d_commondata, sizeof(commondata_struct));
 #else
     bah_bcstruct_set_up(commondata, &griddata->params, griddata[grid].xx, &griddata[grid].bcstruct);
 #endif
@@ -282,8 +282,8 @@ void bah_numgrid__evol_set_up_kernel(commondata_struct *restrict commondata, gri
 
   //Free 
 #ifdef __CUDACC__
-  CUDA_FREE(d_commondata);
-  CUDA_FREE(d_griddata);
+  BHAH_FREE_DEVICE(d_commondata);
+  BHAH_FREE_DEVICE(d_griddata);
 #endif
 
 """

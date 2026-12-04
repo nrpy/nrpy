@@ -196,10 +196,6 @@ iteration intervals, as well as a detailed final iteration diagnostic.
     cfunc_type = "void"
     name = "diagnostics_full"
     params = "commondata_struct *restrict commondata, griddata_struct *restrict griddata, int compute_proper_circumferences"
-    # Removed the unused variable 'Th'
-    _ = gri.register_gridfunctions(
-        "Theta", group="AUX", gf_array_name="diagnostic_output_gfs"
-    )
     cfunc_decorators = r"""
 #ifdef __CUDACC__
 __global__

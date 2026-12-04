@@ -371,8 +371,8 @@ int main() {
     commondata.interp_src_invdxx0 = 1.0 / src_dxx[0];
     commondata.interp_src_dxx0 = src_dxx[0];
 #ifdef __CUDACC__
-    CUDA_MALLOC(d_src_gf, sizeof(REAL) * NUM_INTERP_SRC_GFS * total_src_pts);
-    CUDA_COPY_TO(d_src_gf,src_gf, sizeof(REAL) * NUM_INTERP_SRC_GFS * total_src_pts);
+    BHAH_MALLOC_DEVICE(d_src_gf, sizeof(REAL) * NUM_INTERP_SRC_GFS * total_src_pts);
+    BHAH_COPY_TO_DEVICE(d_src_gf,src_gf, sizeof(REAL) * NUM_INTERP_SRC_GFS * total_src_pts);
     commondata.interp_src_gfs = d_src_gf;
 #else
     commondata.interp_src_gfs = src_gf;
@@ -380,8 +380,8 @@ int main() {
 
     for (int i = 0; i < 3; i++) {
 #ifdef __CUDACC__
-      CUDA_MALLOC(d_src_r_theta_phi[i], sizeof(REAL) * src_Nxx_plus_2NGHOSTS[i]);
-      CUDA_COPY_TO(d_src_r_theta_phi[i], src_r_theta_phi[i], sizeof(REAL) * src_Nxx_plus_2NGHOSTS[i]);
+      BHAH_MALLOC_DEVICE(d_src_r_theta_phi[i], sizeof(REAL) * src_Nxx_plus_2NGHOSTS[i]);
+      BHAH_COPY_TO_DEVICE(d_src_r_theta_phi[i], src_r_theta_phi[i], sizeof(REAL) * src_Nxx_plus_2NGHOSTS[i]);
       commondata.interp_src_gfs = d_src_gf;
       commondata.interp_src_r_theta_phi[i] = d_src_r_theta_phi[i];
 #else
@@ -398,8 +398,8 @@ int main() {
       goto cleanup;
     }
 #ifdef __CUDACC__
-    CUDA_MALLOC(d_dst_radii, sizeof(REAL) * total_dst_pts);
-    CUDA_MALLOC(d_dst_interp_gfs, sizeof(REAL) * NUM_INTERP_SRC_GFS * total_dst_pts);
+    BHAH_MALLOC_DEVICE(d_dst_radii, sizeof(REAL) * total_dst_pts);
+    BHAH_MALLOC_DEVICE(d_dst_interp_gfs, sizeof(REAL) * NUM_INTERP_SRC_GFS * total_dst_pts);
 #endif
 
     const REAL r_min_safe = src_r_theta_phi[0][NinterpGHOSTS] + 1e-6;
@@ -419,14 +419,14 @@ int main() {
     const int NUM_TIMES = 90000;
 
 #ifdef __CUDACC__
-    CUDA_COPY_TO(d_dst_radii, dst_radii, sizeof(REAL) * total_dst_pts);
-    CUDA_COPY_TO(d_dst_interp_gfs, dst_interp_gfs, sizeof(REAL) * NUM_INTERP_SRC_GFS * total_dst_pts);
+    BHAH_COPY_TO_DEVICE(d_dst_radii, dst_radii, sizeof(REAL) * total_dst_pts);
+    BHAH_COPY_TO_DEVICE(d_dst_interp_gfs, dst_interp_gfs, sizeof(REAL) * NUM_INTERP_SRC_GFS * total_dst_pts);
     commondata_struct *d_commondata = NULL;
     params_struct *d_params = NULL;
-    CUDA_MALLOC(d_commondata, sizeof(commondata_struct));
-    CUDA_MALLOC(d_params, sizeof(params_struct));
-    CUDA_COPY_TO(d_commondata, &commondata, sizeof(commondata_struct));
-    CUDA_COPY_TO(d_params, &params, sizeof(params_struct));
+    BHAH_MALLOC_DEVICE(d_commondata, sizeof(commondata_struct));
+    BHAH_MALLOC_DEVICE(d_params, sizeof(params_struct));
+    BHAH_COPY_TO_DEVICE(d_commondata, &commondata, sizeof(commondata_struct));
+    BHAH_COPY_TO_DEVICE(d_params, &params, sizeof(params_struct));
 #endif
 
     for (int n = 0; n < NUM_TIMES; n++) {
@@ -447,10 +447,10 @@ int main() {
         break;
     }
 #ifdef __CUDACC__
-    CUDA_COPY_FROM(&commondata, d_commondata, sizeof(commondata_struct));
-    CUDA_COPY_FROM(&params, d_params, sizeof(params_struct));
-    CUDA_COPY_FROM(dst_radii, d_dst_radii, sizeof(REAL) * total_dst_pts);
-    CUDA_COPY_FROM(dst_interp_gfs, d_dst_interp_gfs, sizeof(REAL) * NUM_INTERP_SRC_GFS * total_dst_pts);
+    BHAH_COPY_FROM_DEVICE(&commondata, d_commondata, sizeof(commondata_struct));
+    BHAH_COPY_FROM_DEVICE(&params, d_params, sizeof(params_struct));
+    BHAH_COPY_FROM_DEVICE(dst_radii, d_dst_radii, sizeof(REAL) * total_dst_pts);
+    BHAH_COPY_FROM_DEVICE(dst_interp_gfs, d_dst_interp_gfs, sizeof(REAL) * NUM_INTERP_SRC_GFS * total_dst_pts);
 #endif
  
 #ifdef _OPENMP
@@ -523,10 +523,10 @@ cleanup:
 
 #ifdef __CUDACC__
   for (int i = 0; i < 3; i++)
-    CUDA_FREE(d_src_r_theta_phi[i]);
-  CUDA_FREE(d_src_gf);
-  CUDA_FREE(d_dst_radii);
-  CUDA_FREE(d_dst_interp_gfs);
+    BHAH_FREE_DEVICE(d_src_r_theta_phi[i]);
+  BHAH_FREE_DEVICE(d_src_gf);
+  BHAH_FREE_DEVICE(d_dst_radii);
+  BHAH_FREE_DEVICE(d_dst_interp_gfs);
 #endif
 
   return return_code;

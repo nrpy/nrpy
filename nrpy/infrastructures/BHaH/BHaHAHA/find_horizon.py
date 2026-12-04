@@ -39,21 +39,16 @@ static REAL timeval_to_milliseconds(struct timeval start, struct timeval end) {
  *
  */
 static void deep_retrieve_after_error(bhahaha_params_and_data_struct *restrict h_bhahaha_params_and_data, bhahaha_diagnostics_struct *restrict h_bhahaha_diags, bhahaha_params_and_data_struct *restrict d_bhahaha_params_and_data, bhahaha_diagnostics_struct *restrict d_bhahaha_diags, REAL *restrict h_prev_horizon_m1, REAL *restrict h_prev_horizon_m2, REAL *restrict h_prev_horizon_m3, int Ntheta, int Nphi) {
-  CUDA_COPY_FROM(h_bhahaha_params_and_data, d_bhahaha_params_and_data, sizeof(bhahaha_params_and_data_struct));
+  BHAH_COPY_FROM_DEVICE(h_bhahaha_params_and_data, d_bhahaha_params_and_data, sizeof(bhahaha_params_and_data_struct));
 
-  CUDA_COPY_FROM(h_prev_horizon_m1, h_bhahaha_params_and_data->prev_horizon_m1, sizeof(REAL) * Ntheta * Nphi);
-  CUDA_COPY_FROM(h_prev_horizon_m2, h_bhahaha_params_and_data->prev_horizon_m2, sizeof(REAL) * Ntheta * Nphi);
-  CUDA_COPY_FROM(h_prev_horizon_m3, h_bhahaha_params_and_data->prev_horizon_m3, sizeof(REAL) * Ntheta * Nphi);
-  //CUDA_FREE(h_bhahaha_params_and_data->prev_horizon_m1);
-  //CUDA_FREE(h_bhahaha_params_and_data->prev_horizon_m2);
-  //CUDA_FREE(h_bhahaha_params_and_data->prev_horizon_m3);
+  BHAH_COPY_FROM_DEVICE(h_prev_horizon_m1, h_bhahaha_params_and_data->prev_horizon_m1, sizeof(REAL) * Ntheta * Nphi);
+  BHAH_COPY_FROM_DEVICE(h_prev_horizon_m2, h_bhahaha_params_and_data->prev_horizon_m2, sizeof(REAL) * Ntheta * Nphi);
+  BHAH_COPY_FROM_DEVICE(h_prev_horizon_m3, h_bhahaha_params_and_data->prev_horizon_m3, sizeof(REAL) * Ntheta * Nphi);
   h_bhahaha_params_and_data->prev_horizon_m1 = h_prev_horizon_m1;
   h_bhahaha_params_and_data->prev_horizon_m2 = h_prev_horizon_m2;
   h_bhahaha_params_and_data->prev_horizon_m3 = h_prev_horizon_m3;
 
-  CUDA_COPY_FROM(h_bhahaha_diags, d_bhahaha_diags, sizeof(bhahaha_diagnostics_struct));
-  //CUDA_FREE(d_bhahaha_params_and_data);
-  //CUDA_FREE(d_bhahaha_diags);
+  BHAH_COPY_FROM_DEVICE(h_bhahaha_diags, d_bhahaha_diags, sizeof(bhahaha_diagnostics_struct));
 } //END FUNCTION: deep_retrieve_after_error
 #endif
 
@@ -69,40 +64,40 @@ static void free_all_but_external_input_gfs(commondata_struct *restrict commonda
 
   // Free precomputed reference metric arrays.
   bah_rfm_precompute_free(commondata, &griddata[grid].params, griddata[grid].rfmstruct);
-  FREE(griddata[grid].rfmstruct);
+  BHAH_FREE_HYBRID(griddata[grid].rfmstruct);
 
   // Free inner boundary condition array.
-  FREE(griddata[grid].bcstruct.inner_bc_array);
+  BHAH_FREE_HYBRID(griddata[grid].bcstruct.inner_bc_array);
 
   // Free pure outer boundary condition arrays.
   for (int ng = 0; ng < NGHOSTS * 3; ng++) {
-    FREE(griddata[grid].bcstruct.pure_outer_bc_array[ng]);
+    BHAH_FREE_HYBRID(griddata[grid].bcstruct.pure_outer_bc_array[ng]);
   } // END LOOP: freeing pure outer boundary condition arrays
 
   // Free y_n_gfs, intermediate-stage gfs, and auxevol_gfs, needed by MoL.
-  FREE(griddata[grid].gridfuncs.y_n_gfs);
+  BHAH_FREE_HYBRID(griddata[grid].gridfuncs.y_n_gfs);
   bah_MoL_free_intermediate_stage_gfs(&griddata[grid].gridfuncs);
-  FREE(griddata[grid].gridfuncs.auxevol_gfs);
+  BHAH_FREE_HYBRID(griddata[grid].gridfuncs.auxevol_gfs);
 
   // Free coordinate arrays for each dimension.
   for (int i = 0; i < 3; i++) {
-    FREE(griddata[grid].xx[i]);
+    BHAH_FREE_HYBRID(griddata[grid].xx[i]);
   } // END LOOP: freeing coordinate arrays
 
   // Free the griddata structure itself.
   free(griddata);
 
   // Free interpolation source grid functions.
-  FREE(commondata->interp_src_gfs);
+  BHAH_FREE_HYBRID(commondata->interp_src_gfs);
 
   // Free interpolation source coordinate arrays for each dimension.
   for (int i = 0; i < 3; i++) {
-    FREE(commondata->interp_src_r_theta_phi[i]);
+    BHAH_FREE_HYBRID(commondata->interp_src_r_theta_phi[i]);
   } // END LOOP: freeing interpolation source coordinate arrays
 
   // Free previous horizon guess array, used for overstep.
   if (commondata->h_p != NULL)
-    FREE(commondata->h_p);
+    BHAH_FREE_HYBRID(commondata->h_p);
 } // END FUNCTION: free_all_but_external_input_gfs
 """
     desc = """
@@ -165,12 +160,12 @@ to identify the apparent horizon with progressively refined grid resolutions.
   REAL *d_prev_horizon_m1 = NULL; 
   REAL *d_prev_horizon_m2 = NULL;
   REAL *d_prev_horizon_m3 = NULL;
-  CUDA_MALLOC(d_prev_horizon_m1, sizeof(REAL) * Ntheta[n_resolutions - 1] * Nphi[n_resolutions - 1]);
-  CUDA_MALLOC(d_prev_horizon_m2, sizeof(REAL) * Ntheta[n_resolutions - 1] * Nphi[n_resolutions - 1]);
-  CUDA_MALLOC(d_prev_horizon_m3, sizeof(REAL) * Ntheta[n_resolutions - 1] * Nphi[n_resolutions - 1]);
-  CUDA_COPY_TO(d_prev_horizon_m1, h_prev_horizon_m1, sizeof(REAL) * Ntheta[n_resolutions - 1] * Nphi[n_resolutions - 1]);
-  CUDA_COPY_TO(d_prev_horizon_m2, h_prev_horizon_m2, sizeof(REAL) * Ntheta[n_resolutions - 1] * Nphi[n_resolutions - 1]);
-  CUDA_COPY_TO(d_prev_horizon_m3, h_prev_horizon_m3, sizeof(REAL) * Ntheta[n_resolutions - 1] * Nphi[n_resolutions - 1]);
+  BHAH_MALLOC_DEVICE(d_prev_horizon_m1, sizeof(REAL) * Ntheta[n_resolutions - 1] * Nphi[n_resolutions - 1]);
+  BHAH_MALLOC_DEVICE(d_prev_horizon_m2, sizeof(REAL) * Ntheta[n_resolutions - 1] * Nphi[n_resolutions - 1]);
+  BHAH_MALLOC_DEVICE(d_prev_horizon_m3, sizeof(REAL) * Ntheta[n_resolutions - 1] * Nphi[n_resolutions - 1]);
+  BHAH_COPY_TO_DEVICE(d_prev_horizon_m1, h_prev_horizon_m1, sizeof(REAL) * Ntheta[n_resolutions - 1] * Nphi[n_resolutions - 1]);
+  BHAH_COPY_TO_DEVICE(d_prev_horizon_m2, h_prev_horizon_m2, sizeof(REAL) * Ntheta[n_resolutions - 1] * Nphi[n_resolutions - 1]);
+  BHAH_COPY_TO_DEVICE(d_prev_horizon_m3, h_prev_horizon_m3, sizeof(REAL) * Ntheta[n_resolutions - 1] * Nphi[n_resolutions - 1]);
   commondata.bhahaha_params_and_data->prev_horizon_m1 = d_prev_horizon_m1;
   commondata.bhahaha_params_and_data->prev_horizon_m2 = d_prev_horizon_m2;
   commondata.bhahaha_params_and_data->prev_horizon_m3 = d_prev_horizon_m3;
@@ -191,8 +186,8 @@ to identify the apparent horizon with progressively refined grid resolutions.
   
 #ifdef __CUDACC__
   commondata_struct *d_commondata = NULL;
-  CUDA_MALLOC(d_commondata, sizeof(commondata_struct));
-  CUDA_COPY_TO(d_commondata, &commondata, sizeof(commondata_struct));
+  BHAH_MALLOC_DEVICE(d_commondata, sizeof(commondata_struct));
+  BHAH_COPY_TO_DEVICE(d_commondata, &commondata, sizeof(commondata_struct));
 #endif
   
   // Step 2: Iterate over different grid resolutions to refine the apparent horizon.
@@ -225,7 +220,7 @@ to identify the apparent horizon with progressively refined grid resolutions.
 #ifdef __CUDACC__
     // Create a device side copy of griddata
     griddata_struct *d_griddata = NULL;
-    CUDA_MALLOC(d_griddata, sizeof(griddata_struct));
+    BHAH_MALLOC_DEVICE(d_griddata, sizeof(griddata_struct));
 #endif
 
     // Step 2.d: Initialize griddata parameters to their default values.
@@ -235,10 +230,10 @@ to identify the apparent horizon with progressively refined grid resolutions.
     bah_numgrid__evol_set_up(&commondata, griddata, Nx_evol_grid);
     if (commondata.error_flag != BHAHAHA_SUCCESS) {
       for (int i = 0; i < 3; i++)
-        FREE(commondata.interp_src_r_theta_phi[i]);
-      FREE(commondata.interp_src_gfs);
+        BHAH_FREE_HYBRID(commondata.interp_src_r_theta_phi[i]);
+      BHAH_FREE_HYBRID(commondata.interp_src_gfs);
 #ifdef __CUDACC__
-      FREE(d_griddata);
+      BHAH_FREE_HYBRID(d_griddata);
 #endif
       break;
     }
@@ -252,11 +247,11 @@ to identify the apparent horizon with progressively refined grid resolutions.
       const int grid = 0;
 
       // Step 3.a: Allocate storage for initial grid functions (y_n_gfs).
-      MALLOC(griddata[grid].gridfuncs.y_n_gfs, NUM_EVOL_GFS * Nxx_plus_2NGHOSTS_tot * sizeof(REAL));
+      BHAH_MALLOC_HYBRID(griddata[grid].gridfuncs.y_n_gfs, NUM_EVOL_GFS * Nxx_plus_2NGHOSTS_tot * sizeof(REAL));
 
       // Step 3.b: Allocate storage for additional grid functions required for time-stepping.
       bah_MoL_malloc_intermediate_stage_gfs(&commondata, params, &griddata[grid].gridfuncs);
-      MALLOC(griddata[grid].gridfuncs.auxevol_gfs, NUM_AUXEVOL_GFS * Nxx_plus_2NGHOSTS_tot * sizeof(REAL));
+      BHAH_MALLOC_HYBRID(griddata[grid].gridfuncs.auxevol_gfs, NUM_AUXEVOL_GFS * Nxx_plus_2NGHOSTS_tot * sizeof(REAL));
 
       // Step 3.c: Initialize commondata.h_p = NULL, so that if Step 5.a (interp 1D) fails,
       //   it doesn't trigger a double free() of h_p.
@@ -268,7 +263,7 @@ to identify the apparent horizon with progressively refined grid resolutions.
     if (commondata.error_flag != BHAHAHA_SUCCESS) {
       free_all_but_external_input_gfs(&commondata, griddata);
 #ifdef __CUDACC__
-      FREE(d_griddata);
+      BHAH_FREE_DEVICE(d_griddata);
 #endif
       break;
     }
@@ -279,15 +274,15 @@ to identify the apparent horizon with progressively refined grid resolutions.
 #endif
     
     //Allocate the previous horizon guess h_p before iteration
-    MALLOC(commondata.h_p, sizeof(REAL) * Nxx_plus_2NGHOSTS0 * Nxx_plus_2NGHOSTS1 * Nxx_plus_2NGHOSTS2);
+    BHAH_MALLOC_HYBRID(commondata.h_p, sizeof(REAL) * Nxx_plus_2NGHOSTS0 * Nxx_plus_2NGHOSTS1 * Nxx_plus_2NGHOSTS2);
 
 #ifdef __CUDACC__
     // Allocate struct for intermediate gpu norm calculations
-    CUDA_MALLOC(commondata.norms, sizeof(diag_norms_struct));
+    BHAH_MALLOC_DEVICE(commondata.norms, sizeof(diag_norms_struct));
 
     // Update device side copies of commondata and griddata
-    CUDA_COPY_TO(d_commondata, &commondata, sizeof(commondata_struct));
-    CUDA_COPY_TO(d_griddata, griddata, sizeof(griddata_struct));
+    BHAH_COPY_TO_DEVICE(d_commondata, &commondata, sizeof(commondata_struct));
+    BHAH_COPY_TO_DEVICE(d_griddata, griddata, sizeof(griddata_struct));
 #endif
 
     //Launcing cooperative kernel for main simulation loop
@@ -308,7 +303,7 @@ to identify the apparent horizon with progressively refined grid resolutions.
 
 #ifdef __CUDACC__
     // Retrieve commondata & griddata from device
-    CUDA_COPY_FROM(&commondata, d_commondata, sizeof(commondata_struct));
+    BHAH_COPY_FROM_DEVICE(&commondata, d_commondata, sizeof(commondata_struct));
 #endif
 
     {
@@ -344,32 +339,32 @@ to identify the apparent horizon with progressively refined grid resolutions.
         commondata.diagnostics_arrays.integrand = NULL;
         commondata.diagnostics_arrays.theta = NULL;
         commondata.diagnostics_arrays.phi = NULL;
-        MALLOC(commondata.diagnostics_arrays.metric_data_gfs,
+        BHAH_MALLOC_HYBRID(commondata.diagnostics_arrays.metric_data_gfs,
               griddata[grid].params.Nxx_plus_2NGHOSTS0 * griddata[grid].params.Nxx_plus_2NGHOSTS1 * griddata[grid].params.Nxx_plus_2NGHOSTS2 *
                   NUM_DIAG_GFS * sizeof(REAL));
-        MALLOC(commondata.diagnostics_arrays.dst_pts, sizeof(REAL) * N_angle * 2);
-        MALLOC(commondata.diagnostics_arrays.integrand, N_angle * sizeof(REAL));
-        MALLOC(commondata.diagnostics_arrays.theta, N_angle * sizeof(REAL));
-        MALLOC(commondata.diagnostics_arrays.phi, N_angle * sizeof(REAL));
+        BHAH_MALLOC_HYBRID(commondata.diagnostics_arrays.dst_pts, sizeof(REAL) * N_angle * 2);
+        BHAH_MALLOC_HYBRID(commondata.diagnostics_arrays.integrand, N_angle * sizeof(REAL));
+        BHAH_MALLOC_HYBRID(commondata.diagnostics_arrays.theta, N_angle * sizeof(REAL));
+        BHAH_MALLOC_HYBRID(commondata.diagnostics_arrays.phi, N_angle * sizeof(REAL));
         if (commondata.diagnostics_arrays.metric_data_gfs == NULL || commondata.diagnostics_arrays.dst_pts == NULL || commondata.diagnostics_arrays.integrand== NULL || commondata.diagnostics_arrays.theta== NULL || commondata.diagnostics_arrays.phi == NULL) {
           if (commondata.diagnostics_arrays.metric_data_gfs != NULL)
-            FREE(commondata.diagnostics_arrays.metric_data_gfs);
+            BHAH_FREE_HYBRID(commondata.diagnostics_arrays.metric_data_gfs);
           if (commondata.diagnostics_arrays.integrand!= NULL)
-            FREE(commondata.diagnostics_arrays.integrand);
+            BHAH_FREE_HYBRID(commondata.diagnostics_arrays.integrand);
           if (commondata.diagnostics_arrays.dst_pts != NULL)
-            FREE(commondata.diagnostics_arrays.dst_pts);
+            BHAH_FREE_HYBRID(commondata.diagnostics_arrays.dst_pts);
           if (commondata.diagnostics_arrays.theta!= NULL)
-            FREE(commondata.diagnostics_arrays.theta);
+            BHAH_FREE_HYBRID(commondata.diagnostics_arrays.theta);
           if (commondata.diagnostics_arrays.phi!= NULL)
-            FREE(commondata.diagnostics_arrays.phi);
+            BHAH_FREE_HYBRID(commondata.diagnostics_arrays.phi);
           compute_proper_circumferences= 0;
         }
       }
 
       {
 #ifdef __CUDACC__
-        CUDA_COPY_TO(d_commondata, &commondata, sizeof(commondata_struct));
-        CUDA_COPY_TO(d_griddata, griddata, sizeof(griddata_struct));
+        BHAH_COPY_TO_DEVICE(d_commondata, &commondata, sizeof(commondata_struct));
+        BHAH_COPY_TO_DEVICE(d_griddata, griddata, sizeof(griddata_struct));
         void *Args[] = {&d_commondata, &d_griddata, &compute_proper_circumferences};
         int sharesize;
         int threadsperblock = THREADSPERBLOCK << 1;
@@ -378,8 +373,8 @@ to identify the apparent horizon with progressively refined grid resolutions.
           sharesize = sizeof(REAL)*(INTERP_ORDER + (threadsperblock*4)*INTERP_ORDER + threadsperblock*INTERP_ORDER*INTERP_ORDER) + sizeof(REAL)*INTERP_ORDER;
         } while ( sharesize > 48000);
         COOPERATIVE_KERNEL(bah_diagnostics_full, Args, threadsperblock, sharesize);
-        CUDA_COPY_FROM(&commondata, d_commondata, sizeof(commondata_struct));
-        CUDA_COPY_FROM(griddata, d_griddata, sizeof(griddata_struct));
+        BHAH_COPY_FROM_DEVICE(&commondata, d_commondata, sizeof(commondata_struct));
+        BHAH_COPY_FROM_DEVICE(griddata, d_griddata, sizeof(griddata_struct));
 #else
         bah_diagnostics_full(&commondata, griddata, compute_proper_circumferences);
 #endif
@@ -387,11 +382,11 @@ to identify the apparent horizon with progressively refined grid resolutions.
 
       // Free diagnostic arrays
       if (commondata.is_final_iteration && compute_proper_circumferences) {
-        FREE(commondata.diagnostics_arrays.metric_data_gfs);
-        FREE(commondata.diagnostics_arrays.dst_pts);
-        FREE(commondata.diagnostics_arrays.integrand);
-        FREE(commondata.diagnostics_arrays.theta);
-        FREE(commondata.diagnostics_arrays.phi);
+        BHAH_FREE_HYBRID(commondata.diagnostics_arrays.metric_data_gfs);
+        BHAH_FREE_HYBRID(commondata.diagnostics_arrays.dst_pts);
+        BHAH_FREE_HYBRID(commondata.diagnostics_arrays.integrand);
+        BHAH_FREE_HYBRID(commondata.diagnostics_arrays.theta);
+        BHAH_FREE_HYBRID(commondata.diagnostics_arrays.phi);
       }
 
       commondata.output_diagnostics_every_nn = orig_output_diagnostics_every_nn;
@@ -401,7 +396,7 @@ to identify the apparent horizon with progressively refined grid resolutions.
     if (commondata.error_flag == BHAHAHA_SUCCESS  && !commondata.is_final_iteration) {
       // Allocate memory for storing coarse horizon data.
       const int total_points = Nxx_plus_2NGHOSTS1 * Nxx_plus_2NGHOSTS2;
-      MALLOC(commondata.coarse_horizon, sizeof(REAL) * total_points);
+      BHAH_MALLOC_HYBRID(commondata.coarse_horizon, sizeof(REAL) * total_points);
 
       // Save grid parameters for the coarse horizon to maintain consistency.
       commondata.coarse_horizon_dxx1 = params->dxx1;
@@ -410,14 +405,14 @@ to identify the apparent horizon with progressively refined grid resolutions.
       commondata.coarse_horizon_Nxx_plus_2NGHOSTS2 = Nxx_plus_2NGHOSTS2;
 
       // Allocate coordinate arrays for the coarse horizon.
-      MALLOC(commondata.coarse_horizon_r_theta_phi[0], sizeof(REAL) * Nxx_plus_2NGHOSTS0);
-      MALLOC(commondata.coarse_horizon_r_theta_phi[1], sizeof(REAL) * Nxx_plus_2NGHOSTS1);
-      MALLOC(commondata.coarse_horizon_r_theta_phi[2], sizeof(REAL) * Nxx_plus_2NGHOSTS2);
+      BHAH_MALLOC_HYBRID(commondata.coarse_horizon_r_theta_phi[0], sizeof(REAL) * Nxx_plus_2NGHOSTS0);
+      BHAH_MALLOC_HYBRID(commondata.coarse_horizon_r_theta_phi[1], sizeof(REAL) * Nxx_plus_2NGHOSTS1);
+      BHAH_MALLOC_HYBRID(commondata.coarse_horizon_r_theta_phi[2], sizeof(REAL) * Nxx_plus_2NGHOSTS2);
 
 #ifdef __CUDACC__
       // Update device side copy of commondata and griddata
-      CUDA_COPY_TO(d_commondata, &commondata, sizeof(commondata_struct));
-      CUDA_COPY_TO(d_griddata, griddata, sizeof(griddata_struct));
+      BHAH_COPY_TO_DEVICE(d_commondata, &commondata, sizeof(commondata_struct));
+      BHAH_COPY_TO_DEVICE(d_griddata, griddata, sizeof(griddata_struct));
 #endif
 
 #ifdef __CUDACC__
@@ -430,18 +425,18 @@ to identify the apparent horizon with progressively refined grid resolutions.
     } else { // IF: Horizon found at final resolution or horizon too large
 #ifdef __CUDACC__
       // Deep retrieveal of commondata from device if final iteration or 1D interpolation was too large
-      CUDA_COPY_FROM(&commondata, d_commondata, sizeof(commondata_struct));
-      CUDA_COPY_FROM(griddata, d_griddata, sizeof(griddata_struct));
+      BHAH_COPY_FROM_DEVICE(&commondata, d_commondata, sizeof(commondata_struct));
+      BHAH_COPY_FROM_DEVICE(griddata, d_griddata, sizeof(griddata_struct));
 
-      CUDA_COPY_FROM(h_bhahaha_diagnostics, d_bhahaha_diagnostics, sizeof(bhahaha_diagnostics_struct));
+      BHAH_COPY_FROM_DEVICE(h_bhahaha_diagnostics, d_bhahaha_diagnostics, sizeof(bhahaha_diagnostics_struct));
       commondata.bhahaha_diagnostics = h_bhahaha_diagnostics;
 
-      CUDA_COPY_FROM(h_bhahaha_params_and_data, d_bhahaha_params_and_data, sizeof(bhahaha_params_and_data_struct));
+      BHAH_COPY_FROM_DEVICE(h_bhahaha_params_and_data, d_bhahaha_params_and_data, sizeof(bhahaha_params_and_data_struct));
       commondata.bhahaha_params_and_data = h_bhahaha_params_and_data;
 
       REAL *d_y_n_gfs = griddata[0].gridfuncs.y_n_gfs;
       REAL *h_y_n_gfs = (REAL *)malloc(sizeof(REAL) * Nxx_plus_2NGHOSTS_tot * NUM_EVOL_GFS);
-      CUDA_COPY_FROM(h_y_n_gfs, d_y_n_gfs, sizeof(REAL) * Nxx_plus_2NGHOSTS_tot * NUM_EVOL_GFS);
+      BHAH_COPY_FROM_DEVICE(h_y_n_gfs, d_y_n_gfs, sizeof(REAL) * Nxx_plus_2NGHOSTS_tot * NUM_EVOL_GFS);
       griddata[0].gridfuncs.y_n_gfs = h_y_n_gfs;
 #endif
       if (commondata.error_flag == BHAHAHA_SUCCESS  && commondata.is_final_iteration) {
@@ -449,8 +444,8 @@ to identify the apparent horizon with progressively refined grid resolutions.
         const int NUM_THETA = params->Nxx1; // Required for IDX2() macro.
 #ifdef __CUDACC__
         //Deep copy of prev_horizon_m3,2,1
-        CUDA_COPY_FROM(h_prev_horizon_m3, commondata.bhahaha_params_and_data->prev_horizon_m2, sizeof(REAL) * NUM_THETA * params->Nxx2);
-        CUDA_COPY_FROM(h_prev_horizon_m2, commondata.bhahaha_params_and_data->prev_horizon_m1, sizeof(REAL) * NUM_THETA * params->Nxx2);
+        BHAH_COPY_FROM_DEVICE(h_prev_horizon_m3, commondata.bhahaha_params_and_data->prev_horizon_m2, sizeof(REAL) * NUM_THETA * params->Nxx2);
+        BHAH_COPY_FROM_DEVICE(h_prev_horizon_m2, commondata.bhahaha_params_and_data->prev_horizon_m1, sizeof(REAL) * NUM_THETA * params->Nxx2);
         commondata.bhahaha_params_and_data->prev_horizon_m3 = h_prev_horizon_m3;
         commondata.bhahaha_params_and_data->prev_horizon_m2 = h_prev_horizon_m2;
         commondata.bhahaha_params_and_data->prev_horizon_m1 = h_prev_horizon_m1;
@@ -502,8 +497,8 @@ to identify the apparent horizon with progressively refined grid resolutions.
     free_all_but_external_input_gfs(&commondata, griddata);
 #ifdef __CUDACC__ 
     // Free per iteration device side copies
-    CUDA_FREE(d_griddata);
-    CUDA_FREE(commondata.norms);
+    BHAH_FREE_DEVICE(d_griddata);
+    BHAH_FREE_DEVICE(commondata.norms);
 #endif
 
     // Report error stopping computation of proper circumferences
@@ -522,18 +517,18 @@ to identify the apparent horizon with progressively refined grid resolutions.
   if (commondata.error_flag != BHAHAHA_SUCCESS) {
       deep_retrieve_after_error(h_bhahaha_params_and_data, h_bhahaha_diagnostics, d_bhahaha_params_and_data, d_bhahaha_diagnostics, h_prev_horizon_m1, h_prev_horizon_m2, h_prev_horizon_m3, Ntheta[n_resolutions - 1], Nphi[n_resolutions - 1]); 
   }
-  CUDA_FREE(d_commondata);
-  CUDA_FREE(d_prev_horizon_m1);
-  CUDA_FREE(d_prev_horizon_m2);
-  CUDA_FREE(d_prev_horizon_m3);
-  CUDA_FREE(d_bhahaha_diagnostics);
-  CUDA_FREE(d_bhahaha_params_and_data);
+  BHAH_FREE_DEVICE(d_commondata);
+  BHAH_FREE_DEVICE(d_prev_horizon_m1);
+  BHAH_FREE_DEVICE(d_prev_horizon_m2);
+  BHAH_FREE_DEVICE(d_prev_horizon_m3);
+  BHAH_FREE_DEVICE(d_bhahaha_diagnostics);
+  BHAH_FREE_DEVICE(d_bhahaha_params_and_data);
 #endif
 
   // Step 9: After processing all resolutions, release external input memory.
   for (int i = 0; i < 3; i++)
-    FREE(commondata.external_input_r_theta_phi[i]);
-  FREE(commondata.external_input_gfs);
+    BHAH_FREE_HYBRID(commondata.external_input_r_theta_phi[i]);
+  BHAH_FREE_HYBRID(commondata.external_input_gfs);
 
   // Display final timing information if verbosity is enabled.
   if (commondata.error_flag == BHAHAHA_SUCCESS && commondata.bhahaha_params_and_data->verbosity_level > 0) {

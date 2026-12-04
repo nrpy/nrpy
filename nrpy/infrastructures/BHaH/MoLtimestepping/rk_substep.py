@@ -47,7 +47,7 @@ def check_supported_parallelization(
     :param function_name: Name of the function where the check is performed.
     :raises ValueError: If the parallelization is not supported.
     """
-    supported_parallelization = {"cuda", "openmp"}
+    supported_parallelization = {"cuda", "openmp", "hybrid"}
     parallelization = par.parval_from_str("parallelization")
     if parallelization not in supported_parallelization:
         raise ValueError(
@@ -79,7 +79,6 @@ class RKFunction:
         cfunc_type: str = "static void",
         rk_step: Union[int, None] = None,
         rational_const_alias: str = "const",
-        bhahaha: bool = False,
     ) -> None:
         parallelization = par.parval_from_str("parallelization")
         check_supported_parallelization("RKFunction")
@@ -174,7 +173,7 @@ class RKFunction:
         self.params += "const REAL dt"
         self.kernel_params["dt"] = "const REAL"
 
-        if bhahaha:
+        if parallelization == "hybrid":
             kernel_body += (
                 self.loop_body.replace("commondata->dt", "dt")
                 + "\n} END_LOOP_ALL_GFS_GPS\n"
@@ -203,12 +202,11 @@ class RKFunction:
             },
             launchblock_with_braces=False,
             thread_tiling_macro_suffix="MOL_SUBSTEP",
-            bhahaha=bhahaha,
         )
         self.body += new_body
 
         self.name += "__launcher"
-        if bhahaha:
+        if parallelization == "hybrid":
             self.cfunc_decorators = r"""
 #ifdef __CUDACC__
 __device__
@@ -276,7 +274,6 @@ def single_RK_substep_input_symbolic(
     post_post_rhs_string: str = "",
     rational_const_alias: str = "const",
     rk_step: Union[int, None] = None,
-    bhahaha: bool = False,
 ) -> str:
     """
     Generate C code for a given Runge-Kutta substep.
@@ -295,7 +292,6 @@ def single_RK_substep_input_symbolic(
     :param gf_aliases: Additional aliases for grid functions.
     :param rational_const_alias: Provide additional/alternative alias to const for rational definitions
     :param rk_step: Optional integer representing the current RK step.
-    :param bhahaha: Boolean that determines bhahaha unique code
 
     :return: A string containing the generated C code.
     :raises ValueError: If substep_time_offset_dt cannot be extracted from the Butcher table.
@@ -355,7 +351,6 @@ def single_RK_substep_input_symbolic(
             rk_step=rk_step,
             enable_intrinsics=enable_intrinsics,
             rational_const_alias=rational_const_alias,
-            bhahaha=bhahaha,
         )
         body += MoL_Functions_dict[RK_key].c_function_call()
 

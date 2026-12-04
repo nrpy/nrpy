@@ -428,8 +428,8 @@ This function performs the following steps:
 #ifdef __CUDACC__
   const int total_elements_no_gzs = commondata->bhahaha_params_and_data->Nr_external_input * commondata->external_input_Nxx1 * commondata->external_input_Nxx2;
   REAL *restrict d_external_input_gfs_no_gzs = NULL;
-  CUDA_MALLOC(d_external_input_gfs_no_gzs, sizeof(REAL) * NUM_EXT_INPUT_CARTESIAN_GFS * total_elements_incl_gzs);
-  CUDA_COPY_TO(d_external_input_gfs_no_gzs, commondata->external_input_gfs_Cart_basis_no_gzs,
+  BHAH_MALLOC_DEVICE(d_external_input_gfs_no_gzs, sizeof(REAL) * NUM_EXT_INPUT_CARTESIAN_GFS * total_elements_no_gzs);
+  BHAH_COPY_TO_DEVICE(d_external_input_gfs_no_gzs, commondata->external_input_gfs_Cart_basis_no_gzs,
              sizeof(REAL) * NUM_EXT_INPUT_CARTESIAN_GFS * total_elements_no_gzs);
   commondata->external_input_gfs_Cart_basis_no_gzs = d_external_input_gfs_no_gzs;
 #endif
@@ -437,22 +437,22 @@ This function performs the following steps:
 #ifdef __CUDACC__
   // Deep copy bhahaha_params_and_data & bhahaha_diagnostics
   bhahaha_params_and_data_struct *d_bhahaha_params_and_data = NULL;
-  CUDA_MALLOC(d_bhahaha_params_and_data, sizeof(bhahaha_params_and_data_struct));
-  CUDA_COPY_TO(d_bhahaha_params_and_data, commondata->bhahaha_params_and_data, sizeof(bhahaha_params_and_data_struct));
+  BHAH_MALLOC_DEVICE(d_bhahaha_params_and_data, sizeof(bhahaha_params_and_data_struct));
+  BHAH_COPY_TO_DEVICE(d_bhahaha_params_and_data, commondata->bhahaha_params_and_data, sizeof(bhahaha_params_and_data_struct));
   commondata->bhahaha_params_and_data = d_bhahaha_params_and_data;
 
   bhahaha_diagnostics_struct *d_bhahaha_diagnostics = NULL;
-  CUDA_MALLOC(d_bhahaha_diagnostics, sizeof(bhahaha_diagnostics_struct));
-  CUDA_COPY_TO(d_bhahaha_diagnostics, commondata->bhahaha_diagnostics, sizeof(bhahaha_diagnostics_struct));
+  BHAH_MALLOC_DEVICE(d_bhahaha_diagnostics, sizeof(bhahaha_diagnostics_struct));
+  BHAH_COPY_TO_DEVICE(d_bhahaha_diagnostics, commondata->bhahaha_diagnostics, sizeof(bhahaha_diagnostics_struct));
   commondata->bhahaha_diagnostics = d_bhahaha_diagnostics;
 #endif
 
   // Step 2.b: Allocate memory for the external input gridfunctions with ghost zones.
   REAL *restrict external_input_gfs = NULL;
-  MALLOC(external_input_gfs, NUM_EXT_INPUT_CONFORMAL_GFS * total_elements_incl_gzs * sizeof(REAL));
+  BHAH_MALLOC_HYBRID(external_input_gfs, NUM_EXT_INPUT_CONFORMAL_GFS * total_elements_incl_gzs * sizeof(REAL));
   if (external_input_gfs == NULL) {
 #ifdef __CUDACC__
-    FREE(d_external_input_gfs_no_gzs);
+    BHAH_FREE_DEVICE(d_external_input_gfs_no_gzs);
 #endif
     commondata->error_flag =  NUMGRID_EXTERN_MALLOC_ERROR_GFS;
     return;
@@ -468,14 +468,14 @@ This function performs the following steps:
     const int Nxx_plus_2NGHOSTS2 = commondata->external_input_Nxx_plus_2NGHOSTS2;
 
     // Step 3.a: Allocate memory for coordinate arrays in radial, theta, and phi directions.
-    MALLOC(commondata->external_input_r_theta_phi[0], sizeof(REAL*) * Nxx_plus_2NGHOSTS0);
-    MALLOC(commondata->external_input_r_theta_phi[1], sizeof(REAL*) * Nxx_plus_2NGHOSTS1);
-    MALLOC(commondata->external_input_r_theta_phi[2], sizeof(REAL*) * Nxx_plus_2NGHOSTS2);
+    BHAH_MALLOC_HYBRID(commondata->external_input_r_theta_phi[0], sizeof(REAL) * Nxx_plus_2NGHOSTS0);
+    BHAH_MALLOC_HYBRID(commondata->external_input_r_theta_phi[1], sizeof(REAL) * Nxx_plus_2NGHOSTS1);
+    BHAH_MALLOC_HYBRID(commondata->external_input_r_theta_phi[2], sizeof(REAL) * Nxx_plus_2NGHOSTS2);
     if (commondata->external_input_r_theta_phi[0] == NULL || commondata->external_input_r_theta_phi[1] == NULL ||
         commondata->external_input_r_theta_phi[2] == NULL) {
-      FREE(external_input_gfs);
+      BHAH_FREE_HYBRID(external_input_gfs);
 #ifdef __CUDACC__
-      FREE(d_external_input_gfs_no_gzs);
+      BHAH_FREE_HYBRID(d_external_input_gfs_no_gzs);
 #endif
       commondata->error_flag = NUMGRID_EXTERN_MALLOC_ERROR_RTHETAPHI;
       return;
@@ -487,8 +487,8 @@ This function performs the following steps:
 #ifdef __CUDACC__
   //Allocate and initialize device side copy of commondata
   commondata_struct *d_commondata = NULL;
-  CUDA_MALLOC(d_commondata, sizeof(commondata_struct));
-  CUDA_COPY_TO(d_commondata, commondata, sizeof(commondata_struct));
+  BHAH_MALLOC_DEVICE(d_commondata, sizeof(commondata_struct));
+  BHAH_COPY_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
 #endif
 
   {
@@ -497,7 +497,7 @@ This function performs the following steps:
     COOPERATIVE_KERNEL(initialize_transform_and_rescale, Args);
 
     //Copy changes to host side commondata  
-    CUDA_COPY_FROM(commondata, d_commondata, sizeof(commondata_struct));
+    BHAH_COPY_FROM_DEVICE(commondata, d_commondata, sizeof(commondata_struct));
 #else
     initialize_transform_and_rescale(commondata);
 #endif
@@ -518,7 +518,7 @@ This function performs the following steps:
     commondata->bcstruct_Nxx_plus_2NGHOSTS2 = Nxx_plus_2NGHOSTS2;
 #ifdef __CUDACC__
     // Update device side commondata
-    CUDA_COPY_TO(d_commondata, commondata, sizeof(commondata_struct));
+    BHAH_COPY_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
 #endif
 
     // Step 5.b: Initialize the boundary condition structure for external input data.
@@ -529,23 +529,23 @@ This function performs the following steps:
     bah_bcstruct_set_up(commondata, NULL, commondata->external_input_r_theta_phi, &external_input_bcstruct);
 #endif
 #ifdef __CUDACC__
-    CUDA_COPY_FROM(commondata, d_commondata, sizeof(commondata_struct));
+    BHAH_COPY_FROM_DEVICE(commondata, d_commondata, sizeof(commondata_struct));
 #endif
     if (commondata->error_flag != BHAHAHA_SUCCESS) {
-      FREE(external_input_gfs);
+      BHAH_FREE_HYBRID(external_input_gfs);
       for (int ii = 0; ii < 3; ii++)
-        FREE(commondata->external_input_r_theta_phi[ii]);
+        BHAH_FREE_HYBRID(commondata->external_input_r_theta_phi[ii]);
 #ifdef __CUDACC__
-      FREE(d_commondata)
-      FREE(d_external_input_gfs_no_gzs);
+      BHAH_FREE_DEVICE(d_commondata)
+      BHAH_FREE_DEVICE(d_external_input_gfs_no_gzs);
 #endif
       return;
     }
 #ifdef __CUDACC__
     //Create a device side copy of external_input_bcstruct
     bc_struct *d_external_input_bcstruct = NULL;
-    CUDA_MALLOC(d_external_input_bcstruct, sizeof(bc_struct));
-    CUDA_COPY_TO(d_external_input_bcstruct, &external_input_bcstruct, sizeof(bc_struct));
+    BHAH_MALLOC_DEVICE(d_external_input_bcstruct, sizeof(bc_struct));
+    BHAH_COPY_TO_DEVICE(d_external_input_bcstruct, &external_input_bcstruct, sizeof(bc_struct));
 #endif
 
     // Step 5.c: Apply boundary conditions
@@ -560,16 +560,16 @@ This function performs the following steps:
     
     // Step 5.d: Free allocated memory for boundary condition structures to prevent memory leaks.
 #ifdef __CUDACC__
-    CUDA_FREE(d_external_input_bcstruct);
+    BHAH_FREE_DEVICE(d_external_input_bcstruct);
 #endif
-    FREE(external_input_bcstruct.inner_bc_array);
+    BHAH_FREE_HYBRID(external_input_bcstruct.inner_bc_array);
     for (int ng = 0; ng < NGHOSTS * 3; ng++)
-      FREE(external_input_bcstruct.pure_outer_bc_array[ng]);
+      BHAH_FREE_HYBRID(external_input_bcstruct.pure_outer_bc_array[ng]);
   } // END BLOCK: Step 5 apply external-input inner boundary conditions
 
 #ifdef __CUDACC__
-  CUDA_FREE(d_commondata);
-  CUDA_FREE(d_external_input_gfs_no_gzs);
+  BHAH_FREE_DEVICE(d_commondata);
+  BHAH_FREE_DEVICE(d_external_input_gfs_no_gzs);
 #endif
   return;
 """

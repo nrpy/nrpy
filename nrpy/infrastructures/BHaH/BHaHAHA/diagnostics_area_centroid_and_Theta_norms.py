@@ -60,46 +60,7 @@ def register_CFunction_diagnostics_area_centroid_and_Theta_norms(
     )
 
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
-    prefunc = r"""
-#ifdef __CUDACC__
-/**
- * Function that leverages CUDA's atomicCAS to compute the minimum between 
- * a double stored at the initial address and a new double. Akin to CUDA's 
- * atomicMin function but for doubles, this function returns the previous 
- * value stored at the original address.
- */
-__device__ static double atomicMin_double(double* address, double val)
-{
-  unsigned long long int* address_as_ull = (unsigned long long int*) address;
-  unsigned long long int old = *address_as_ull, assumed;
-  do {
-    assumed = old;
-    old = atomicCAS(address_as_ull, assumed, 
-        __double_as_longlong(fmin(val, __longlong_as_double(assumed))));
-  } while (assumed != old);
-  return __longlong_as_double(old);
-}
-
-/**
- * Function that leverages CUDA's atomicCAS to compute the maximium between 
- * a double stored at the initial address and a new double. Akin to CUDA's 
- * atomicMax function but for doubles, this function returns the previous 
- * value stored at the original address.
- */
-__device__ static double atomicMax_double(double* address, double val)
-{
-  unsigned long long int* address_as_ull = (unsigned long long int*) address;
-  unsigned long long int old = *address_as_ull, assumed;
-  do {
-    assumed = old;
-    old = atomicCAS(address_as_ull, assumed, 
-        __double_as_longlong(fmax(val, __longlong_as_double(assumed))));
-  } while (assumed != old);
-  return __longlong_as_double(old);
-}
-#endif
-
-"""
+    prefunc = ""
     desc = "BHaHAHA apparent horizon diagnostics: compute area, centroid location, and Theta (L2 and Linfinity) norms."
     cfunc_type = "void"
     name = "diagnostics_area_centroid_and_Theta_norms"

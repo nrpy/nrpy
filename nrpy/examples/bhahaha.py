@@ -52,6 +52,7 @@ outrootdir = args.outrootdir
 use_cpp = args.cpp
 use_openmp = not args.no_openmp  # default: True if flag omitted
 
+par.set_parval_from_str("parallelization", "hybrid")
 par.set_parval_from_str("Infrastructure", "BHaH")
 #########################################################
 # STEP 1: Code-generation-time parameters
@@ -125,7 +126,6 @@ BHaH.BHaHAHA.diagnostics_proper_circumferences_general.register_CFunction_diagno
 if enable_rfm_precompute:
     BHaH.rfm_precompute.register_CFunctions_rfm_precompute(
         set_of_CoordSystems={CoordSystem},
-        dual_compile=True,
     )
 
 BHaH.BHaHAHA.rhs_eval_KO_apply.register_CFunction_rhs_eval(
@@ -188,7 +188,6 @@ BHaH.MoLtimestepping.register_all.register_CFunctions(
     post_rhs_string=post_rhs_string,
     enable_rfm_precompute=enable_rfm_precompute,
     enable_curviBCs=True,
-    bhahaha=True,
 )
 
 #########################################################
@@ -220,9 +219,7 @@ par.adjust_CodeParam_default(
 BHaH.CodeParameters.write_CodeParameters_h_files(project_dir=project_dir)
 BHaH.CodeParameters.register_CFunctions_params_commondata_struct_set_to_default()
 BHaH.BHaH_defines_h.output_BHaH_defines_h(project_dir=project_dir)
-par.set_parval_from_str("parallelization", "cuda")
 BHaH.BHaH_device_defines_h.output_device_headers(project_dir=project_dir, num_streams=1)
-par.set_parval_from_str("parallelization", "openmp")
 
 #########################################################
 # STEP 9: Copy files and construct Makefile
@@ -242,8 +239,7 @@ BHaH.Makefile_helpers.output_CFunctions_function_prototypes_and_construct_Makefi
     create_lib=True,
     static_lib=True,
     use_openmp=use_openmp,
-    bhahaha=True,
-    dual_compile=True,
+    hybrid_compile=True,
 )
 
 # Append latest error codes & error message function prototype to BHaHAHA.h

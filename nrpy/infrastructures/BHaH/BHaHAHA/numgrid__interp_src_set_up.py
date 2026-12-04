@@ -373,7 +373,7 @@ and computes necessary spatial derivatives.
 #ifdef __CUDACC__
   //Allocate a device side copy of commondata
   commondata_struct *d_commondata = NULL;
-  CUDA_MALLOC(d_commondata, sizeof(commondata_struct));
+  BHAH_MALLOC_DEVICE(d_commondata, sizeof(commondata_struct));
 #endif
 
   // Step 1: Configure grid parameters for the interpolation source.
@@ -405,28 +405,28 @@ and computes necessary spatial derivatives.
   // Step 2: Allocate interpolation source grid functions and coordinate arrays for the interpolation source grid.
   {
     // Step 2.a: Allocate memory for interpolation source grid functions.
-    MALLOC(commondata->interp_src_gfs, sizeof(REAL) * commondata->interp_src_Nxx_plus_2NGHOSTS0 *
+    BHAH_MALLOC_HYBRID(commondata->interp_src_gfs, sizeof(REAL) * commondata->interp_src_Nxx_plus_2NGHOSTS0 *
                                                          commondata->interp_src_Nxx_plus_2NGHOSTS1 * commondata->interp_src_Nxx_plus_2NGHOSTS2 *
                                                          NUM_INTERP_SRC_GFS);
     if (commondata->interp_src_gfs == NULL) {
       // Memory allocation failed for grid functions.
 #ifdef __CUDACC__
-      FREE(d_commondata);
+      BHAH_FREE_DEVICE(d_commondata);
 #endif
       commondata->error_flag = NUMGRID_INTERP_MALLOC_ERROR_GFS;
       return;
     }
 
     // Step 2.b: Allocate memory for radial, theta, and phi coordinate arrays.
-    MALLOC(commondata->interp_src_r_theta_phi[0], sizeof(REAL) * commondata->interp_src_Nxx_plus_2NGHOSTS0);
-    MALLOC(commondata->interp_src_r_theta_phi[1], sizeof(REAL) * commondata->interp_src_Nxx_plus_2NGHOSTS1);
-    MALLOC(commondata->interp_src_r_theta_phi[2], sizeof(REAL) * commondata->interp_src_Nxx_plus_2NGHOSTS2);
+    BHAH_MALLOC_HYBRID(commondata->interp_src_r_theta_phi[0], sizeof(REAL) * commondata->interp_src_Nxx_plus_2NGHOSTS0);
+    BHAH_MALLOC_HYBRID(commondata->interp_src_r_theta_phi[1], sizeof(REAL) * commondata->interp_src_Nxx_plus_2NGHOSTS1);
+    BHAH_MALLOC_HYBRID(commondata->interp_src_r_theta_phi[2], sizeof(REAL) * commondata->interp_src_Nxx_plus_2NGHOSTS2);
     if (commondata->interp_src_r_theta_phi[0] == NULL || commondata->interp_src_r_theta_phi[1] == NULL ||
         commondata->interp_src_r_theta_phi[2] == NULL) {
       // Free previously allocated grid functions before exiting due to memory allocation failure.
-      FREE(commondata->interp_src_gfs);
+      BHAH_FREE_HYBRID(commondata->interp_src_gfs);
 #ifdef __CUDACC__
-      FREE(d_commondata);
+      BHAH_FREE_DEVICE(d_commondata);
 #endif
       commondata->error_flag = NUMGRID_INTERP_MALLOC_ERROR_RTHETAPHI;
       return;
@@ -435,7 +435,7 @@ and computes necessary spatial derivatives.
 
 #ifdef __CUDACC__
   // Update device side commondata
-  CUDA_COPY_TO(d_commondata, commondata, sizeof(commondata_struct));
+  BHAH_COPY_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
 #endif
 
   // Step 3: Initialize coordinate arrays and Perform interpolation from external input to the interpolation source grid.
@@ -444,16 +444,16 @@ and computes necessary spatial derivatives.
 #ifdef __CUDACC__
     void *Args[] = {&d_commondata};
     COOPERATIVE_KERNEL(initialize_and_interpolate, Args);
-    CUDA_COPY_FROM(commondata, d_commondata, sizeof(commondata_struct));
+    BHAH_COPY_FROM_DEVICE(commondata, d_commondata, sizeof(commondata_struct));
 #else
     initialize_and_interpolate(commondata);
 #endif 
     if (commondata->error_flag != BHAHAHA_SUCCESS) {
       for (int ii = 0; ii < 3; ii++)
-        FREE(commondata->interp_src_r_theta_phi[ii]);
-      FREE(commondata->interp_src_gfs);
+        BHAH_FREE_HYBRID(commondata->interp_src_r_theta_phi[ii]);
+      BHAH_FREE_HYBRID(commondata->interp_src_gfs);
 #ifdef __CUDACC__
-      FREE(d_commondata);
+      BHAH_FREE_DEVICE(d_commondata);
 #endif
       return;
     }
@@ -471,22 +471,22 @@ and computes necessary spatial derivatives.
     commondata->bcstruct_Nxx_plus_2NGHOSTS2 = commondata->interp_src_Nxx_plus_2NGHOSTS2;
 #ifdef __CUDACC__
     // Update device side commondata 
-    CUDA_COPY_TO(d_commondata, commondata, sizeof(commondata_struct));
+    BHAH_COPY_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
 #endif
 
     // Set up boundary conditions based on the initialized grid.
 #ifdef __CUDACC__
     bah_bcstruct_set_up(d_commondata, NULL, commondata->interp_src_r_theta_phi, &interp_src_bcstruct);
-    CUDA_COPY_FROM(commondata, d_commondata, sizeof(commondata_struct));
+    BHAH_COPY_FROM_DEVICE(commondata, d_commondata, sizeof(commondata_struct));
 #else
     bah_bcstruct_set_up(commondata, NULL, commondata->interp_src_r_theta_phi, &interp_src_bcstruct);
 #endif
     if (commondata->error_flag != BHAHAHA_SUCCESS) {
       for (int ii = 0; ii < 3; ii++)
-        FREE(commondata->interp_src_r_theta_phi[ii]);
-      FREE(commondata->interp_src_gfs);
+        BHAH_FREE_HYBRID(commondata->interp_src_r_theta_phi[ii]);
+      BHAH_FREE_HYBRID(commondata->interp_src_gfs);
 #ifdef __CUDACC__
-      FREE(d_commondata);
+      BHAH_FREE_DEVICE(d_commondata);
 #endif
       return;
     }
@@ -498,8 +498,8 @@ and computes necessary spatial derivatives.
 #ifdef __CUDACC__
     // Create a device side copy of interp_src_bcstruct
     bc_struct *d_interp_src_bcstruct = NULL;
-    CUDA_MALLOC(d_interp_src_bcstruct, sizeof(bc_struct));
-    CUDA_COPY_TO(d_interp_src_bcstruct, &interp_src_bcstruct, sizeof(bc_struct));
+    BHAH_MALLOC_DEVICE(d_interp_src_bcstruct, sizeof(bc_struct));
+    BHAH_COPY_TO_DEVICE(d_interp_src_bcstruct, &interp_src_bcstruct, sizeof(bc_struct));
 #endif
 
     // Apply boundary conditions and compute necessary spacial derivatives
@@ -513,15 +513,15 @@ and computes necessary spatial derivatives.
 
     // Release allocated memory for boundary condition structures.
 #ifdef __CUDACC__
-    CUDA_FREE(d_interp_src_bcstruct);
+    BHAH_FREE_DEVICE(d_interp_src_bcstruct);
 #endif
-    FREE(interp_src_bcstruct.inner_bc_array);
+    BHAH_FREE_HYBRID(interp_src_bcstruct.inner_bc_array);
     for (int ng = 0; ng < NGHOSTS * 3; ng++)
-      FREE(interp_src_bcstruct.pure_outer_bc_array[ng]);
+      BHAH_FREE_HYBRID(interp_src_bcstruct.pure_outer_bc_array[ng]);
   } // END BLOCK: Step 5 apply inner boundary conditions to selected interpolation-source fields
   // Free device side copy of commondata
 #ifdef __CUDACC__
-  CUDA_FREE(d_commondata);
+  BHAH_FREE_DEVICE(d_commondata);
 #endif
 
 """

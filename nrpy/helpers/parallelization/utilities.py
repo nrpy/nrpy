@@ -50,7 +50,7 @@ def get_memory_malloc_function(parallelization: str) -> str:
     :param parallelization: The parallelization method to use.
     :return: The appropriate function to allocate memory.
     """
-    if parallelization == "cuda":
+    if parallelization == "cuda" or parallelization == "hybrid":
         malloc_func = "cudaMalloc"
     else:
         malloc_func = "malloc"
@@ -64,7 +64,7 @@ def get_memory_free_function(parallelization: str) -> str:
     :param parallelization: The parallelization method to use.
     :return: The appropriate function to free memory.
     """
-    if parallelization == "cuda":
+    if parallelization == "cuda" or parallelization == "hybrid":
         free_func = "cudaFree"
     else:
         free_func = "free"
@@ -84,7 +84,7 @@ def get_check_errors_str(
     """
     opt_msg = f"{kernel_name} failed." if opt_msg == "" else opt_msg
 
-    if parallelization == "cuda":
+    if parallelization == "cuda" or parallelization == "hybrid":
         check_errors_str = f'cudaCheckErrors({kernel_name}, "{opt_msg}");'
     else:
         check_errors_str = ""
@@ -120,7 +120,6 @@ def generate_kernel_and_launch_code(
     launchblock_with_braces: bool = False,
     thread_tiling_macro_suffix: str = "DEFAULT",
     cfunc_decorators: str = "__global__",
-    bhahaha: bool = False,
 ) -> Tuple[str, str]:
     """
     Generate kernels as prefuncs and the necessary launch body.
@@ -139,7 +138,6 @@ def generate_kernel_and_launch_code(
     :param launchblock_with_braces: If True, wrap the launch block in braces.
     :param thread_tiling_macro_suffix: Suffix for thread macros.
     :param cfunc_decorators: Function decorators i.e. kernel type, templates, etc
-    :param bhahaha: Boolean that determines bhahaha unique code
 
     :return: (prefunc, body) code strings.
     """
@@ -175,7 +173,7 @@ def generate_kernel_and_launch_code(
             .replace("__device__", "")
             .replace("__host__", "")
         )
-        if bhahaha:
+        if parallelization == "hybrid":
             host_cfunc_decorators = r"""
 #ifdef __CUDACC__
 __device__

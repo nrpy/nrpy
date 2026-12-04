@@ -20,7 +20,6 @@ from nrpy.infrastructures import BHaH
 def register_CFunction_MoL_malloc_intermediate_stage_gfs(
     Butcher_dict: Dict[str, Tuple[List[List[Union[sp.Basic, int, str]]], int]],
     MoL_method: str,
-    bhahaha: bool = False,
 ) -> None:
     """
     Construct and register a C function that allocates intermediate-level (k_i) storage for the chosen Method of Lines scheme.
@@ -40,7 +39,6 @@ def register_CFunction_MoL_malloc_intermediate_stage_gfs(
                          number of intermediate stages.
     :param MoL_method: Name of the Method of Lines scheme whose intermediate arrays should
                        be allocated (for example, "RK4", "RK3", or "RK2").
-    :param bhahaha: Boolean that determines bhahaha unique code
 
     Doctests:
     TBD
@@ -84,10 +82,8 @@ def register_CFunction_MoL_malloc_intermediate_stage_gfs(
         Butcher_dict, MoL_method=MoL_method
     )
     allocator_macro = (
-        "BHAH_MALLOC_DEVICE" if parallelization == "cuda" else "BHAH_MALLOC"
+        "BHAH_MALLOC_DEVICE" if parallelization == "cuda" else "BHAH_MALLOC_HYBRID" if parallelization == "hybrid" else "BHAH_MALLOC" 
     )
-    if bhahaha:
-        allocator_macro = "MALLOC"
     for gridfunctions in intermediate_stage_gfs_gridfunctions_list:
         body += f"{allocator_macro}(gridfuncs->{gridfunctions}, sizeof(REAL) * NUM_EVOL_GFS * Nxx_plus_2NGHOSTS_tot);\n"
 

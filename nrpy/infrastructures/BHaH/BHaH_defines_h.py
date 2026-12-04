@@ -378,8 +378,8 @@ def _register_grid_defines(enable_rfm_precompute: bool) -> None:
     for (int(i1) = (i1min); (i1) < (i1max); (i1)++)                                                                                                  \
       for (int(i0) = (i0min); (i0) < (i0max); (i0)++)
 
-// CUDA_3D_LOOP: Similar to LOOP_OMP, in practice, but different in structure, uses threads of a 1D CUDA block structure to evaluate a 3D "loop"
-#define CUDA_3D_LOOP(i0, i0_min, i0_max, i1, i1_min, i1_max, i2, i2_min, i2_max) \
+// DEVICE_LOOP: Similar to LOOP_OMP, in practice, but different in structure, uses threads of a 1D CUDA block structure to evaluate a 3D "loop"
+#define DEVICE_LOOP(i0, i0_min, i0_max, i1, i1_min, i1_max, i2, i2_min, i2_max) \
   for (int j = 0; j < ( (i0_max - i0_min)*(i1_max-i1_min)*(i2_max - i2_min) )/(blockDim.x*gridDim.x) + 1; j++) { \
     const int n_i0 = (i0_max) - (i0_min); \
     const int n_i1 = (i1_max) - (i1_min); \
@@ -390,7 +390,7 @@ def _register_grid_defines(enable_rfm_precompute: bool) -> None:
             MAYBE_UNUSED int i1 = (threadIndex / n_i0) % n_i1 + (i1_min); \
             int i2 = threadIndex / (n_i0 * n_i1) + (i2_min); 
 
-#define END_CUDA_3D_LOOP }}
+#define END_DEVICE_LOOP }}
 
 
 // LOOP_BREAKOUT: Forces an exit from the nested loops by setting the loop indices to their maximum values and executing a break.
@@ -404,19 +404,19 @@ def _register_grid_defines(enable_rfm_precompute: bool) -> None:
 
 #ifdef __CUDACC__
 #define LOOP_3D_NO_PRAGMA(...) \
-  CUDA_3D_LOOP(__VA_ARGS__)
+  DEVICE_LOOP(__VA_ARGS__)
 #define LOOP_3D_PRAGMA(__OMP_PRAGMA__, ...) \
-  CUDA_3D_LOOP(__VA_ARGS__)
+  DEVICE_LOOP(__VA_ARGS__)
 
 #define LOOP_2D_NO_PRAGMA(...) \
-  CUDA_3D_LOOP(macro_i0, 0, 1, __VA_ARGS__)
+  DEVICE_LOOP(macro_i0, 0, 1, __VA_ARGS__)
 #define LOOP_2D_PRAGMA(__OMP_PRAGMA__, ...) \
-  CUDA_3D_LOOP(macro_i0, 0, 1, __VA_ARGS__)
+  DEVICE_LOOP(macro_i0, 0, 1, __VA_ARGS__)
 
 #define LOOP_1D_NO_PRAGMA(...) \
-  CUDA_3D_LOOP(macro_i0, 0, 1, macro_i1, 0, 1,  __VA_ARGS__)
+  DEVICE_LOOP(macro_i0, 0, 1, macro_i1, 0, 1,  __VA_ARGS__)
 #define LOOP_1D_PRAGMA(__OMP_PRAGMA__, ...) \
-  CUDA_3D_LOOP(macro_i0, 0, 1, macro_i1, 0, 1, __VA_ARGS__)
+  DEVICE_LOOP(macro_i0, 0, 1, macro_i1, 0, 1, __VA_ARGS__)
 #else
 #define LOOP_3D_NO_PRAGMA(...) \
   LOOP_NOOMP(__VA_ARGS__)
@@ -437,7 +437,7 @@ def _register_grid_defines(enable_rfm_precompute: bool) -> None:
 #define LOOP(...) \
     GET_LOOP(__VA_ARGS__, LOOP_3D_PRAGMA, LOOP_3D_NO_PRAGMA, 0, LOOP_2D_PRAGMA, LOOP_2D_NO_PRAGMA, 0, LOOP_1D_PRAGMA, LOOP_1D_NO_PRAGMA)(__VA_ARGS__)
 #ifdef __CUDACC__
-#define END_LOOP END_CUDA_3D_LOOP
+#define END_LOOP END_DEVICE_LOOP
 #else
 #define END_LOOP
 #endif
@@ -584,40 +584,6 @@ do { \
 } while(0);
 
 #ifdef __CUDACC__
-#define CUDA_MALLOC(a, sz) \
-do { \
-    cudaMalloc((void **)&(a), sz); \
-        cudaCheckErrors(cudaMalloc, "cudaMalloc failure"); \
-} while (0);
-#define CUDA_FREE(a) \
-do { \
-    cudaFree((a)); \
-    cudaCheckErrors(cudaFree, "cudaFree failure"); \
-} while (0);
-
-#define CUDA_COPY_TO(a, b, sz) \
-do { \
-    cudaMemcpy((a), (b), (sz), cudaMemcpyHostToDevice); \
-    cudaCheckErrors(cudaMemcpy, "cudaCopyTo failure"); \
-} while (0);
-
-#define CUDA_COPY_FROM(a, b, sz) \
-do { \
-    cudaMemcpy((a), (b), (sz), cudaMemcpyDeviceToHost); \
-    cudaCheckErrors(cudaMemcpy, "cudaCopyFrom failure"); \
-} while (0);
-#endif
-
-#ifdef __CUDACC__
-#define MALLOC(a, sz) CUDA_MALLOC((a), (sz))
-#else
-#define MALLOC(a, sz) BHAH_MALLOC((a), (sz))
-#endif
-
-#ifdef __CUDACC__
-#define FREE(a) CUDA_FREE(a)
-#else
-#define FREE(a) free((a))
 #endif
 
 #ifdef __CUDACC__
@@ -629,6 +595,8 @@ do { \
 #endif
 """
     parallelization = par.parval_from_str("parallelization")
+    if parallelization == "hybrid":
+        file_output_str += "#ifdef __CUDACC__"
 
     if parallelization != "openmp":
         malloc_func = parallel_utils.get_memory_malloc_function(parallelization)
@@ -642,7 +610,7 @@ do { \
         file_output_str += rf"""
 #define BHAH_MALLOC_DEVICE(a, sz) \
 do {{ \
-    {malloc_func}(&a, sz); \
+    {malloc_func}((void**)&a, sz); \
     {check_err_malloc} \
 }} while(0);
 #define BHAH_FREE_DEVICE(a) \
@@ -654,7 +622,7 @@ do {{ \
     }} \
 }} while (0);\
 """
-    if parallelization == "cuda":
+    if parallelization == "cuda" or parallelization == "hybrid":
         check_err_malloc_host = parallel_utils.get_check_errors_str(
             parallelization, "cudaMallocHost", opt_msg='Malloc: "#a" failed'
         )
@@ -692,12 +660,52 @@ do {{ \
     if (a) {{ \
         decltype(a->b) tmp_ptr_##b = nullptr; \
         BHAH_MALLOC_DEVICE(tmp_ptr_##b, sz); \
-        cudaMemcpy(&a->b, &tmp_ptr_##b, sizeof(void *), cudaMemcpyHostToDevice); \
+        cudaMemcpy((void**)&a->b, &tmp_ptr_##b, sizeof(void *), cudaMemcpyHostToDevice); \
     }} \
 }} while(0);\
+
+#define BHAH_COPY_TO_DEVICE(a, b, sz) \
+do {{ \
+    cudaMemcpy((a), (b), (sz), cudaMemcpyHostToDevice); \
+    cudaCheckErrors(cudaMemcpy, "cudaCopyTo failure"); \
+}} while (0);
+
+#define BHAH_COPY_FROM_DEVICE(a, b, sz) \
+do {{ \
+    cudaMemcpy((a), (b), (sz), cudaMemcpyDeviceToHost); \
+    cudaCheckErrors(cudaMemcpy, "cudaCopyFrom failure"); \
+}} while (0);"""
+
+        if parallelization == "hybrid":
+            file_output_str += rf"""
+#endif
+#ifdef __CUDACC__
+#define BHAH_MALLOC_HYBRID(a, sz) BHAH_MALLOC_DEVICE((a), (sz))
+#else
+#define BHAH_MALLOC_HYBRID(a, sz) BHAH_MALLOC((a), (sz))
+#endif
+
+#ifdef __CUDACC__
+#define BHAH_FREE_HYBRID(a) BHAH_FREE_DEVICE(a)
+#else
+#define BHAH_FREE_HYBRID(a) BHAH_FREE((a))
+#endif
+
+#ifdef __CUDACC__
+#define BHAH_MALLOC_HYBRID__PtrMember(a, b, sz) BHAH_MALLOC_DEVICE__PtrMember((a), (b), (sz))
+#else
+#define BHAH_MALLOC_HYBRID__PtrMember(a, b, sz) BHAH_MALLOC__PtrMember((a), (b), (sz))
+#endif
+
+#ifdef __CUDACC__
+#define BHAH_FREE_HYBRID__PtrMember(a, b) BHAH_FREE_DEVICE__PtrMember((a), (b))
+#else
+#define BHAH_FREE_HYBRID__PtrMember(a, b) BHAH_FREE__PtrMember((a), (b))
+#endif"""
+        file_output_str += rf"""
 /* In some common header, e.g. cuda_wrap.h */
 """
-    if parallelization in ["cuda"]:
+    if parallelization in ["cuda", "hybrid"]:
         sync_func = parallel_utils.get_device_sync_function(parallelization)
         file_output_str += f"#define BHAH_DEVICE_SYNC() {sync_func}\n"
     file_output_str += r"#endif"

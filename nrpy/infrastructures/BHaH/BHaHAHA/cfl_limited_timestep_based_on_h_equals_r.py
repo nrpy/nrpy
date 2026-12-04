@@ -22,27 +22,7 @@ def register_CFunction_cfl_limited_timestep_based_on_h_equals_r() -> None:
     This ensures stability by adhering to the CFL condition.
     """
     includes = ["BHaH_defines.h"]
-    prefunc = r"""
-#ifdef __CUDACC__
-/**
- * Function that leverages CUDA's atomicCAS to compute the minimum between 
- * a double stored at the initial address and a new double. Akin to CUDA's 
- * atomicMin function but for doubles, this function returns the previous 
- * value stored at the original address.
- */
-__device__ static double atomicMin_double(double* address, double val)
-{
-  unsigned long long int* address_as_ull = (unsigned long long int*) address;
-  unsigned long long int old = *address_as_ull, assumed;
-  do {
-    assumed = old;
-    old = atomicCAS(address_as_ull, assumed, 
-        __double_as_longlong(fmin(val, __longlong_as_double(assumed))));
-  } while (assumed != old);
-  return __longlong_as_double(old);
-} //END FUNCTION: atomicMin_double
-#endif
-"""
+    prefunc = ""
     description = "Compute minimum timestep dt = CFL_FACTOR * ds_min on a 2D spherical numerical grid."
     cfunc_type = "void"
     name = "cfl_limited_timestep_based_on_h_equals_r"

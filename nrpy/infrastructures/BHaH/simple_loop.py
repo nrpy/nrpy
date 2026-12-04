@@ -122,7 +122,7 @@ def _simple_loop_pragma(
     """
     if OMP_custom_pragma:
         return OMP_custom_pragma
-    if enable_OpenMP and parallelization == "openmp":
+    if enable_OpenMP and (parallelization == "openmp" or parallelization == "hybrid"):
         pragma = "#pragma omp parallel for"
         if OMP_collapse > 1:
             pragma += f" collapse({OMP_collapse})"
@@ -141,7 +141,6 @@ def simple_loop(
     OMP_custom_pragma: str = "",
     OMP_collapse: int = 1,
     loop_bounds: Union[Tuple[List[str], List[str]], None] = None,
-    cuda_parallel_pair: bool = False,
 ) -> str:
     """
     Generate a simple loop in C (for use inside of a function).
@@ -156,7 +155,6 @@ def simple_loop(
     :param OMP_custom_pragma: Enable loop parallelization using OpenMP with custom pragma
     :param OMP_collapse: Specifies the number of nested loops to collapse
     :param loop_bounds: Optional CPU loop minimums and exclusive maximums, in i2/i1/i0 order.
-    :param cuda_parallel_pair: Boolean to determine if CUDA "Loops" should also be generated
     :return: The complete loop code as a string.
     :raises ValueError: If the loop region or bounds are unsupported, or if both coordinate read modes are enabled.
 
@@ -351,17 +349,30 @@ def simple_loop(
 
     final_loop_body = f"{body_prefix}\n\n{loop_body}"
 
-    return str(
+    idx_var = ["i2", "i1", "i0"]
+    header = ""
+    footer = ""
+    if parallelization == "hybrid":
+        final_loop_body = "#endif\n" + final_loop_body + "#ifndef __CUDACC__"
+        header = "#ifdef __CUDACC__\n"
+        header += "LOOP("
+        bounds_list = []
+        for i, var in enumerate(idx_var):
+            bounds_list = [idx_var[i] + "," + i2i1i0_mins[i] + ", " + i2i1i0_maxs[i]] + bounds_list
+        header += ", ".join(bounds_list);
+        header += ") {\n" + prefix_loop_with[1] + "\n" + prefix_loop_with[2] + "\n#else\n"
+        footer = "#else\n} // END LOOP: " + f"for {idx_var[0]}/{idx_var[1]}/{idx_var[2]} over [{i2i1i0_mins[0]},{i2i1i0_maxs[0]})/[{i2i1i0_mins[1]},{i2i1i0_maxs[1]})/[{i2i1i0_mins[2]},{i2i1i0_maxs[2]})" + "\n END_LOOP;\n#endif" 
+        
+    return header + str(
         lp.loop(
-            ["i2", "i1", "i0"],
+            idx_var,
             i2i1i0_mins,
             i2i1i0_maxs,
             increment,
             prefix_loop_with,
             loop_body=final_loop_body,
-            cuda_parallel_pair=cuda_parallel_pair,
         )
-    )
+    ) + footer
 
 
 if __name__ == "__main__":

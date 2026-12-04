@@ -75,7 +75,6 @@ def loop(
     pragma: Union[str, List[str]],
     loop_body: str = "",
     tile_size: Union[str, List[str]] = "",
-    cuda_parallel_pair: bool = False,
 ) -> Union[Tuple[str, str], str]:
     """
     Generate a nested loop of arbitrary dimension in C.
@@ -87,7 +86,6 @@ def loop(
     :param pragma: The OpenMP pragma (https://en.wikipedia.org/wiki/OpenMP).
     :param loop_body: The body of the loop.
     :param tile_size: The tile size for cache blocking.
-    :param cuda_parallel_pair: Bool to determine if CUDA "Loops" should also be generated
 
     :raises ValueError: If all list parameters do not have the same length, an error is thrown.
 
@@ -172,36 +170,6 @@ def loop(
 
     header = "".join(headers)
     footer = "".join(footers[::-1])
-
-    if cuda_parallel_pair:
-        cuda_loop_header = "#ifdef __CUDACC__\n"
-        cuda_loop_header += "LOOP("
-        if len(idx_var) == 1:
-            cuda_loop_footer = "#else\n} // END LOOP: " + f"for {idx_var[0]} over [{lower_bound[0]},{upper_bound[0]})" + "\n END_LOOP\n #endif"
-        elif len(idx_var) == 2:
-            cuda_loop_footer = "#else\n} // END LOOP: " + f"for {idx_var[0]}/{idx_var[1]} over [{lower_bound[0]},{upper_bound[0]})/[{lower_bound[1]},{upper_bound[1]})" + "\n END_LOOP\n#endif"
-        elif len(idx_var) == 3:
-            cuda_loop_footer = "#else\n} // END LOOP: " + f"for {idx_var[0]}/{idx_var[1]}/{idx_var[2]} over [{lower_bound[0]},{upper_bound[0]})/[{lower_bound[1]},{upper_bound[1]})/[{lower_bound[2]},{upper_bound[2]})" + " \n END_LOOP\n#endif"
-        else:
-            raise ValueError(
-                f"A cuda LOOP is only currently possible with 1,2 or 3 Dimensions but you have provided {len(idx_var)}"
-            )
-        bounds_list = []
-        for i, var in enumerate(idx_var[::1]):
-            bounds_list = [idx_var[i] + ", " + lower_bound[i] + ", " + upper_bound[i]] + bounds_list
-        cuda_loop_header += ", ".join(bounds_list);
-        cuda_loop_header += ") {\n"
-        for i, var in enumerate(idx_var[::-1]):
-            if "#pragma" in pragma[i]:
-                lines_of_pragma = pragma[i].split("\n")
-                for line in lines_of_pragma:
-                    if "#pragma" not in line:
-                        cuda_loop_header += line + "\n"
-            else:
-                cuda_loop_header += pragma[i] + "\n"
-        cuda_loop_header += "#else\n"
-        header = cuda_loop_header + header + "#endif\n"
-        footer = "#ifndef __CUDACC__\n" + footer + cuda_loop_footer
 
     return header + loop_body + footer if loop_body else (header, footer)
 

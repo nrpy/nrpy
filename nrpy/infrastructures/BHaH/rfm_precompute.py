@@ -92,13 +92,13 @@ class ReferenceMetricPrecompute:
     on CUDA-enabled builds.
     """
 
-    def __init__(self, CoordSystem: str, dual_compile: bool = False) -> None:
+    def __init__(self, CoordSystem: str) -> None:
         self._initialize_configuration(CoordSystem)
         self._initialize_properties()
 
         for symbol, expr in self._get_sorted_precomputed_expressions():
             if "_of_xx" in str(symbol):
-                self._process_expression(symbol, expr, dual_compile)
+                self._process_expression(symbol, expr)
 
         # Rewrite host-only reader intrinsics to CUDA variants when targeting CUDA.
         self._apply_intrinsics_mode()
@@ -194,7 +194,7 @@ class ReferenceMetricPrecompute:
 
     # --------------------------- per-symbol processing (single-pass emit) ---------------------------
     def _process_expression(
-        self, symbol: sp.Expr, expr: sp.Expr, dual_compile: bool = False
+        self, symbol: sp.Expr, expr: sp.Expr, 
     ) -> None:
         # Dependency detection:
         dependencies = [expr.has(self.rfm.xx[i]) for i in range(self.N_DIMS)]
@@ -226,7 +226,6 @@ class ReferenceMetricPrecompute:
                 kernel_param_sig=kernel_param_sig,
                 kernel_param_vals=kernel_param_vals,
                 host_param_copies=host_param_copies,
-                dual_compile=dual_compile,
             )
             self._emit_readers_1d(symbol_name=sname, ax=ax)
 
@@ -252,11 +251,9 @@ class ReferenceMetricPrecompute:
         kernel_param_sig: str,
         kernel_param_vals: str,
         host_param_copies: str,
-        dual_compile: bool = False,
     ) -> None:
-        if dual_compile:
-            launch_setup = _emit_launch_setup_1d("N")
-
+        parallelization = par.parval_from_str("parallelization")
+        if parallelization == "hybrid":
             self._defines_parts.append(f"""
 /* {symbol_name}: 1D precompute */
   {{
@@ -416,7 +413,7 @@ if (params->is_host) {{
 # Public entry: register malloc/defines/free for all CoordSystems
 # --------------------------------------------------------------------------
 def register_CFunctions_rfm_precompute(
-    set_of_CoordSystems: Set[str], dual_compile: bool = False
+    set_of_CoordSystems: Set[str] 
 ) -> None:
     """
     Register C functions for reference-metric precomputation.
@@ -429,7 +426,7 @@ def register_CFunctions_rfm_precompute(
     """
     combined_BHaH_defines_list: List[str] = []
     for CoordSystem in set_of_CoordSystems:
-        rfm_precompute = ReferenceMetricPrecompute(CoordSystem, dual_compile)
+        rfm_precompute = ReferenceMetricPrecompute(CoordSystem)
         combined_BHaH_defines_list.extend(list(rfm_precompute.BHaH_defines_list))
 
         includes = ["BHaH_defines.h"]
@@ -440,20 +437,20 @@ def register_CFunctions_rfm_precompute(
             "rfm_struct * restrict rfmstruct"
         )
 
-        cfunc_decorators = ""
         # --- malloc/free bodies from single member-spec list (host/device macro swap) ---
-        if dual_compile:
+        parallelization = par.parval_from_str("parallelization")
+        if parallelization == "hybrid":
             malloc_lines = "#ifdef __CUDACC__\nrfm_struct* tmp_rfmstruct = (rfm_struct *)malloc(sizeof(rfm_struct));\n#endif\n"
             malloc_lines += "\n".join(f"""
 #ifdef __CUDACC__
   REAL* {m} = NULL;
-  CUDA_MALLOC({m}, sizeof(REAL) * ({sz}));
+  BHAH_MALLOC_DEVICE({m}, sizeof(REAL) * ({sz}));
   tmp_rfmstruct->{m} = {m};
 #else
 BHAH_MALLOC__PtrMember(rfmstruct, {m}, sizeof(REAL) * ({sz}));
 #endif
 """ for m, sz in rfm_precompute.member_specs)
-            malloc_lines += "#ifdef __CUDACC__\nCUDA_COPY_TO(rfmstruct, tmp_rfmstruct, sizeof(rfm_struct));\nfree(tmp_rfmstruct);\n#endif\n"
+            malloc_lines += "#ifdef __CUDACC__\nBHAH_COPY_TO_DEVICE(rfmstruct, tmp_rfmstruct, sizeof(rfm_struct));\nfree(tmp_rfmstruct);\n#endif\n"
             malloc_body = f"""
 {malloc_lines}"""
         else:
@@ -476,16 +473,16 @@ IFCUDARUN({{
 }} // END IF params->is_host
 """
 
-        if dual_compile:
+        if parallelization == "hybrid":
             free_lines = """
 #ifdef __CUDACC__
-  rfm_struct* tmp_rfmstruct = (rfm_struct *)malloc(sizeof(rfm_struct));
-  CUDA_COPY_FROM(tmp_rfmstruct, rfmstruct, sizeof(rfm_struct));
+  rfm_struct tmp_rfmstruct;
+  BHAH_COPY_FROM_DEVICE(&tmp_rfmstruct, rfmstruct, sizeof(rfm_struct));
 #endif
 """
             free_lines += "\n".join(f"""
 #ifdef __CUDACC__
-  cudaFree(tmp_rfmstruct->{m});
+  BHAH_FREE_DEVICE(tmp_rfmstruct.{m});
 #else
 BHAH_FREE__PtrMember(rfmstruct, {m});
 #endif
@@ -533,7 +530,7 @@ IFCUDARUN({{
         # --- decorators ---
         malloc_decorators = ""
         free_decorators = ""
-        if dual_compile:
+        if parallelization == "hybrid":
             defines_decorators = r"""
 #ifdef __CUDACC__
 __device__
