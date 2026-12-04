@@ -61,13 +61,12 @@ static inline void compute_inv_denom(const int INTERP_ORDER, REAL *RESTRICT inv_
  */
 static inline void compute_diffs_xi(const int INTERP_ORDER, const REAL dst_xi, const REAL *RESTRICT src_xi_stencil, REAL *RESTRICT diffs) {
 #pragma omp simd
-  for (int j = 0; j < INTERP_ORDER; j++) {
+  for (int j = 0; j < INTERP_ORDER; j++)
     diffs[j] = dst_xi - src_xi_stencil[j];
-  } // END LOOP over j.
-} // END FUNCTION: compute_diffs_xi()
+} // END FUNCTION: compute_diffs_xi
 
 /**
- * @brief Compute Lagrange basis coefficients.
+ * @brief Compute Lagrange basis coefficients in O(INTERP_ORDER) operations using prefix/suffix products.
  *
  * Computes the Lagrange basis coefficients using precomputed inverse denominators and the differences between the destination and source stencil
  * coordinates.
@@ -79,20 +78,44 @@ static inline void compute_diffs_xi(const int INTERP_ORDER, const REAL dst_xi, c
  */
 static inline void compute_lagrange_basis_coeffs_xi(const int INTERP_ORDER, const REAL *RESTRICT inv_denom, const REAL *RESTRICT diffs,
                                                     REAL *RESTRICT lagrange_basis_coeffs_xi) {
-#pragma omp simd
+  REAL prefix = 1.0;
   for (int i = 0; i < INTERP_ORDER; i++) {
-    REAL numer_i = 1.0;
-    // Compute product for j < i (scalar loop).
-    for (int j = 0; j < i; j++) {
-      numer_i *= diffs[j];
-    } // END LOOP over j < i.
-    // Compute product for j > i (scalar loop).
-    for (int j = i + 1; j < INTERP_ORDER; j++) {
-      numer_i *= diffs[j];
-    } // END LOOP over j > i.
-    lagrange_basis_coeffs_xi[i] = numer_i * inv_denom[i];
-  } // END LOOP over i.
-} // END FUNCTION: compute_lagrange_basis_coeffs_xi()
+    lagrange_basis_coeffs_xi[i] = prefix;
+    prefix *= diffs[i];
+  } // END LOOP: for i over prefix products
+  REAL suffix = 1.0;
+  for (int i = INTERP_ORDER - 1; i >= 0; i--) {
+    lagrange_basis_coeffs_xi[i] *= suffix * inv_denom[i];
+    suffix *= diffs[i];
+  } // END LOOP: for i over suffix products
+} // END FUNCTION: compute_lagrange_basis_coeffs_xi
+
+/**
+ * Compute normalized 1D uniform-grid Lagrange basis coefficients directly from dimensionless offset u = (dst_xi - src_xi[base]) / dx.
+ *
+ * Uses O(INTERP_ORDER) prefix/suffix products with zero divisions and no memory loads from coordinate arrays.
+ * The resulting weights sum to 1 (up to floating-point roundoff), eliminating the need for a post-hoc dx^(-(INTERP_ORDER-1)) rescaling factor.
+ *
+ * @param INTERP_ORDER The order of the interpolation.
+ * @param[in] inv_denom Array of precomputed inverse denominators.
+ * @param u Dimensionless coordinate offset (dst_xi - src_xi[base_idx]) * inv_dx.
+ * @param[out] lagrange_basis_coeffs_xi Output normalized Lagrange weights of length INTERP_ORDER.
+ *
+ * @pre inv_denom and lagrange_basis_coeffs_xi each contain at least INTERP_ORDER elements.
+ */
+static inline void compute_lagrange_basis_coeffs_uniform_unit(const int INTERP_ORDER, const REAL *RESTRICT inv_denom, const REAL u,
+                                                              REAL *RESTRICT lagrange_basis_coeffs_xi) {
+  REAL prefix = 1.0;
+  for (int i = 0; i < INTERP_ORDER; i++) {
+    lagrange_basis_coeffs_xi[i] = prefix;
+    prefix *= (u - (REAL)i);
+  } // END LOOP: for i over prefix products
+  REAL suffix = 1.0;
+  for (int i = INTERP_ORDER - 1; i >= 0; i--) {
+    lagrange_basis_coeffs_xi[i] *= suffix * inv_denom[i];
+    suffix *= (u - (REAL)i);
+  } // END LOOP: for i over suffix products
+} // END FUNCTION: compute_lagrange_basis_coeffs_uniform_unit
 
 /**
  * @brief Compute the weighted sum of Lagrange basis coefficients and source data using SIMD instructions where possible.
