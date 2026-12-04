@@ -245,7 +245,7 @@ if (derivative_order == 3)
 
     body = rf"""
 const REAL qnorm = hypot(hypot(q[0], q[1]), q[2]);
-if (!isfinite(qnorm) || !(params->inverse_fisheye_c > 0)) return 1;
+if (!(params->inverse_fisheye_c > 0)) return 1;
 if (qnorm == 0) {{ x[0]=x[1]=x[2]=0; return 0; }}
 const REAL n[3] = {{q[0]/qnorm, q[1]/qnorm, q[2]/qnorm}};
 // c/aN <= lambda <= c brackets the physical radius on every ray.
@@ -282,7 +282,7 @@ return 1;
 @param[in] params Normalized inverse-fisheye layer parameters.
 @param[in] q Computational Cartesian position.
 @param[out] x Recovered physical Cartesian position; valid only on success.
-@return 0 on convergence (including the origin), 1 for invalid scale or norm, nonfinite residual, bracket collapse, or iteration exhaustion.
+@return 0 on convergence (including the origin), 1 for invalid scale, nonfinite residual, bracket collapse, or iteration exhaustion.
 
 @note Newton steps outside the bracket fall back to bisection; at most 100 iterations are attempted.
 """,
