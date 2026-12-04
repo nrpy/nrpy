@@ -18,14 +18,13 @@ import nrpy.params as par
 
 
 def normal_observer_log_energy(
-    log_energy_expr: sp.Expr, skip_non_active_status: bool = False
+    log_energy_expr: sp.Expr, active_rays_only: bool = False
 ) -> None:
     r"""
     Register the direct-EOM log-energy helper for CPU or CUDA execution.
 
     :param log_energy_expr: Symbolic expression for ``ln|alpha p^0|``.
-    :param skip_non_active_status: Whether to skip log-energy evaluation for
-        photons whose status is not ``ACTIVE``.
+    :param active_rays_only: Whether to evaluate only active photons.
     :raises ValueError: If the expression is empty or the parallelization is unsupported.
 
     Doctests:
@@ -61,7 +60,7 @@ def normal_observer_log_energy(
     status_arg = ""
     status_desc = ""
     inactive_ray_guard = ""
-    if skip_non_active_status:
+    if active_rays_only:
         arg_dict["d_status"] = "const termination_type_t *restrict"
         status_arg = "const termination_type_t *restrict d_status, "
         status_desc = (
@@ -72,6 +71,8 @@ def normal_observer_log_energy(
             if parallelization == "cuda"
             else "    if (d_status[i] != ACTIVE) continue;\n"
         )
+
+    arg_dict["bundle_stride"] = "const long int"
 
     body_math = ccg.c_codegen(
         [log_energy_expr],
@@ -101,24 +102,19 @@ def normal_observer_log_energy(
         return;
     } // END IF: inactive ray thread
         """
-        loop_open = ""
         loop_close = ""
-        loop_postamble = ""
     else:
         loop_preamble = """
     #pragma omp parallel for
     for (int i = 0; i < chunk_size; ++i) {
         """
-        loop_open = ""
-        loop_close = "    }"
-        loop_postamble = ""
+        loop_close = "    } // END LOOP: for i over photon chunk"
 
     kernel_body = f"""
-    #define IDX_F(c, ray_id) ((c) * BUNDLE_CAPACITY + (ray_id))
-    #define IDX_METRIC(c, ray_id) ((c) * BUNDLE_CAPACITY + (ray_id))
+    #define IDX_F(c, ray_id) ((c) * bundle_stride + (ray_id))
+    #define IDX_METRIC(c, ray_id) ((c) * bundle_stride + (ray_id))
 
     {loop_preamble}
-    {loop_open}
         {inactive_ray_guard}
         const double pU0 = ReadCUDA(&d_f_bundle[IDX_F(4, i)]);
         {metric_load_str}
@@ -126,8 +122,7 @@ def normal_observer_log_energy(
         double log_energy_out = 0.0;
         {body_math}
         WriteCUDA(&d_log_energy_bundle[i], log_energy_out);
-    {loop_close} // END LOOP: for i over chunk_size rays
-    {loop_postamble}
+    {loop_close}
 
     #undef IDX_F
     #undef IDX_METRIC
@@ -153,6 +148,9 @@ def normal_observer_log_energy(
     if parallelization == "cuda":
         includes.extend(["cuda_intrinsics.h", "BHaH_device_defines.h"])
 
+    stream_description = (
+        "CUDA stream index." if parallelization == "cuda" else "Unused on OpenMP."
+    )
     cfc.register_CFunction(
         prefunc=prefunc,
         includes=includes,
@@ -164,8 +162,11 @@ def normal_observer_log_energy(
         {status_desc}
         @param[out] d_log_energy_bundle Per-ray $\ln|\alpha p^0|$ values.
         @param chunk_size Number of active rays in the bundle.
-        @param stream_idx CPU compatibility argument.
-        """.replace("{status_desc}", status_desc),
+        @param bundle_stride Distance between successive bundle components.
+        @param stream_idx {stream_description}
+        """.replace("{status_desc}", status_desc).replace(
+            "{stream_description}", stream_description
+        ),
         cfunc_type="void",
         name="normal_observer_log_energy",
         params=(
@@ -174,7 +175,7 @@ def normal_observer_log_energy(
             f"{status_arg}"
             "double *restrict d_log_energy_bundle, "
             "const int chunk_size, "
-            "const int stream_idx"
+            "const long int bundle_stride, const int stream_idx"
         ),
         include_CodeParameters_h=False,
         body=launch_code,

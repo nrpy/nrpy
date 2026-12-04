@@ -22,13 +22,23 @@ import nrpy.infrastructures.BHaH.BHaH_defines_h as Bdefines_h
 import nrpy.params as par
 
 
-def normalization_constraint(norm_expr: sp.Expr, PARTICLE: str) -> None:
+def normalization_constraint(
+    norm_expr: sp.Expr, PARTICLE: str, normalized_eom: bool = False
+) -> None:
     r"""
     Evaluate the C function and native kernel for normalization constraint evaluation.
 
-    :param norm_expr: The SymPy expression for the contraction $g_{\mu\nu} v^\mu v^\nu$.
+    :param norm_expr: SymPy expression for the trajectory normalization constraint.
     :param PARTICLE: The type of particle (e.g., photon or massive).
-    :raises ValueError: If the particle type is not supported.
+    :param normalized_eom: Use the normalized photon state $u, \Pi_i$.
+    :raises ValueError: If the particle type or normalized equation mode is unsupported.
+
+    >>> from unittest.mock import patch
+    >>> with patch.dict(cfc.CFunction_dict), patch.dict(par.glb_extras_dict, {"BHaH_defines": {}}):
+    ...     normalization_constraint(sp.Symbol("PiD1")**2, "photon", normalized_eom=True)
+    ...     generated = cfc.CFunction_dict["normalization_constraint_photon_normalized"].full_function
+    >>> "const double PiD1 = d_f_bundle[IDX_LOCAL(6, c, bundle_stride)]" in generated
+    True
     """
     if PARTICLE == "massive":
         vec_desc = r"4-velocity $u^\mu$"
@@ -41,6 +51,19 @@ def normalization_constraint(norm_expr: sp.Expr, PARTICLE: str) -> None:
 
     # Step 1: Select CUDA or OpenMP.
     parallelization = par.parval_from_str("parallelization")
+    name = f"normalization_constraint_{PARTICLE}"
+    vector_names = [f"vU{i}" for i in range(4)]
+    if normalized_eom:
+        if PARTICLE != "photon" or parallelization != "openmp":
+            raise ValueError(
+                "Normalized constraint evaluation requires OpenMP photons."
+            )
+        if not isinstance(norm_expr, sp.Expr):
+            raise ValueError("norm_expr must be a valid SymPy expression.")
+        name += "_normalized"
+        vector_names = ["u", "PiD0", "PiD1", "PiD2"]
+        expected_val = "1.0"
+        vec_desc = r"normalized photon momentum $\Pi_i$"
 
     norm_struct_def = r"""
     //==========================================
@@ -48,7 +71,7 @@ def normalization_constraint(norm_expr: sp.Expr, PARTICLE: str) -> None:
     //==========================================
     // Defines the physical normalization constraint evaluated along a trajectory.
     typedef struct {
-        double C;   // Scalar invariant $C = g_{\\mu\\nu} v^\\mu v^\\nu$.
+        double C;   // Trajectory normalization scalar.
     } normalization_constraint_t; // END STRUCT: normalization_constraint_t
     """
 
@@ -67,13 +90,14 @@ def normalization_constraint(norm_expr: sp.Expr, PARTICLE: str) -> None:
         math_kernel = math_kernel.replace("SIMD", "CUDA")
 
     # Define the C-kernel name string.
-    kernel_name = f"normalization_constraint_{PARTICLE}_kernel"
+    kernel_name = f"{name}_kernel"
 
     arg_dict = {
         "d_f_bundle": "const double *restrict",
         "d_metric_bundle": "const double *restrict",
         "d_norm_bundle": "normalization_constraint_t *restrict",
         "current_chunk_size": "const long int",
+        "bundle_stride": "const long int",
     }
 
     # Dynamically generate the unpacking logic based on the specific vector coordinates.
@@ -83,20 +107,18 @@ def normalization_constraint(norm_expr: sp.Expr, PARTICLE: str) -> None:
         "    //==========================================",
     ]
 
-    for i in range(4):
+    for i, component in enumerate(vector_names, start=4):
         preamble_lines.append(
-            f"    const double vU{i} = d_f_bundle[IDX_LOCAL({i+4}, c, BUNDLE_CAPACITY)]; // 4-vector component $v^{i}$ evaluated from memory."
+            f"    const double {component} = d_f_bundle[IDX_LOCAL({i}, c, bundle_stride)];"
         )
-        preamble_lines.append(
-            f"    (void)vU{i}; // Suppress unused variable warning for $v^{i}$."
-        )
+        preamble_lines.append(f"    (void){component};")
 
     # Map the metric tensor components.
     k = 0
     for i in range(4):
         for j in range(i, 4):
             preamble_lines.append(
-                f"    const double metric_g4DD{i}{j} = d_metric_bundle[IDX_LOCAL({k}, c, BUNDLE_CAPACITY)]; // Metric tensor component $g_{{{i}{j}}}$ evaluated from memory."
+                f"    const double metric_g4DD{i}{j} = d_metric_bundle[IDX_LOCAL({k}, c, bundle_stride)]; // Metric tensor component $g_{{{i}{j}}}$ evaluated from memory."
             )
             preamble_lines.append(
                 f"    (void)metric_g4DD{i}{j}; // Suppress unused variable warning for $g_{{{i}{j}}}$."
@@ -179,24 +201,27 @@ def normalization_constraint(norm_expr: sp.Expr, PARTICLE: str) -> None:
     # Variables strictly ordered immediately prior to registration
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h", "math.h"]
 
-    desc = rf""" Computes the normalization constraint for a batch of trajectories.
-    @param d_f_bundle The device pointer array containing the state vectors $f^\mu$.
-    @param d_metric_bundle The device pointer array containing the symmetric metric tensor $g_{{\mu\nu}}$.
-    @param d_norm_bundle The device array of diagnostic constraint structures to be populated.
+    stream_description = (
+        "CUDA stream index." if parallelization == "cuda" else "Unused on OpenMP."
+    )
+    desc = rf"""Computes the normalization constraint for a batch of trajectories.
+    @param[in] d_f_bundle Input photon or particle state array.
+    @param[in] d_metric_bundle Input array of symmetric covariant metric components $g_{{\mu\nu}}$.
+    @param[out] d_norm_bundle Output normalization residuals.
     @param current_chunk_size Number of active trajectories in this ray chunk.
+    @param bundle_stride Distance between successive array components.
+    @param stream_idx {stream_description}
 
     Expected Value: {expected_val} for {vec_desc}."""
 
     cfunc_type = "void"
-
-    name = f"normalization_constraint_{PARTICLE}"
 
     params = (
         "const double *restrict d_f_bundle, "
         "const double *restrict d_metric_bundle, "
         "normalization_constraint_t *restrict d_norm_bundle, "
         "const long int current_chunk_size, "
-        "const int stream_idx"
+        "const long int bundle_stride, const int stream_idx"
     )
 
     include_CodeParameters_h = False

@@ -98,9 +98,9 @@ def calculate_ode_rhs_massive(
     pre-computed Christoffel symbols $\Gamma^\mu_{\alpha\beta}$. Thread-local arrays
     organize intermediate values during the calculation.
 
-    @param f_local Local state vector $[t, x, y, z, u^t, u^x, u^y, u^z]$.
-    @param Gamma_local Thread-local flattened Christoffel symbol array $\Gamma^\mu_{\alpha\beta}$.
-    @param k_local The computed derivatives $dx^\mu/d\tau$ and $du^\mu/d\tau$ stored in thread-local format."""
+    @param[in] f_local Local state vector $[t, x, y, z, u^t, u^x, u^y, u^z]$.
+    @param[in] Gamma_local Thread-local flattened Christoffel symbol array $\Gamma^\mu_{\alpha\beta}$.
+    @param[out] k_local The computed derivatives $dx^\mu/d\tau$ and $du^\mu/d\tau$ stored in thread-local format."""
 
     cfunc_type = "BHAH_HD_INLINE void"
 

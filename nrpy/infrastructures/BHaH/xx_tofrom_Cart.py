@@ -13,7 +13,7 @@ from inspect import currentframe as cfr
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import FrameType as FT
-from typing import Dict, List, Set, Tuple, Union, cast
+from typing import Callable, Dict, List, Set, Tuple, Union, cast
 
 import sympy as sp
 
@@ -335,26 +335,26 @@ def _remove_c_includes(c_source: str) -> str:
     )
 
 
-def _run_generalrfm_fisheye_inverse_roundtrip_check(real_type: str) -> None:
+def _run_generalrfm_fisheye_inverse_roundtrip_check(
+    real_type: str,
+    register_generalrfm_inverse: Callable[[str], Union[None, pcg.NRPyEnv_type]],
+) -> None:
     """
     Compile and run a semantic round-trip check for the GeneralRFM fisheye inverse.
 
     :param real_type: C floating-point type to use for `REAL`; must be `float` or `double`.
+    :param register_generalrfm_inverse: Function that registers the GeneralRFM inverse.
     :raises ValueError: If `real_type` is unsupported.
     :raises RuntimeError: If the generated C test program fails to compile or run.
     """
     if real_type not in {"float", "double"}:
         raise ValueError("real_type must be 'float' or 'double'.")
 
-    from nrpy.infrastructures.BHaH.generalrfm_cart_to_xx import (
-        register_CFunction_generalrfm_Cart_to_xx,
-    )
-
     par.set_parval_from_str("parallelization", "openmp")
     cfc.CFunction_dict.clear()
     with contextlib.redirect_stdout(io.StringIO()):
         _ = register_CFunction_xx_to_Cart("GeneralRFM_fisheyeN2")
-        _ = register_CFunction_generalrfm_Cart_to_xx("GeneralRFM_fisheyeN2")
+        _ = register_generalrfm_inverse("GeneralRFM_fisheyeN2")
         _ = register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
             "GeneralRFM_fisheyeN2"
         )
@@ -498,6 +498,7 @@ def register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
     relative_to: str = "local_grid_center",
     gridding_approach: str = "independent grid(s)",
     use_numerical_spacetime_nghosts: bool = False,
+    enable_numerical_cuda: bool = False,
 ) -> Union[None, pcg.NRPyEnv_type]:
     """
     Construct and register a C function that maps Cartesian coordinates to xx and finds the nearest grid indices.
@@ -512,6 +513,7 @@ def register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
                         (default) or "global_grid_center".
     :param gridding_approach: Choices: "independent grid(s)" (default) or "multipatch".
     :param use_numerical_spacetime_nghosts: Use the numerical file's ghost-zone count for nearest grid indices.
+    :param enable_numerical_cuda: Compile the numerical photon inverse on host and device.
     :raises ValueError: If `gridding_approach` is invalid, a GeneralRFM provider is
                         unsupported or missing, or GeneralRFM conversion is requested
                         with CUDA parallelization.
@@ -552,8 +554,11 @@ def register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
     Setting up reference_metric[UWedgeHSinhSph]...
     Setting up reference_metric[RingHoleySinhSpherical]...
     Setting up reference_metric[HoleySinhSpherical]...
-    >>> _run_generalrfm_fisheye_inverse_roundtrip_check("float")
-    >>> _run_generalrfm_fisheye_inverse_roundtrip_check("double")
+    >>> from nrpy.infrastructures.BHaH.generalrfm_cart_to_xx import (
+    ...     register_CFunction_generalrfm_Cart_to_xx,
+    ... )
+    >>> _run_generalrfm_fisheye_inverse_roundtrip_check("float", register_CFunction_generalrfm_Cart_to_xx)
+    >>> _run_generalrfm_fisheye_inverse_roundtrip_check("double", register_CFunction_generalrfm_Cart_to_xx)
     >>> for parallelization in supported_Parallelizations:
     ...    par.set_parval_from_str("parallelization", parallelization)
     ...    cfc.CFunction_dict.clear()
@@ -633,6 +638,8 @@ def register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
     )
     params = "const params_struct *restrict params, const REAL xCart[3], REAL xx[3], int Cart_to_i0i1i2[3]"
     cfunc_decorators = "__host__ __device__" if parallelization == "cuda" else ""
+    if enable_numerical_cuda:
+        cfunc_decorators = "NUMERICAL_GEOMETRY_HD"
 
     desc = "Given Cartesian point (x,y,z), this function "
     if gridding_approach == "multipatch":
@@ -723,9 +730,7 @@ def register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
 
         core_body_list.append("""
   // Next perform safeguarded Newton-Raphson iterations as needed:
-  const REAL F_OF_XX_TOLERANCE = 1e-12;  // Tolerance of function for which we're finding the root.
-  const int ITER_MAX = 100;
-  int iter;
+  const int ITER_MAX = 128;
 """)
         for i in range(3):
             if rfm_obj.NewtonRaphson_f_of_xx[i] != sp.sympify(0):
@@ -748,65 +753,63 @@ def register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
                 core_body_list.append(f"""
   {{
   int tolerance_has_been_met = 0;
-  iter = 0;
   REAL xx{i}_lo = params->xxmin{i};
   REAL xx{i}_hi = params->xxmax{i};
   REAL xx{i} = xx{i}_lo;
-  REAL f_of_xx{i}, fprime_of_xx{i};
+  REAL f_of_xx{i}_lo = 0.0, f_of_xx{i}_hi = 0.0;
+  // Evaluate both bracket endpoints before the Newton iterations.
+  for (int iter = -2; iter < ITER_MAX; ++iter) {{
+    REAL f_of_xx{i}, fprime_of_xx{i};
 
-  {{
+    {{
 {nr_codegen_output}
-  }} // END BLOCK: lower endpoint residual
-  REAL f_of_xx{i}_lo = f_of_xx{i};
+    }} // END BLOCK: coordinate map residual and derivative
+    if (!isfinite(f_of_xx{i}))
+      break;
+    if (f_of_xx{i} == (REAL)0.0) {{
+      tolerance_has_been_met = 1;
+      break;
+    }} // END IF: exact root
+    if (iter == -2) {{
+      f_of_xx{i}_lo = f_of_xx{i};
+      xx{i} = xx{i}_hi;
+      continue;
+    }} // END IF: lower endpoint evaluated
+    if (iter == -1) {{
+      f_of_xx{i}_hi = f_of_xx{i};
+      if ((f_of_xx{i}_lo < 0.0) == (f_of_xx{i}_hi < 0.0))
+        break;
+    }} // END IF: upper endpoint evaluated
+    else if ((f_of_xx{i}_lo < 0.0) == (f_of_xx{i} < 0.0)) {{
+      xx{i}_lo = xx{i};
+      f_of_xx{i}_lo = f_of_xx{i};
+    }} // END ELSE IF: replace lower endpoint
+    else {{
+      xx{i}_hi = xx{i};
+      f_of_xx{i}_hi = f_of_xx{i};
+    }} // END ELSE: replace upper endpoint
 
-  xx{i} = xx{i}_hi;
-
-  {{
-{nr_codegen_output}
-  }} // END BLOCK: upper endpoint residual
-  REAL f_of_xx{i}_hi = f_of_xx{i};
-
-  if(fabs(f_of_xx{i}_lo) <= F_OF_XX_TOLERANCE) {{
-    xx{i} = xx{i}_lo;
-    tolerance_has_been_met = 1;
-  }} // END IF: lower coordinate is inverse root
-  else if(fabs(f_of_xx{i}_hi) <= F_OF_XX_TOLERANCE) {{
-    xx{i} = xx{i}_hi;
-    tolerance_has_been_met = 1;
-  }} // END ELSE IF: upper coordinate is inverse root
-  else {{
-    xx{i} = (REAL)0.5 * (xx{i}_lo + xx{i}_hi);
-    while(iter < ITER_MAX && !tolerance_has_been_met) {{
-
-      {{
-{nr_codegen_output}
-      }} // END BLOCK: Newton residual
-      if(fabs(f_of_xx{i}) <= F_OF_XX_TOLERANCE) {{
+    const REAL midpoint = xx{i}_lo + (REAL)0.5 * (xx{i}_hi - xx{i}_lo);
+    if (midpoint == xx{i}_lo || midpoint == xx{i}_hi) {{
+      // The sign change lies between adjacent logical coordinates.
+      xx{i} = fabs(f_of_xx{i}_lo) <= fabs(f_of_xx{i}_hi) ? xx{i}_lo : xx{i}_hi;
+      tolerance_has_been_met = 1;
+      break;
+    }} // END IF: bracket resolved to the precision of REAL
+    if (iter >= 0 && isfinite(fprime_of_xx{i}) && fprime_of_xx{i} != (REAL)0.0) {{
+      const REAL newton = xx{i} - f_of_xx{i} / fprime_of_xx{i};
+      if (newton == xx{i}) {{
+        // The Newton correction is below the precision of the logical coordinate.
         tolerance_has_been_met = 1;
-      }} // END IF: Newton iterate is inverse root
-      else {{
-        if((f_of_xx{i}_lo < (REAL)0.0 && f_of_xx{i} < (REAL)0.0) ||
-           (f_of_xx{i}_lo > (REAL)0.0 && f_of_xx{i} > (REAL)0.0)) {{
-          xx{i}_lo = xx{i};
-          f_of_xx{i}_lo = f_of_xx{i};
-        }} // END IF: root lies above current iterate
-        else {{
-          xx{i}_hi = xx{i};
-          f_of_xx{i}_hi = f_of_xx{i};
-        }} // END ELSE: root lies below current iterate
-
-        REAL xx{i}_trial = (REAL)0.5 * (xx{i}_lo + xx{i}_hi);
-        if(fprime_of_xx{i} != (REAL)0.0) {{
-          const REAL xx{i}_newton = xx{i} - f_of_xx{i} / fprime_of_xx{i};
-          if(xx{i}_newton > xx{i}_lo && xx{i}_newton < xx{i}_hi)
-            xx{i}_trial = xx{i}_newton;
-        }} // END IF: Newton proposal has derivative
-
-        xx{i} = xx{i}_trial;
-      }} // END ELSE: update bracket and select trial
-      iter++;
-    }} // END WHILE: safeguarded Newton iterations for xx{i}
-  }} // END ELSE: safeguarded Newton-Raphson with bisection fallback
+        break;
+      }} // END IF: converged in logical coordinates
+      if (newton > xx{i}_lo && newton < xx{i}_hi) {{
+        xx{i} = newton;
+        continue;
+      }} // END IF: Newton step stays inside the bracket
+    }} // END IF: attempt a Newton step
+    xx{i} = midpoint;
+  }} // END LOOP: safeguarded Newton iterations for xx{i}
   if(!tolerance_has_been_met) {{
 #ifdef __CUDA_ARCH__
     printf("ERROR: safeguarded Newton-Raphson failed for {CoordSystem}: xx{i}=%.15e, x,y,z = %.15e %.15e %.15e\\n",

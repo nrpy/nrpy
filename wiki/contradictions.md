@@ -8,7 +8,7 @@ Active source discrepancies and unreconciled drift are tracked below. Recording 
 
 - Follow [KB Rules](SCHEMA.md#contradiction-rules): keep only `contested` and `stale` claims in `## Register`, paired with `### CONTR-XXXX` subsections and inline markers (`Claim status: contested; contradiction: CONTR-0001.` or `stale`) on every affected leaf.
 - Look up one entry with `rg -n -F '| CONTR-0014 |' wiki/contradictions.md` and read its `### CONTR-XXXX` subsection.
-- Retire resolved entries in the resolving commit once affected leaves are reconciled and all `#contr-*` links are removed. Retired IDs: CONTR-0002, CONTR-0004, CONTR-0005, CONTR-0006, CONTR-0007, CONTR-0008 to CONTR-0011, CONTR-0013, CONTR-0016, CONTR-0017, CONTR-0018, CONTR-0023.
+- Retire resolved entries in the resolving commit once affected leaves are reconciled and all `#contr-*` links are removed. Append each ID on its own line in [retired-contradiction-ids.txt](retired-contradiction-ids.txt).
 
 ## Register
 

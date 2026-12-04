@@ -37,7 +37,7 @@
  * @param[in] g4dd_slices Flat per-slice metric components in kernel order.
  * @param[in] geometry_slices Flat per-slice metric derivatives or Christoffel
  * components in the selected method's storage order.
- * @param[in] t_target Target physical coordinate time.
+ * @param t_target Target physical coordinate time.
  * @param[out] g4dd_out Final interpolated metric components.
  * @param[out] rhs_geometry_out Final metric-derivative or Christoffel bundle.
  * @return `TEMPORAL_LAGRANGE_INTERP_SUCCESS` on success, or
@@ -137,7 +137,7 @@ int temporal_lagrange_interpolation(const commondata_struct *restrict commondata
     // The value basis sums to one, so its derivatives sum to zero.
     // Avoid subtracting two large reciprocals at the nearest node.
     coeff_dt_normalized[nearest_node] = -other_derivative_sum;
-  } // END ELSE: target time required a full
+  } // END ELSE: evaluate full temporal stencil
 
   // Step 2: Interpolate each metric component and differentiate the same
   // temporal reconstruction with respect to physical coordinate time.

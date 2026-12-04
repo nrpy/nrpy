@@ -40,8 +40,6 @@ class AnalyticSpacetimes:
     g4DD: List[List[sp.Expr]]
     xx: List[sp.Symbol]
     inertial_coordinates: List[sp.Expr]
-    inertial_xx: List[sp.Symbol]
-    computational_coordinates_from_inertial: List[sp.Expr]
     flat_a: sp.Expr
     flat_b: sp.Expr
     flat_psi: sp.Expr
@@ -78,7 +76,7 @@ class AnalyticSpacetimes:
             self.g4DD, self.xx = g4DD, xx
         elif self.spacetime_name == "Minkowski_TimeDependentAxisymmetric_Cartesian":
             # Pull back the inertial flat metric through the time-dependent
-            # scale, rotation, and twist map. The inverse maps photon positions.
+            # scale, rotation, and twist map.
             t, x, y, z = sp.symbols("t x y z", real=True)
             self.xx = [t, x, y, z]
             parameter_defaults = (
@@ -122,19 +120,6 @@ class AnalyticSpacetimes:
                 a * (x * sin_psi + y * cos_psi),
                 b * z,
             ]
-            T, X, Y, Z = sp.symbols("T X Y Z", real=True)
-            self.inertial_xx = [T, X, Y, Z]
-            z_from_inertial = Z / b.subs(t, T)
-            psi_from_inertial = Omega.subs(t, T) + kappa.subs(t, T) * z_from_inertial
-            self.computational_coordinates_from_inertial = [
-                T,
-                (X * sp.cos(psi_from_inertial) + Y * sp.sin(psi_from_inertial))
-                / a.subs(t, T),
-                (-X * sp.sin(psi_from_inertial) + Y * sp.cos(psi_from_inertial))
-                / a.subs(t, T),
-                z_from_inertial,
-            ]
-
             jacobian = [
                 [sp.diff(inertial_coordinate, coordinate) for coordinate in self.xx]
                 for inertial_coordinate in self.inertial_coordinates

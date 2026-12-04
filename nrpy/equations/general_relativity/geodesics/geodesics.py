@@ -12,7 +12,7 @@ Author: Dalton J. Moone
 
 # Step 0.a: Import standard Python modules.
 import logging
-from typing import Dict, List, Optional, Tuple, cast
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple, cast
 
 # Step 0.b: Import third-party modules
 import sympy as sp
@@ -23,6 +23,9 @@ import nrpy.indexedexp as ixp
 from nrpy.equations.general_relativity.geodesics.analytic_spacetimes import (
     Analytic_Spacetimes,
 )
+
+if TYPE_CHECKING:
+    from nrpy.reference_metric import ReferenceMetric
 
 
 class GeodesicEquations:
@@ -284,7 +287,8 @@ class GeodesicEquations:
         solutions = [sol1, sol2]
         return cast(sp.Expr, solutions[1])
 
-    def geodesic_eom_rhs_photon_christoffel(self) -> List[sp.Expr]:
+    @staticmethod
+    def geodesic_eom_rhs_photon_christoffel() -> List[sp.Expr]:
         r"""
         Generate the symbolic right-hand-side for the 9 photon geodesic ODEs.
 
@@ -359,7 +363,8 @@ class GeodesicEquations:
 
         return pos_rhs + mom_rhs + path_len_rhs
 
-    def geodesic_eom_rhs_photon(self) -> List[sp.Expr]:
+    @staticmethod
+    def geodesic_eom_rhs_photon() -> List[sp.Expr]:
         r"""
         Generate the symbolic right-hand-side for the 9 photon geodesic ODEs.
 
@@ -444,7 +449,8 @@ class GeodesicEquations:
 
         return pos_rhs + mom_rhs + path_len_rhs
 
-    def geodesic_eom_rhs_photon_normalized_christoffel(self) -> List[sp.Expr]:
+    @staticmethod
+    def geodesic_eom_rhs_photon_normalized_christoffel() -> List[sp.Expr]:
         r"""
         Generate normalized photon equations from four-Christoffel symbols.
 
@@ -572,7 +578,8 @@ class GeodesicEquations:
         path_len_rhs = [alpha]
         return lambda_rhs + pos_rhs + u_rhs + list(Pi_rhs) + path_len_rhs
 
-    def geodesic_eom_rhs_photon_normalized(self) -> List[sp.Expr]:
+    @staticmethod
+    def geodesic_eom_rhs_photon_normalized() -> List[sp.Expr]:
         r"""
         Generate the normalized 9-component photon RHS used by the numerical build.
 
@@ -751,7 +758,8 @@ class GeodesicEquations:
 
         return lambda_rhs + pos_rhs + u_rhs + Pi_rhs + path_len_rhs
 
-    def normalization_constraint_photon_normalized(self) -> sp.Expr:
+    @staticmethod
+    def normalization_constraint_photon_normalized() -> sp.Expr:
         r"""
         Generate the normalized photon null constraint from the four-metric.
 
@@ -881,9 +889,7 @@ class GeodesicEquations:
         and not the affine parameter.
 
         The numerical reverse-ray integrator evolves the past-directed outward
-        vector ``k^mu = -p^mu``.  That sign choice is documented in
-        :meth:`photon_observer_ray_past_directed_tetrad_coefficients` and must be
-        kept consistent with the state initialization and evolution code.
+        vector ``k^mu = -p^mu`` in the observer-tetrad initializer.
 
         ``w_cam`` and ``h_cam`` are symbolic rightward and upward camera
         offsets.  The numerical initializer supplies their pixel-dependent
@@ -916,57 +922,7 @@ class GeodesicEquations:
         return cast(sp.Expr, C), cast(sp.Expr, q)
 
     @staticmethod
-    def photon_observer_ray_past_directed_tetrad_coefficients() -> List[sp.Expr]:
-        r"""
-        Generate coefficients for the past-directed outward observer ray.
-
-        The future-directed vector used in the observer construction is
-
-        ``p^mu = q (C e_0^mu - e_1^mu - h_cam e_2^mu - w_cam e_3^mu)``.
-
-        Reverse ray tracing starts at the observer and integrates outward into
-        the past.  It therefore evolves ``k^mu = -p^mu``:
-
-        ``k^mu = -q C e_0^mu + q e_1^mu + q h_cam e_2^mu + q w_cam e_3^mu``.
-
-        With unit observer-frame energy, ``q C = 1``.  In tetrad ordering
-        ``(e_0, e_1, e_2, e_3)``, the coefficients are therefore
-
-        ``(-1, 1/C, h_cam/C, w_cam/C)``.
-
-        The central ray has ``w_cam = h_cam = 0`` and becomes
-
-        ``k^mu = -e_0^mu + e_1^mu``.
-
-        For this past-directed convention,
-
-        ``g_mu_nu e_0^mu k^nu = +1`` and
-        ``-g_mu_nu e_0^mu k^nu = -1``.
-
-        Thus the signed observer energy is negative, while its magnitude is
-        one.  This is intentional and distinguishes the past-directed state
-        from the future-directed momentum in the paper.
-
-        :return: Four symbolic coefficients multiplying ``(e_0, e_1, e_2, e_3)``.
-        """
-        # Step 1: Reuse the canonical C and q expressions so this method cannot
-        # drift from the unit-energy normalization defined above.
-        C, q = GeodesicEquations.photon_observer_ray_C_and_q()
-
-        # Step 2: Declare the same screen offsets used by the C and q helper.
-        # SymPy symbols with the same name and assumptions represent the same
-        # symbolic quantities, allowing q*h_cam and q*w_cam to combine correctly.
-        w_cam = sp.Symbol("w_cam", real=True)
-        h_cam = sp.Symbol("h_cam", real=True)
-
-        # Step 3: Negate the future-directed tetrad vector.  The e_0 coefficient
-        # is written as -q*C to expose its origin; with q=1/C it evaluates to
-        # -1.  Remaining coefficients preserve the pixel-dependent camera offsets.
-        past_directed_coefficients = [-q * C, q, q * h_cam, q * w_cam]
-
-        return past_directed_coefficients
-
-    def normalization_constraint(self) -> sp.Expr:
+    def normalization_constraint() -> sp.Expr:
         r"""
         Generate the symbolic expression for the metric normalization constraint.
 
@@ -1129,58 +1085,20 @@ class GeodesicEquations:
 
         # Step 1.b: Import the BSSN and reference-metric helpers lazily so
         #           analytic-only users do not pull in the full BSSN stack at import time.
-        # pylint: disable-next=import-outside-toplevel,redefined-outer-name
-        import nrpy.reference_metric as refmetric
-
         # pylint: disable-next=import-outside-toplevel
         from nrpy.equations.general_relativity.g4munu_conversions import (
             BSSN_to_g4DD,
         )
 
-        if bssn_coord_system not in refmetric.supported_CoordSystems:
-            raise ValueError(
-                f"Unsupported CoordSystem '{bssn_coord_system}'. "
-                f"Supported coordinate systems: {refmetric.supported_CoordSystems}"
-            )
-
+        _, K4UD = GeodesicEquations._bssn_basis_inverse_jacobian(
+            bssn_coord_system, target_basis, enable_bssn_rfm_precompute
+        )
         # Step 2: Construct the source-basis four-metric g_{ab} directly from
         #         the BSSN variables native to the requested grid basis.
         grid_g4DD = BSSN_to_g4DD(
             CoordSystem=bssn_coord_system,
             enable_rfm_precompute=enable_bssn_rfm_precompute,
         )
-
-        # Step 3: Fetch the matching ReferenceMetric object so the spatial
-        #         basis transformation uses the same coordinate model as the
-        #         underlying BSSN quantities.
-        coord_system_key = bssn_coord_system + (
-            "_rfm_precompute" if enable_bssn_rfm_precompute else ""
-        )
-        rfm = refmetric.reference_metric[coord_system_key]
-        if len(rfm.xx) != 3:
-            raise ValueError(
-                "ReferenceMetric coordinates are inconsistent with 3D space."
-            )
-
-        # Step 4: Select the canonical inverse spatial Jacobian
-        #         K^j_i = partial u^j / partial x^i for the requested target basis.
-        #         Since g_{mu nu} is a covariant tensor, the forward Jacobian and
-        #         its derivatives are not needed.
-        if target_basis == "Cartesian":
-            spatial_K3UD = rfm.Jac_dUrfm_dDCartUD
-        else:
-            spatial_K3UD = rfm.Jac_dUrfm_dDSphUD
-
-        # Step 5: Lift the time-independent inverse spatial Jacobian into the
-        #         4D map x^0 = u^0, x^i = X^i(u^j). Thus K^0_0 = 1 and all
-        #         mixed time-space entries vanish.
-        K4UD = ixp.zerorank2(dimension=4)
-        K4UD[0][0] = sp.sympify(1)
-        for spatial_grid_index in range(3):
-            for spatial_target_index in range(3):
-                K4UD[spatial_grid_index + 1][spatial_target_index + 1] = spatial_K3UD[
-                    spatial_grid_index
-                ][spatial_target_index]
 
         # Step 6: Apply the covariant tensor transformation law:
         #         g'_{mu nu} = K^a_mu K^b_nu g_{ab}.
@@ -1228,23 +1146,49 @@ class GeodesicEquations:
 
         # Step 1: Import the BSSN helper lazily for analytic-spacetime users.
         # pylint: disable-next=import-outside-toplevel
-        import nrpy.reference_metric as refmetric
-
-        # pylint: disable-next=import-outside-toplevel
         from nrpy.equations.general_relativity.BSSN_to_g4Christoffel import (
             BSSN_to_g4Christoffel,
         )
+
+        _, K4UD = GeodesicEquations._bssn_basis_inverse_jacobian(
+            bssn_coord_system, target_basis, enable_bssn_rfm_precompute
+        )
+        bssn_to_g4christoffel = BSSN_to_g4Christoffel(
+            CoordSystem=bssn_coord_system,
+            enable_rfm_precompute=enable_bssn_rfm_precompute,
+        )
+
+        grid_g4DD_dt = [
+            [bssn_to_g4christoffel.g4DD_dD[a][b][0] for b in range(4)] for a in range(4)
+        ]
+        return GeodesicEquations._transform_covariant_metric_from_grid_basis_data(
+            grid_g4DD=grid_g4DD_dt, K4UD=K4UD
+        )
+
+    @staticmethod
+    def _bssn_basis_inverse_jacobian(
+        bssn_coord_system: str,
+        target_basis: Literal["Cartesian", "Spherical"],
+        enable_bssn_rfm_precompute: bool,
+    ) -> Tuple["ReferenceMetric", List[List[sp.Expr]]]:
+        """
+        Return the BSSN reference metric and the inverse spacetime Jacobian.
+
+        :param bssn_coord_system: BSSN grid coordinate system.
+        :param target_basis: Coordinates in which the geometry will be written.
+        :param enable_bssn_rfm_precompute: Whether the BSSN grid uses precomputed factors.
+        :return: Reference metric and inverse Jacobian from the target to the grid.
+        :raises ValueError: If the grid coordinates are unsupported or not three-dimensional.
+        """
+        # Keep reference-metric setup out of analytic-only imports.
+        # pylint: disable-next=import-outside-toplevel
+        import nrpy.reference_metric as refmetric
 
         if bssn_coord_system not in refmetric.supported_CoordSystems:
             raise ValueError(
                 f"Unsupported CoordSystem '{bssn_coord_system}'. "
                 f"Supported coordinate systems: {refmetric.supported_CoordSystems}"
             )
-
-        bssn_to_g4christoffel = BSSN_to_g4Christoffel(
-            CoordSystem=bssn_coord_system,
-            enable_rfm_precompute=enable_bssn_rfm_precompute,
-        )
         coord_system_key = bssn_coord_system + (
             "_rfm_precompute" if enable_bssn_rfm_precompute else ""
         )
@@ -1254,8 +1198,6 @@ class GeodesicEquations:
                 "ReferenceMetric coordinates are inconsistent with 3D space."
             )
 
-        # Step 2: Select the inverse spatial Jacobian from target coordinates to
-        #         the BSSN grid coordinates.
         spatial_K3UD = (
             rfm.Jac_dUrfm_dDCartUD
             if target_basis == "Cartesian"
@@ -1263,28 +1205,10 @@ class GeodesicEquations:
         )
         K4UD = ixp.zerorank2(dimension=4)
         K4UD[0][0] = sp.sympify(1)
-        for spatial_grid_index in range(3):
-            for spatial_target_index in range(3):
-                K4UD[spatial_grid_index + 1][spatial_target_index + 1] = spatial_K3UD[
-                    spatial_grid_index
-                ][spatial_target_index]
-
-        # Step 3: Transform the source coordinate-time derivative with the two
-        #         inverse-Jacobian factors belonging to its metric indices.
-        target_g4DD_dt = ixp.zerorank2(dimension=4)
-        for mu in range(4):
-            for nu in range(mu, 4):
-                term = sp.sympify(0)
-                for grid_a in range(4):
-                    for grid_b in range(4):
-                        term += (
-                            K4UD[grid_a][mu]
-                            * K4UD[grid_b][nu]
-                            * bssn_to_g4christoffel.g4DD_dD[grid_a][grid_b][0]
-                        )
-                target_g4DD_dt[mu][nu] = term
-                target_g4DD_dt[nu][mu] = term
-        return target_g4DD_dt
+        for a in range(3):
+            for i in range(3):
+                K4UD[a + 1][i + 1] = spatial_K3UD[a][i]
+        return rfm, K4UD
 
     @staticmethod
     def _transform_covariant_metric_from_grid_basis_data(
@@ -1404,52 +1328,31 @@ class GeodesicEquations:
 
         # Step 1: Import the BSSN and reference-metric helpers lazily.
         # pylint: disable-next=import-outside-toplevel
-        import nrpy.reference_metric as refmetric
-
-        # pylint: disable-next=import-outside-toplevel
         from nrpy.equations.general_relativity.BSSN_to_g4Christoffel import (
             BSSN_to_g4Christoffel,
         )
 
-        if bssn_coord_system not in refmetric.supported_CoordSystems:
-            raise ValueError(
-                f"Unsupported CoordSystem '{bssn_coord_system}'. "
-                f"Supported coordinate systems: {refmetric.supported_CoordSystems}"
-            )
-
+        rfm, K4UD = GeodesicEquations._bssn_basis_inverse_jacobian(
+            bssn_coord_system, target_basis, enable_bssn_rfm_precompute
+        )
         bssn_to_g4christoffel = BSSN_to_g4Christoffel(
             CoordSystem=bssn_coord_system,
             enable_rfm_precompute=enable_bssn_rfm_precompute,
         )
-        coord_system_key = bssn_coord_system + (
-            "_rfm_precompute" if enable_bssn_rfm_precompute else ""
+
+        # Lift the forward spatial Jacobian into four dimensions.
+        spatial_J4UD = (
+            rfm.Jac_dUCart_dDrfmUD
+            if target_basis == "Cartesian"
+            else rfm.Jac_dUSph_dDrfmUD
         )
-        rfm = refmetric.reference_metric[coord_system_key]
-        if len(rfm.xx) != 3:
-            raise ValueError(
-                "ReferenceMetric coordinates are inconsistent with 3D space."
-            )
-
-        # Step 2: Lift the time-independent spatial Jacobian into four dimensions.
-        if target_basis == "Cartesian":
-            spatial_J4UD = rfm.Jac_dUCart_dDrfmUD
-            spatial_K4UD = rfm.Jac_dUrfm_dDCartUD
-        else:
-            spatial_J4UD = rfm.Jac_dUSph_dDrfmUD
-            spatial_K4UD = rfm.Jac_dUrfm_dDSphUD
-
         J4UD = ixp.zerorank2(dimension=4)
-        K4UD = ixp.zerorank2(dimension=4)
         J4UD[0][0] = sp.sympify(1)
-        K4UD[0][0] = sp.sympify(1)
         for spatial_target_index in range(3):
             for spatial_grid_index in range(3):
                 J4UD[spatial_target_index + 1][spatial_grid_index + 1] = spatial_J4UD[
                     spatial_target_index
                 ][spatial_grid_index]
-                K4UD[spatial_grid_index + 1][spatial_target_index + 1] = spatial_K4UD[
-                    spatial_grid_index
-                ][spatial_target_index]
 
         # Step 3: Build the Hessian of the lifted spatial map.
         J4UD_dD = ixp.zerorank3(dimension=4)
@@ -1494,8 +1397,6 @@ class GeodesicEquations:
                     Gamma4UDD_recipe[alpha][nu][mu] = term
         return Gamma4UDD_recipe
 
-
-_GAMMA4UDD_METRIC_RECIPE = GeodesicEquations.symbolic_numerical_christoffel_recipe()
 
 symbolic_g4DD_recipe_from_bssn_grid_basis = (
     GeodesicEquations.symbolic_g4DD_recipe_from_bssn_grid_basis

@@ -1,4 +1,4 @@
-# infrastructures/BHaH/general_relativity/geodesics/photon/main_batch.py
+# nrpy/infrastructures/BHaH/general_relativity/geodesics/photon/main_batch.py
 """
 Generate the main() C function for tiled photon geodesic integration.
 
@@ -18,7 +18,12 @@ Author: Dalton J. Moone
 import logging
 
 import nrpy.c_function as cfc
-import nrpy.params as par
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.handle_terminal_plane_intersection import (
+    register_photon_plane_validation,
+)
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.set_initial_conditions_kernel import (
+    register_photon_tile_counts,
+)
 
 # Configure logging to adhere to static analysis and project standards
 logging.basicConfig(level=logging.INFO)
@@ -81,19 +86,6 @@ def main(
             "batch_integrator_analytical(&commondata, num_rays, scan_density_height, results_buffer, "
             "non_terminal_crossings_path, terminal_crossings_path);"
         )
-    analytical_plane_Lz_absence = (
-        ""
-        if integrator_mode == "Numerical"
-        else """
-            // Analytical batches do not evaluate axial angular momentum at
-            // the refined nonterminal plane crossing.
-            for (long int i = 0; i < num_rays; ++i) {
-                results_buffer[i].non_terminal_plane_Lz = NAN;
-                results_buffer[i].non_terminal_plane_Lz_time = NAN;
-                results_buffer[i].non_terminal_plane_signed_distance = NAN;
-            }
-"""
-    )
     numerical_startup_validation = (
         """
     if (time_window_manager_numerical_validate_batch_startup_from_bin(&commondata) !=
@@ -138,8 +130,7 @@ def main(
         """
             char norm_abs_bin_name[256];
             char puncture_bin_name[256];
-            if (commondata.apparent_horizon_bin_path[0] != '\\0' ||
-                commondata.puncture_diagnostics_dir[0] != '\\0') {
+            if (commondata.apparent_horizon_bin_path[0] != '\\0') {
                 snprintf(puncture_bin_name, sizeof(puncture_bin_name),
                          "light_blueprint_puncture_%02d_%02d.bin", tx, ty);
             } else {
@@ -258,17 +249,8 @@ def main(
 
     # Step 1: Register pure angular-grid tiling parameters. Physical plane
     # parameters belong to the initializer and event handlers, not to tiling.
-    par.register_CodeParameter(
-        "int", __name__, "tiles_width", 1, commondata=True, add_to_parfile=True
-    )
-    par.register_CodeParameter(
-        "int",
-        __name__,
-        "tiles_height",
-        1,
-        commondata=True,
-        add_to_parfile=True,
-    )
+    register_photon_tile_counts(add_to_parfile=True)
+    register_photon_plane_validation()
     includes = [
         "BHaH_defines.h",
         "BHaH_function_prototypes.h",
@@ -315,63 +297,7 @@ def main(
 {numerical_startup_validation}
 
     // Validate each enabled plane after reading the parameter file.
-    const bool plane_enabled[2] = {{
-        commondata.non_terminal_plane_enabled,
-        commondata.terminal_plane_enabled
-    }};
-    const char *plane_name[2] = {{"nonterminal", "terminal"}};
-    const double plane_normal[2][3] = {{
-        {{commondata.non_terminal_plane_normal_x,
-          commondata.non_terminal_plane_normal_y,
-          commondata.non_terminal_plane_normal_z}},
-        {{commondata.terminal_plane_normal_x,
-          commondata.terminal_plane_normal_y,
-          commondata.terminal_plane_normal_z}}
-    }};
-    const double plane_up[2][3] = {{
-        {{commondata.non_terminal_plane_up_x,
-          commondata.non_terminal_plane_up_y,
-          commondata.non_terminal_plane_up_z}},
-        {{commondata.terminal_plane_up_x,
-          commondata.terminal_plane_up_y,
-          commondata.terminal_plane_up_z}}
-    }};
-    for (int plane = 0; plane < 2; ++plane) {{
-        if (!plane_enabled[plane]) continue;
-        const double nx = plane_normal[plane][0];
-        const double ny = plane_normal[plane][1];
-        const double nz = plane_normal[plane][2];
-        const double ux = plane_up[plane][0];
-        const double uy = plane_up[plane][1];
-        const double uz = plane_up[plane][2];
-        const double normal_mag = sqrt(nx * nx + ny * ny + nz * nz);
-        const double up_mag = sqrt(ux * ux + uy * uy + uz * uz);
-        if (!isfinite(normal_mag) || !isfinite(up_mag) ||
-            normal_mag < 1.0e-2 || up_mag < 1.0e-2) {{
-            fprintf(stderr,
-                "FATAL: %s plane requires finite normal and up magnitudes >= 1e-2; normal=(%.17g, %.17g, %.17g), up=(%.17g, %.17g, %.17g).\\n",
-                plane_name[plane], nx, ny, nz, ux, uy, uz);
-            return 1;
-        }} // END IF: invalid plane vector magnitude
-        const double alignment = fabs((nx * ux + ny * uy + nz * uz) /
-                                      (normal_mag * up_mag));
-        if (!isfinite(alignment) || alignment > 0.25) {{
-            fprintf(stderr,
-                "FATAL: %s plane requires |normal dot up|/(|normal||up|) <= 0.25; value=%.17g, normal=(%.17g, %.17g, %.17g), up=(%.17g, %.17g, %.17g).\\n",
-                plane_name[plane], alignment, nx, ny, nz, ux, uy, uz);
-            return 1;
-        }} // END IF: plane vectors insufficiently perpendicular
-        if (plane == 0) {{
-            commondata.non_terminal_plane_normal_x = nx / normal_mag;
-            commondata.non_terminal_plane_normal_y = ny / normal_mag;
-            commondata.non_terminal_plane_normal_z = nz / normal_mag;
-        }} // END IF: normalize nonterminal plane normal
-        else {{
-            commondata.terminal_plane_normal_x = nx / normal_mag;
-            commondata.terminal_plane_normal_y = ny / normal_mag;
-            commondata.terminal_plane_normal_z = nz / normal_mag;
-        }} // END ELSE: normalize terminal plane normal
-    }} // END LOOP: enabled plane validation
+    if (!validate_photon_event_planes(&commondata, true)) return 1;
 
     //==========================================
     // TELEMETRY
@@ -540,7 +466,6 @@ def main(
             }} // END LOOP: initialize tile results
 
             {batch_integrator_call}
-{analytical_plane_Lz_absence}
 
             // Store normalized ray-sample coordinates before serialization.
             // They are derived from stable ray ordinal and tile indices, so
@@ -627,22 +552,22 @@ static int write_blueprint_file(
     uint64_t record_count) {
     FILE *blueprint_file = fopen(filename, "wb");
     if (blueprint_file == NULL) {
-        fprintf(stderr, "ERROR: Could not open '%s' for writing.\\n", filename);
+        fprintf(stderr, "ERROR: Could not open '%s' for writing.\n", filename);
         return 1;
     } // END IF: blueprint open failed
     if (fwrite(header, sizeof(*header), 1, blueprint_file) != 1) {
-        fprintf(stderr, "ERROR: Could not write header to '%s'.\\n", filename);
+        fprintf(stderr, "ERROR: Could not write header to '%s'.\n", filename);
         fclose(blueprint_file);
         return 1;
     } // END IF: blueprint header write failed
     if (fwrite(records, sizeof(*records), (size_t)record_count, blueprint_file) !=
         (size_t)record_count) {
-        fprintf(stderr, "ERROR: Could not write payload to '%s'.\\n", filename);
+        fprintf(stderr, "ERROR: Could not write payload to '%s'.\n", filename);
         fclose(blueprint_file);
         return 1;
     } // END IF: photon record write failed
     if (fclose(blueprint_file) != 0) {
-        fprintf(stderr, "ERROR: Could not close '%s'.\\n", filename);
+        fprintf(stderr, "ERROR: Could not close '%s'.\n", filename);
         return 1;
     } // END IF: blueprint close failed
     return 0;

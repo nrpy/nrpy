@@ -1,4 +1,4 @@
-# examples/geodesic_visualizations/visualize_lensed_image.py
+# nrpy/examples/geodesic_visualizations/visualize_lensed_image.py
 """
 Defines the visualization script for the Photon Geodesic Integrator.
 

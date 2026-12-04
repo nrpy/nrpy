@@ -41,9 +41,9 @@ def ode_gsl_wrapper_massive(spacetime_name: str) -> None:
     memory copy.
 
     @param t Current proper time $\tau$ (unused in autonomous systems).
-    @param y Current state vector $[t, x, y, z, u^t, u^x, u^y, u^z]$.
-    @param f Computed derivatives (RHS) $dx^\mu/d\tau$ and $du^\mu/d\tau$.
-    @param params Pointer to commondata_struct."""
+    @param[in] y Current state vector $[t, x, y, z, u^t, u^x, u^y, u^z]$.
+    @param[out] f Computed derivatives (RHS) $dx^\mu/d\tau$ and $du^\mu/d\tau$.
+    @param[in] params Pointer to commondata_struct."""
 
     cfunc_type = "int"
 

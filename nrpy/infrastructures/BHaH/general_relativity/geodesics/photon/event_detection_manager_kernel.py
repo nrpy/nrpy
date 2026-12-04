@@ -64,13 +64,9 @@ def event_detection_manager_kernel(
                 d_status_bundle[i] = STOP_CONDITION_INSIDE_APPARENT_HORIZON;
         } // END IF: apparent horizon checking enabled
 """
-    body = r"""
-    #define IDX_F(component, ray) ((component) * BUNDLE_CAPACITY + (ray))
-    (void)stream_idx;
-    #pragma omp parallel for
-    for (long int i = 0; i < chunk_size; ++i) {
+    checks = r"""
         // Only an accepted RKF45 step has a new state and crossing interval.
-        if (d_status_bundle[i] != ACTIVE) continue;
+        if (d_status_bundle[i] != ACTIVE) @SKIP_RAY@;
         const long int photon_index = d_chunk_buffer[i];
         photon_plane_crossing_candidates_t *crossings =
             &plane_crossing_candidates[photon_index];
@@ -87,18 +83,13 @@ def event_detection_manager_kernel(
             const double nx = commondata->non_terminal_plane_normal_x;
             const double ny = commondata->non_terminal_plane_normal_y;
             const double nz = commondata->non_terminal_plane_normal_z;
-            const double normal_sq = nx * nx + ny * ny + nz * nz;
-            if (!isfinite(normal_sq) || normal_sq <= 1.0e-28) {
-                if (d_status_bundle[i] == ACTIVE) d_status_bundle[i] = FAILURE_GENERIC;
-                continue;
-            } // END IF: nonterminal plane normal invalid
             const double signed_distance =
                 (x - commondata->non_terminal_plane_center_x) * nx +
                 (y - commondata->non_terminal_plane_center_y) * ny +
                 (z - commondata->non_terminal_plane_center_z) * nz;
             if (!isfinite(signed_distance)) {
                 if (d_status_bundle[i] == ACTIVE) d_status_bundle[i] = FAILURE_GENERIC;
-                continue;
+                @SKIP_RAY@;
             } // END IF: nonterminal plane distance nonfinite
             const bool side = signed_distance > 0.0;
             if (side != d_on_pos_non_terminal_plane_prev[i]) {
@@ -120,18 +111,13 @@ def event_detection_manager_kernel(
             const double nx = commondata->terminal_plane_normal_x;
             const double ny = commondata->terminal_plane_normal_y;
             const double nz = commondata->terminal_plane_normal_z;
-            const double normal_sq = nx * nx + ny * ny + nz * nz;
-            if (!isfinite(normal_sq) || normal_sq <= 1.0e-28) {
-                if (d_status_bundle[i] == ACTIVE) d_status_bundle[i] = FAILURE_GENERIC;
-                continue;
-            } // END IF: terminal plane normal invalid
             const double signed_distance =
                 (x - commondata->terminal_plane_center_x) * nx +
                 (y - commondata->terminal_plane_center_y) * ny +
                 (z - commondata->terminal_plane_center_z) * nz;
             if (!isfinite(signed_distance)) {
                 if (d_status_bundle[i] == ACTIVE) d_status_bundle[i] = FAILURE_GENERIC;
-                continue;
+                @SKIP_RAY@;
             } // END IF: terminal plane distance nonfinite
             const bool side = signed_distance > 0.0;
             if (side != d_on_pos_terminal_plane_prev[i]) {
@@ -171,38 +157,39 @@ def event_detection_manager_kernel(
             d_status_bundle[i] == ACTIVE) {
             d_status_bundle[i] = STOP_CONDITION_COORD_RADIUS_EXCEEDED;
         } // END IF: photon escape radius exceeded
-        if (d_status_bundle[i] == ACTIVE &&
-            (!isfinite(coordinate_time) ||
-             coordinate_time < commondata->slot_manager_t_min ||
-             coordinate_time >= commondata->t_start + 1.0e-5)) {
-            d_status_bundle[i] = STOP_CONDITION_T_MAX_EXCEEDED;
+        if (d_status_bundle[i] == ACTIVE && (@INVALID_TIME@)) {
+            d_status_bundle[i] = @TIME_STOP@;
         } // END IF: photon coordinate time invalid
-    } // END LOOP: i processes accepted photon steps
-    #undef IDX_F
-""".replace("@COORDINATE_TIME@", coordinate_time).replace(
-        "@HORIZON_CHECK@", horizon_check
+"""
+    use_cuda = analytical and par.parval_from_str("parallelization") == "cuda"
+    invalid_time = "!isfinite(coordinate_time)"
+    if not analytical:
+        invalid_time += (
+            " || coordinate_time < commondata->slot_manager_t_min"
+            " || coordinate_time >= commondata->t_start + 1.0e-5"
+        )
+    checks = (
+        checks.replace("@COORDINATE_TIME@", coordinate_time)
+        .replace("@HORIZON_CHECK@", horizon_check)
+        .replace("@INVALID_TIME@", invalid_time)
+        .replace(
+            "@TIME_STOP@",
+            "FAILURE_GENERIC" if analytical else "STOP_CONDITION_T_MAX_EXCEEDED",
+        )
+        .replace("@SKIP_RAY@", "return" if use_cuda else "continue")
     )
-    if analytical:
-        body = body.replace(
-            "(!isfinite(coordinate_time) ||\n"
-            "             coordinate_time < commondata->slot_manager_t_min ||\n"
-            "             coordinate_time >= commondata->t_start + 1.0e-5)",
-            "!isfinite(coordinate_time)",
-        ).replace("STOP_CONDITION_T_MAX_EXCEEDED;", "FAILURE_GENERIC;")
-
+    index_macro = "#define IDX_F(component, ray) ((component) * bundle_stride + (ray))"
     includes = ["BHaH_defines.h"]
     prefunc = ""
-    if analytical and par.parval_from_str("parallelization") == "cuda":
-        kernel_body = body.replace(
-            "(void)stream_idx;\n    #pragma omp parallel for\n"
-            "    for (long int i = 0; i < chunk_size; ++i) {",
-            "const long int i = blockIdx.x * blockDim.x + threadIdx.x;\n"
-            "    if (i >= chunk_size) return;",
-        ).replace("continue;", "return;")
-        kernel_body = kernel_body.replace(
-            "    } // END LOOP: i processes accepted photon steps\n    #undef IDX_F",
-            "    #undef IDX_F",
-        ).replace("commondata->", "d_commondata.")
+    if use_cuda:
+        kernel_body = rf"""
+    {index_macro}
+    const long int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= chunk_size) return;
+    const commondata_struct *commondata = &d_commondata;
+    {checks}
+    #undef IDX_F
+"""
         cuda_args = {
             "d_f_bundle": "const double *restrict",
             "d_f_start_bundle": "const double *restrict",
@@ -215,6 +202,7 @@ def event_detection_manager_kernel(
             "plane_crossing_candidates": "photon_plane_crossing_candidates_t *restrict",
             "d_chunk_buffer": "const long int *restrict",
             "chunk_size": "const int",
+            "bundle_stride": "const long int",
         }
         prefunc, body = parallel_utils.generate_kernel_and_launch_code(
             kernel_name="event_detection_manager_kernel",
@@ -230,13 +218,23 @@ def event_detection_manager_kernel(
             cfunc_decorators="__global__",
         )
         includes.extend(["BHaH_device_defines.h", "cuda_intrinsics.h"])
+    else:
+        body = rf"""
+    {index_macro}
+    (void)stream_idx;
+    #pragma omp parallel for
+    for (long int i = 0; i < chunk_size; ++i) {{
+        {checks}
+    }} // END LOOP: i processes accepted photon steps
+    #undef IDX_F
+"""
 
     cfc.register_CFunction(
         includes=includes,
         prefunc=prefunc,
         desc="""Record accepted crossing steps and apply photon stop conditions.
 
-        State arrays use nine components with stride BUNDLE_CAPACITY.
+        State arrays use nine components with the supplied component stride.
         Integration parameters are affine parameters for direct evolution and
         coordinate times for normalized evolution. Rejected steps are skipped.
         CUDA uses the common parameters already stored in d_commondata.
@@ -253,6 +251,7 @@ def event_detection_manager_kernel(
         @param[in,out] plane_crossing_candidates Global photon crossing records, updated with accepted crossing steps.
         @param[in] d_chunk_buffer Mapping from chunk entries to global photon indices.
         @param chunk_size Number of photon entries in the chunk.
+        @param bundle_stride Distance between successive bundle components.
         @param stream_idx CUDA launch stream index; unused by OpenMP.
         """ + horizon_desc,
         cfunc_type="void",
@@ -270,6 +269,7 @@ def event_detection_manager_kernel(
             "photon_plane_crossing_candidates_t *restrict plane_crossing_candidates, "
             "const long int *restrict d_chunk_buffer, "
             "const int chunk_size, "
+            "const long int bundle_stride, "
             "const int stream_idx" + horizon_params
         ),
         include_CodeParameters_h=False,

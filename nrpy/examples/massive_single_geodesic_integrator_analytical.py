@@ -45,6 +45,9 @@ from nrpy.infrastructures.BHaH.general_relativity.geodesics.conserved_quantities
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.g4DD_metric import (
     g4DD_metric,
 )
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.geodesic_codegen import (
+    geodesic_openmp_defines,
+)
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.main_single import (
     main_single,
 )
@@ -165,11 +168,8 @@ if __name__ == "__main__":
         project_name=project_name
     )
 
-    cpu_macros = {
-        "BHAH_MALLOC_DEVICE(a, sz)": "#define BHAH_MALLOC_DEVICE(a, sz) BHAH_MALLOC((a), (sz))",
-        "BHAH_FREE_DEVICE(a)": "#define BHAH_FREE_DEVICE(a) BHAH_FREE((a))",
-        "BHAH_HD_INLINE": "#define BHAH_HD_INLINE",
-    }
+    cpu_macros = geodesic_openmp_defines()
+    cpu_macros["BHAH_HD_INLINE"] = "#define BHAH_HD_INLINE\n"
 
     additional_includes = [
         "gsl/gsl_vector.h",
@@ -201,7 +201,9 @@ if __name__ == "__main__":
     )
 
     # Step P2: Copy the trajectory visualizer into the generated project.
-    vis_dir = os.path.join("nrpy", "examples", "geodesic_visualizations")
+    vis_dir = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "geodesic_visualizations"
+    )
     vis_script_src = os.path.join(vis_dir, "visualize_trajectory.py")
 
     if os.path.exists(vis_script_src):

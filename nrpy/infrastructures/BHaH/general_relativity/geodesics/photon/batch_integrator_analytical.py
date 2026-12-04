@@ -1,6 +1,6 @@
 # nrpy/infrastructures/BHaH/general_relativity/geodesics/photon/batch_integrator_analytical.py
 r"""
-Defines the orchestration module for the analytical integration pipeline.
+Generate RKF45 evolution for photons in analytical spacetimes.
 
 This module structures the C orchestrator responsible for managing the life cycle of
 photon trajectories $x^\mu$ in analytical spacetimes. It implements a split-pipeline
@@ -20,8 +20,14 @@ Author: Dalton J. Moone
 """
 
 import nrpy.c_function as cfc
-import nrpy.helpers.parallelization.utilities as parallel_utils
 import nrpy.params as par
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.geodesic_codegen import (
+    photon_batch_progress_helpers,
+    register_geodesic_escape_radius,
+)
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.find_plane_crossings_brent import (
+    register_plane_crossing_writer,
+)
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.time_slot_manager_helpers import (
     time_slot_manager_helpers,
 )
@@ -53,21 +59,16 @@ def batch_integrator_analytical(spacetime_name: str) -> None:
     ...         assert "all_photons_host.consecutive_min_steps[m_idx]=min_steps_bridge[current][fin_i];" in source
     ...         check = source.index("constintmin_step_limit=commondata->rkf45_max_consecutive_min_steps;")
     ...         assert source.rfind("event_detection_manager_kernel(", 0, check) != -1
-    ...         assert check < source.index("slot_add_photon(", check)
+    ...         requeue = source.index("slot_add_photon(", check)
+    ...         report = "report_photon_batch_progress(&progress,num_rays,total_active_photons,slot_idx,slot_lower_time(&tsm,slot_idx),active_chunks[current],status_bridge[current],NULL);}"
+    ...         assert check < requeue < source.index(report, requeue)
     >>> par.set_parval_from_str("parallelization", saved_parallelization)
     """
     if "time_slot_manager" not in par.glb_extras_dict.get("BHaH_defines", {}):
         time_slot_manager_helpers()
 
     # Core physics and numerical simulation parameters for the global spacetime struct.
-    par.register_CodeParameters(
-        "REAL",
-        __name__,
-        ["r_escape"],
-        [150.0],
-        commondata=True,
-        add_to_parfile=True,
-    )
+    register_geodesic_escape_radius()
     par.register_CodeParameters(
         "bool",
         __name__,
@@ -79,97 +80,7 @@ def batch_integrator_analytical(spacetime_name: str) -> None:
 
     parallelization = par.parval_from_str("parallelization")
 
-    # Initialize the complete serialized record once before any event writes.
-    init_arg_dict = {
-        "num_rays": "const long int",
-        "d_results_buffer": "blueprint_data_t *restrict",
-    }
-    if parallelization == "cuda":
-        init_loop = """
-        const long int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i >= num_rays) return;
-        """
-        init_loop_end = ""
-        init_launch_dict = {
-            "threads_per_block": ["256", "1", "1"],
-            "blocks_per_grid": ["(num_rays + 255) / 256", "1", "1"],
-        }
-    else:
-        init_loop = """
-        #pragma omp parallel for
-        for (long int i = 0; i < num_rays; ++i) {
-        """
-        init_loop_end = "        }\n"
-        init_launch_dict = None
-    init_kernel_body = f"""
-    {init_loop}
-        d_results_buffer[i].termination_type = FAILURE_GENERIC;
-        d_results_buffer[i].y_nt = 0.0;
-        d_results_buffer[i].z_nt = 0.0;
-        d_results_buffer[i].y_t = 0.0;
-        d_results_buffer[i].z_t = 0.0;
-        d_results_buffer[i].final_theta = 0.0;
-        d_results_buffer[i].final_phi = 0.0;
-        d_results_buffer[i].non_terminal_plane_lambda = 0.0;
-        d_results_buffer[i].non_terminal_plane_t = 0.0;
-        d_results_buffer[i].L_f = 0.0;
-        d_results_buffer[i].t_f = 0.0;
-    {init_loop_end}
-    """
-    init_prefunc, init_launch = parallel_utils.generate_kernel_and_launch_code(
-        kernel_name="initialize_blueprint_data",
-        kernel_body=init_kernel_body,
-        arg_dict_cuda=init_arg_dict,
-        arg_dict_host=init_arg_dict,
-        parallelization=parallelization,
-        launch_dict=init_launch_dict,
-        cfunc_decorators="__global__" if parallelization == "cuda" else "",
-    )
-    plane_crossing_writer = r"""
-static void write_plane_crossings(
-    const char *restrict path,
-    const long int num_rays,
-    const non_terminal_plane_crossing_result_t *restrict non_terminal_results,
-    const terminal_plane_crossing_result_t *restrict terminal_results,
-    const bool terminal_plane)
-{
-    FILE *restrict output = fopen(path, "wb");
-    if (output == NULL) {
-        fprintf(stderr, "ERROR: Could not open plane crossing file '%s'.\n", path);
-        exit(EXIT_FAILURE);
-    }
-    for (long int photon_index = 0; photon_index < num_rays; ++photon_index) {
-        const non_terminal_plane_crossing_result_t *non_terminal =
-            &non_terminal_results[photon_index];
-        const terminal_plane_crossing_result_t *terminal =
-            &terminal_results[photon_index];
-        if (!(terminal_plane ? terminal->found : non_terminal->found)) continue;
-        plane_crossing_record_t record = {0};
-        record.photon_index = (uint64_t)photon_index;
-        record.brent_iterations = terminal_plane
-            ? terminal->brent_iterations : non_terminal->brent_iterations;
-        record.integration_param = terminal_plane
-            ? terminal->integration_param : non_terminal->integration_param;
-        record.y_local = terminal_plane
-            ? terminal->y_local : non_terminal->y_local;
-        record.z_local = terminal_plane
-            ? terminal->z_local : non_terminal->z_local;
-        for (int component = 0; component < 9; ++component) {
-            record.state[component] = terminal_plane
-                ? terminal->state[component] : non_terminal->state[component];
-        }
-        if (fwrite(&record, sizeof(record), 1, output) != 1) {
-            fprintf(stderr, "ERROR: Could not write plane crossing to '%s'.\n", path);
-            fclose(output);
-            exit(EXIT_FAILURE);
-        }
-    }
-    if (fclose(output) != 0) {
-        fprintf(stderr, "ERROR: Could not close plane crossing file '%s'.\n", path);
-        exit(EXIT_FAILURE);
-    }
-}
-"""
+    register_plane_crossing_writer()
 
     includes = [
         "BHaH_defines.h",
@@ -178,6 +89,7 @@ static void write_plane_crossings(
         "<stdio.h>",
         "<stdlib.h>",
         "<string.h>",
+        "<time.h>",
     ]
 
     if parallelization == "cuda":
@@ -221,18 +133,18 @@ static void write_plane_crossings(
     malloc_device = "BHAH_MALLOC_DEVICE" if parallelization == "cuda" else "BHAH_MALLOC"
 
     if parallelization == "cuda":
-        stream_setup_str = """
-        // Array of CUDA streams for asynchronous hardware orchestration.
-        cudaStream_t streams[2];
-        // Initializes the primary CUDA stream mapped to the first double-buffer context.
-        cudaStreamCreate(&streams[0]);
-        // Initializes the secondary CUDA stream mapped to the second double-buffer context.
-        cudaStreamCreate(&streams[1]);
-
-        // Host-to-Device transfer: Maps the global spacetime constants to the device cache to ensure zero-latency read access.
+        stream_setup_str = r"""
+        // Copies and kernel launches use the same global stream handles.
+        for (int s = 0; s < 2; ++s) {
+            const cudaError_t status = cudaStreamCreate(&streams[s]);
+            if (status != cudaSuccess) {
+                fprintf(stderr, "ERROR: could not create photon CUDA stream %d: %s.\n",
+                        s, cudaGetErrorString(status));
+                exit(EXIT_FAILURE);
+            } // END IF: CUDA stream creation failed
+        } // END LOOP: initialize the two photon streams
         cudaMemcpyToSymbol(d_commondata, commondata, sizeof(commondata_struct));"""
         pin_comment = "Host-to-Device transfer allocation: Pinned memory utilized to maximize PCIe DMA throughput for"
-        dev_comment = "Device memory allocation: Dedicated VRAM array ensuring strict adherence to the hardware bounds for"
         bridge_alloc_comment = "Allocate Bridge arrays in Host Pinned Memory to allow fast, overlapped chunked transfers to the GPU."
         scratch_alloc_comment = "Allocate 1D VRAM Scratchpad arrays ensuring strict adherence to the hardware bounds."
     else:
@@ -241,7 +153,6 @@ static void write_plane_crossings(
 
         // Direct struct access utilized; explicit device symbol copying bypassed."""
         pin_comment = "Host memory allocation: Primary CPU RAM mapped for"
-        dev_comment = "Host memory allocation: Primary CPU RAM mapped for"
         bridge_alloc_comment = (
             "Allocate memory arrays in Host RAM for the structural bridge payloads."
         )
@@ -251,19 +162,15 @@ static void write_plane_crossings(
 
     # This block configures the hardware-specific teardown and memory synchronization sequences.
     if parallelization == "cuda":
-        results_memcpy = "cudaMemcpy(results_buffer, d_results_buffer, sizeof(blueprint_data_t) * num_rays, cudaMemcpyDeviceToHost);"
         calc_blueprint = "calculate_and_fill_blueprint_data_universal(&all_photons_host, num_rays, results_buffer, NULL, NULL, NULL, NULL, NULL, 0);"
         set_initial_conditions_call = " set_initial_conditions_kernel(commondata, num_rays, scan_density_height, &all_photons_host, observer_metric, observer_tetrad, 0);"
-        stream_destroy = "cudaStreamDestroy(streams[s]); // Purges the hardware stream execution context."
+        stream_destroy = "for (int s = 0; s < 2; ++s) cudaStreamDestroy(streams[s]);"
         free_device = "BHAH_FREE_DEVICE"
         free_pinned = "BHAH_FREE_PINNED"
     else:
-        results_memcpy = "memcpy(results_buffer, d_results_buffer, sizeof(blueprint_data_t) * num_rays);"
         calc_blueprint = "calculate_and_fill_blueprint_data_universal(&all_photons_host, num_rays, results_buffer, NULL, NULL, NULL, NULL, NULL, 0);"
         set_initial_conditions_call = " set_initial_conditions_kernel(commondata, num_rays, scan_density_height, &all_photons_host, observer_metric, observer_tetrad);"
-        stream_destroy = (
-            "// Stream destruction natively omitted for synchronous CPU execution."
-        )
+        stream_destroy = ""
         free_device = "BHAH_FREE"
         free_pinned = "BHAH_FREE"
 
@@ -503,12 +410,6 @@ static void write_plane_crossings(
         {malloc_device}(d_norm_bundle[s], sizeof(normalization_constraint_t) * BUNDLE_CAPACITY); // Allocate diagnostic outputs scratchpad.
     }} // END LOOP: for s over 2
 
-    // Device-native struct pointer storing the final physical plane intersections.
-    blueprint_data_t *d_results_buffer;
-    // {dev_comment} the blueprint results buffer to avoid mid-computation memory transfers.
-    {malloc_device}(d_results_buffer, sizeof(blueprint_data_t) * num_rays);
-    {init_launch}
-
     // Host-bound struct managing temporal binning of photon trajectories $x^\mu$.
     TimeSlotManager tsm;
     // Initializes the temporal manager strictly on the CPU to coordinate the Split-Pipeline batches.
@@ -570,7 +471,7 @@ static void write_plane_crossings(
         }} // END IF: analytic observer metric invalid
     }} // END LOOP: validate analytic observer metric
 
-    // Operates synchronously as the primary state array must be fully populated before pipeline dispatch.
+    // Complete the initial photon state array before launching RKF45 stages.
     {set_initial_conditions_call}
 
     //==========================================
@@ -649,7 +550,7 @@ static void write_plane_crossings(
     // Evaluate initial conserved quantities immediately after generating valid physical null states.
 
     if (commondata->perform_conservation_check) {{
-        // Executes global conserved quantities natively via chunked device parameters before pipeline processing.
+        // Evaluate the initial conserved quantities for each photon chunk.
         calculate_conserved_quantities_universal_{spacetime_name}_photon(commondata, &all_photons_host, num_rays, initial_cq_host);
     }} // END IF: perform_conservation_check to evaluate baseline conserved
 
@@ -666,15 +567,7 @@ static void write_plane_crossings(
         }} // END IF: s_idx != -1 to add
     }} // END LOOP: for sync_i over num_rays
 
-    // Hardware clock state marking the beginning of the active integration chunk.
-    struct timespec batch_start_time;
-    // Hardware clock state marking the conclusion of the active integration chunk.
-    struct timespec batch_end_time;
-    // Captures the initial hardware clock state prior to temporal loop execution.
-    clock_gettime(CLOCK_MONOTONIC, &batch_start_time);
-
-    // Allocates vertical terminal space for the dynamic multi-line progress dashboard.
-    printf("\n\n\n\n\n\n\n");
+    PhotonBatchProgress progress = start_photon_batch_progress();
 
     //==========================================
     // 3. TEMPORAL LOOP (The Engine)
@@ -755,22 +648,22 @@ static void write_plane_crossings(
                 // Kernel Launch: Evaluates the metric tensor $g_{{ \mu\nu}}$ and connection $\Gamma^\alpha_{{ \beta\gamma}}$ asynchronously on the active stream.
                 interpolation_kernel_{ spacetime_name}(commondata, d_f_temp_bundle[current], d_metric_bundle[current], d_connection_bundle[current], active_chunks[current]{stream_arg_current});
                 // Kernel Launch: Computes the geodesic equation right-hand-side derivatives $\dot{{ f}}^\mu$ asynchronously on the active stream.
-                calculate_ode_rhs_kernel(d_f_temp_bundle[current], d_metric_bundle[current], d_connection_bundle[current], d_k_bundle[current], stage, active_chunks[current]{stream_arg_current});
+                calculate_ode_rhs_kernel(d_f_temp_bundle[current], d_metric_bundle[current], d_connection_bundle[current], d_k_bundle[current], stage, active_chunks[current], BUNDLE_CAPACITY{stream_arg_current});
                 // Stage 6 still computes its RHS; only intermediate state update is skipped.
                 if (stage < 6) {{
                     // Kernel Launch: Accumulates the intermediate RKF45 stage numerical updates asynchronously on the active stream.
-                    rkf45_stage_update(d_f_start_bundle[current], d_k_bundle[current], d_h[current], stage, active_chunks[current], d_f_temp_bundle[current]{stream_arg_current});
+                    rkf45_stage_update(d_f_start_bundle[current], d_k_bundle[current], d_h[current], stage, active_chunks[current], d_f_temp_bundle[current], BUNDLE_CAPACITY{stream_arg_current});
                 }} // END IF: skip stage-6 intermediate state update
             }} // END LOOP: for stage over 6
 
             // Kernel Launch: Applies RKF45 error control to finalize the step-size $h$ and update the integration baseline.
-            rkf45_finalize_and_control(commondata, d_f_bundle[current], d_f_start_bundle[current], d_k_bundle[current], d_h[current], d_status[current], d_integration_param[current], d_retries[current], d_min_steps[current], active_chunks[current]{stream_arg_current});
+            rkf45_finalize_and_control(commondata, d_f_bundle[current], d_f_start_bundle[current], d_k_bundle[current], d_h[current], d_status[current], d_integration_param[current], d_retries[current], d_min_steps[current], active_chunks[current], BUNDLE_CAPACITY{stream_arg_current});
             // Kernel Launch: Refreshes the accepted-state metric before evaluating the common log-energy measure.
             interpolation_kernel_{spacetime_name}(commondata, d_f_bundle[current], d_metric_bundle[current], NULL, active_chunks[current]{stream_arg_current});
             // Kernel Launch: Computes the accepted-state normal-observer log-energy measure $\ln|\alpha p^0|$.
-            normal_observer_log_energy(d_f_bundle[current], d_metric_bundle[current], d_log_energy_bundle[current], active_chunks[current]{stream_arg_current});
+            normal_observer_log_energy(d_f_bundle[current], d_metric_bundle[current], d_log_energy_bundle[current], active_chunks[current], BUNDLE_CAPACITY{stream_arg_current});
             // Kernel Launch: Detects geometric events and records intersection coordinates asynchronously on the active stream.
-            event_detection_manager_kernel(commondata, d_f_bundle[current], d_f_start_bundle[current], d_log_energy_bundle[current], d_integration_param_start[current], d_integration_param[current], d_status[current], d_on_pos_non_terminal_plane_prev[current], d_on_pos_terminal_plane_prev[current], d_plane_crossing_candidates, d_chunk_buffer[current], active_chunks[current]{stream_arg_current});
+            event_detection_manager_kernel(commondata, d_f_bundle[current], d_f_start_bundle[current], d_log_energy_bundle[current], d_integration_param_start[current], d_integration_param[current], d_status[current], d_on_pos_non_terminal_plane_prev[current], d_on_pos_terminal_plane_prev[current], d_plane_crossing_candidates, d_chunk_buffer[current], active_chunks[current], BUNDLE_CAPACITY{stream_arg_current});
 
             for (int c_k = 0; c_k < 9; ++c_k) {{  // Loop index $c_k$ orchestrating Device-to-Host transfer of the 9 state vector components.
                 // Device-to-Host transfer: Retrieves updated coordinate states $f^\mu$ back to CPU RAM asynchronously on the active stream.
@@ -856,22 +749,22 @@ static void write_plane_crossings(
                     // Kernel Launch: Evaluates the metric tensor $g_{{ \mu\nu}}$ and connection $\Gamma^\alpha_{{ \beta\gamma}}$ asynchronously on the alternate stream.
                     interpolation_kernel_{spacetime_name}(commondata, d_f_temp_bundle[next], d_metric_bundle[next], d_connection_bundle[next],active_chunks[next]{stream_arg_next});
                     // Kernel Launch: Computes the geodesic equation right-hand-side derivatives $\dot{{ f}}^\mu$ asynchronously on the alternate stream.
-                    calculate_ode_rhs_kernel(d_f_temp_bundle[next], d_metric_bundle[next], d_connection_bundle[next], d_k_bundle[next], stage, active_chunks[next]{stream_arg_next});
+                    calculate_ode_rhs_kernel(d_f_temp_bundle[next], d_metric_bundle[next], d_connection_bundle[next], d_k_bundle[next], stage, active_chunks[next], BUNDLE_CAPACITY{stream_arg_next});
                     // Stage 6 still computes its RHS; only intermediate state update is skipped.
                     if (stage < 6) {{
                         // Kernel Launch: Accumulates the intermediate RKF45 stage numerical updates asynchronously on the alternate stream.
-                        rkf45_stage_update(d_f_start_bundle[next], d_k_bundle[next], d_h[next], stage, active_chunks[next], d_f_temp_bundle[next]{stream_arg_next});
+                        rkf45_stage_update(d_f_start_bundle[next], d_k_bundle[next], d_h[next], stage, active_chunks[next], d_f_temp_bundle[next], BUNDLE_CAPACITY{stream_arg_next});
                     }} // END IF: skip stage-6 intermediate state update
                 }} // END LOOP: for stage over 6
 
                 // Kernel Launch: Applies RKF45 error control to finalize the step-size $h$ and update the upcoming integration baseline.
-                rkf45_finalize_and_control(commondata, d_f_bundle[next], d_f_start_bundle[next], d_k_bundle[next], d_h[next], d_status[next], d_integration_param[next], d_retries[next], d_min_steps[next], active_chunks[next]{stream_arg_next});
+                rkf45_finalize_and_control(commondata, d_f_bundle[next], d_f_start_bundle[next], d_k_bundle[next], d_h[next], d_status[next], d_integration_param[next], d_retries[next], d_min_steps[next], active_chunks[next], BUNDLE_CAPACITY{stream_arg_next});
                 // Kernel Launch: Refreshes the accepted-state metric before evaluating the common log-energy measure.
                 interpolation_kernel_{spacetime_name}(commondata, d_f_bundle[next], d_metric_bundle[next], NULL, active_chunks[next]{stream_arg_next});
                 // Kernel Launch: Computes the accepted-state normal-observer log-energy measure $\ln|\alpha p^0|$.
-                normal_observer_log_energy(d_f_bundle[next], d_metric_bundle[next], d_log_energy_bundle[next], active_chunks[next]{stream_arg_next});
+                normal_observer_log_energy(d_f_bundle[next], d_metric_bundle[next], d_log_energy_bundle[next], active_chunks[next], BUNDLE_CAPACITY{stream_arg_next});
                 // Kernel Launch: Detects geometric events and records intersection coordinates asynchronously on the alternate stream.
-            event_detection_manager_kernel(commondata, d_f_bundle[next], d_f_start_bundle[next], d_log_energy_bundle[next], d_integration_param_start[next], d_integration_param[next], d_status[next], d_on_pos_non_terminal_plane_prev[next], d_on_pos_terminal_plane_prev[next], d_plane_crossing_candidates, d_chunk_buffer[next], active_chunks[next]{stream_arg_next});
+            event_detection_manager_kernel(commondata, d_f_bundle[next], d_f_start_bundle[next], d_log_energy_bundle[next], d_integration_param_start[next], d_integration_param[next], d_status[next], d_on_pos_non_terminal_plane_prev[next], d_on_pos_terminal_plane_prev[next], d_plane_crossing_candidates, d_chunk_buffer[next], active_chunks[next], BUNDLE_CAPACITY{stream_arg_next});
                 for (int c_k = 0; c_k < 9; ++c_k) {{  // Loop index $c_k$ orchestrating Device-to-Host transfer of the 9 upcoming state vector components.
                     // Device-to-Host transfer: Retrieves updated coordinate states $f^\mu$ back to CPU RAM asynchronously on the alternate stream.
                     {memcpy_async("f_bridge[next] + c_k * BUNDLE_CAPACITY", "d_f_bundle[next] + c_k * BUNDLE_CAPACITY", "sizeof(double) * active_chunks[next]", "cudaMemcpyDeviceToHost", "streams[next]")}
@@ -944,68 +837,10 @@ static void write_plane_crossings(
                         total_active_photons--; // Decrements the global counter as the physical trajectory has reached a terminal state.
                     }} // END ELSE: trajectory reached terminal state
                 }} // END LOOP: for fin_i over active_chunks[current]
+                report_photon_batch_progress(&progress, num_rays, total_active_photons,
+                    slot_idx, slot_lower_time(&tsm, slot_idx), active_chunks[current],
+                    status_bridge[current], NULL);
             }} // END IF: active chunks completed
-
-            //==========================================
-            // PROGRESS DASHBOARD
-            //==========================================
-            // Evaluate computational throughput and temporal progress to update the terminal dashboard.
-
-            // Captures the terminal hardware clock state for the current chunk.
-            clock_gettime(CLOCK_MONOTONIC, &batch_end_time);
-
-            // Evaluates the absolute wall-clock duration of the integration chunk in seconds.
-            double elapsed_sec = (batch_end_time.tv_sec - batch_start_time.tv_sec) + (batch_end_time.tv_nsec - batch_start_time.tv_nsec) / 1e9;
-
-            // Evaluates the raw integration steps per second to monitor pipeline throughput.
-            double steps_per_sec = (elapsed_sec > 0.0) ? ((double)active_chunks[current] / elapsed_sec) : 0.0;
-
-            // Evaluates the global completion ratio bounded between $0.0$ and $1.0$.
-            double percent_done = 100.0 * (1.0 - ((double)total_active_photons / (double)num_rays));
-
-            // Evaluates the physical coordinate time $t$ for the active temporal bin.
-            double current_t = commondata->slot_manager_t_min + slot_idx * commondata->slot_manager_delta_t;
-
-            // Defines the total character width of the dynamic loading bar visualization.
-            int bar_width = 20;
-            // Computes the integer index demarcating the active boundary within the loading bar.
-            int pos = (int)(bar_width * percent_done / 100.0);
-            // Character array storing the formatted loading bar string.
-            char bar[21];
-
-            // Loop iterator $bar_i$ constructing the ASCII loading bar visualizer.
-            for (int bar_i = 0; bar_i < bar_width; ++bar_i) {{
-                if (bar_i < pos) bar[bar_i] = '='; // Appends the completed progression character.
-                else if (bar_i == pos) bar[bar_i] = '>'; // Appends the active vanguard character.
-                else bar[bar_i] = ' '; // Appends the uncompleted progression character.
-            }} // END LOOP: for bar_i over bar_width
-            bar[bar_width] = '\0'; // Terminates the loading bar character array to prevent buffer overruns.
-
-            // Accumulator tracking the total number of adaptive step size $h$ rejections in the active chunk.
-            long int batch_rejections = 0;
-
-            // Loop iterator $sum_i$ scanning the finalized physical state bridge for error tolerance failures.
-            for (int sum_i = 0; sum_i < active_chunks[current]; ++sum_i) {{
-                batch_rejections += retries_bridge[current][sum_i]; // Accumulates the localized step rejection tally.
-            }} // END LOOP: for sum_i over active_chunks[current]
-
-            // Evaluates the relative frequency of adaptive step size $h$ rejections.
-            double reject_percent = (active_chunks[current] > 0) ? (100.0 * (double)batch_rejections / (double)active_chunks[current]) : 0.0;
-
-            // Restores the terminal cursor position vertically to overwrite the previous dashboard iteration.
-            printf("\033[7A");
-            printf("--------------------------------------------------\n"); // Prints the upper border of the diagnostic dashboard.
-            printf(" Progress:   [%s] %5.1f%% \033[K\n", bar, percent_done); // Prints the global completion loading bar and percentage.
-            printf(" Active:     %ld / %ld \033[K\n", total_active_photons, num_rays); // Prints the remaining active photon trajectories $x^\mu$.
-            printf(" Slot Time:  Slot %d (t = %.1f) \033[K\n", slot_idx, current_t); // Prints the current physical temporal bin coordinate $t$.
-            printf(" Speed:      %.2e integration steps/s \033[K\n", steps_per_sec); // Prints the pipeline execution throughput.
-            printf(" Rejects:    %ld (%.1f%%) \033[K\n", batch_rejections, reject_percent); // Prints the adaptive step size $h$ rejection frequency.
-            printf("--------------------------------------------------\n"); // Prints the lower border of the diagnostic dashboard.
-            fflush(stdout); // Flushes the standard output buffer to ensure instantaneous terminal rendering.
-
-            // Resets the hardware clock state for the upcoming integration chunk.
-            clock_gettime(CLOCK_MONOTONIC, &batch_start_time);
-            // --------------------------
 
             active_chunks[current] = 0; // Clears the execution queue tracker to indicate the active chunk has been fully processed.
             int temp = current; // Temporary integer scalar storing the primary stream index for logical pointer swapping.
@@ -1030,9 +865,6 @@ static void write_plane_crossings(
         {memcpy_async("plane_crossing_candidates", "d_plane_crossing_candidates", "sizeof(*plane_crossing_candidates) * num_rays", "cudaMemcpyDeviceToHost", "streams[0]")}
         BHAH_DEVICE_SYNC();
 
-        // Device-to-Host transfer: Extracts initialized blueprint fields.
-        {results_memcpy}
-
         find_plane_crossings_brent_analytical(
             commondata, num_rays, plane_crossing_candidates,
             non_terminal_crossing_results, terminal_crossing_results);
@@ -1050,16 +882,15 @@ static void write_plane_crossings(
                     non_terminal->coordinate_time;
                 results_buffer[ray].non_terminal_plane_signed_distance =
                     non_terminal->plane_distance;
-            }}
+            }} // END IF: store nonterminal crossing
             if (terminal->found) {{
-                terminal->trajectory_stop_reason = all_photons_host.status[ray];
                 all_photons_host.status[ray] = STOP_CONDITION_TERMINAL_PLANE;
                 results_buffer[ray].y_t = terminal->y_local;
                 results_buffer[ray].z_t = terminal->z_local;
                 results_buffer[ray].L_f = terminal->physical_lambda;
                 results_buffer[ray].t_f = terminal->coordinate_time;
-            }}
-        }}
+            }} // END IF: store terminal crossing
+        }} // END LOOP: for ray over tile
 
         write_plane_crossings(non_terminal_crossings_path, num_rays,
             non_terminal_crossing_results, terminal_crossing_results, false);
@@ -1101,7 +932,7 @@ static void write_plane_crossings(
                 interpolation_kernel_{spacetime_name}(commondata, d_f_bundle[0], d_metric_bundle[0], NULL, chunk_size{stream_arg});
 
                 // Kernel Launch: Computes the normalization constraint $C = g_{{\mu\nu}} p^\mu p^\nu$ natively on the active hardware pipeline synchronously with the memory stream.
-                normalization_constraint_photon(d_f_bundle[0], d_metric_bundle[0], d_norm_bundle[0], chunk_size{stream_arg});
+                normalization_constraint_photon(d_f_bundle[0], d_metric_bundle[0], d_norm_bundle[0], chunk_size, BUNDLE_CAPACITY{stream_arg});
 
                 // Device-to-Host transfer: Retrieves active diagnostic normalization records back to the Host RAM asynchronously on the primary stream.
                 {memcpy_async("norm_diag_bridge", "d_norm_bundle[0]", "sizeof(normalization_constraint_t) * chunk_size", "cudaMemcpyDeviceToHost", "streams[0]")}
@@ -1138,7 +969,7 @@ static void write_plane_crossings(
             {free_pinned}(on_pos_non_terminal_plane_prev_bridge[s]); // Purges the nonterminal plane boundary flag bridge.
             {free_pinned}(on_pos_terminal_plane_prev_bridge[s]); // Purges the terminal-plane boundary flag bridge.
 
-            // Device Memory Free: Purges remaining VRAM operational pipeline scratchpads.
+            // Free the device arrays used by the RKF45 stages.
             {free_device}(d_f_bundle[s]); // Purges the state vector $f^\mu$ scratchpad.
             {free_device}(d_f_start_bundle[s]); // Purges the anchor state vector $f_{{start}}$ scratchpad.
             {free_device}(d_f_temp_bundle[s]); // Purges the temporary stage $f^\mu_{{temp}}$ scratchpad.
@@ -1157,7 +988,6 @@ static void write_plane_crossings(
             {free_device}(d_chunk_buffer[s]); // Purges the absolute master indices $m_{{idx}}$ mapping scratchpad.
             {free_device}(d_norm_bundle[s]); // Purges the diagnostic outputs scratchpad.
 
-            {stream_destroy}
         }} // END LOOP: for s over 2
 
         //==========================================
@@ -1259,9 +1089,7 @@ static void write_plane_crossings(
         {free_pinned}(non_terminal_crossing_results);
         {free_pinned}(terminal_crossing_results);
         {free_device}(d_plane_crossing_candidates);
-
-        // Device Memory Free: Purges the final single-pointer intersection blueprint buffer $b_i$.
-        {free_device}(d_results_buffer); // Purges the intersection blueprint buffer $b_i$.
+        {stream_destroy}
 
         // Memory Free: Purges the temporal sorting struct mapping the Host-side execution grid.
         slot_manager_free(&tsm); // Purges the central time slot orchestrator.
@@ -1269,7 +1097,7 @@ static void write_plane_crossings(
 
     cfc.register_CFunction(
         includes=includes,
-        prefunc=f"{plane_crossing_writer}\n{init_prefunc}",
+        prefunc=photon_batch_progress_helpers(),
         desc=desc,
         cfunc_type=cfunc_type,
         name=name,

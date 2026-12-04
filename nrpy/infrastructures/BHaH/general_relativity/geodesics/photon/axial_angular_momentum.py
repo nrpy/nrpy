@@ -127,8 +127,8 @@ def axial_angular_momentum(normalized_eom: bool = False) -> None:
 
     # Step 4: Generate one OpenMP iteration per active photon.
     kernel_body = f"""
-    #define IDX_STATE(component, ray_id) ((component) * BUNDLE_CAPACITY + (ray_id))
-    #define IDX_METRIC(component, ray_id) ((component) * BUNDLE_CAPACITY + (ray_id))
+    #define IDX_STATE(component, ray_id) ((component) * bundle_stride + (ray_id))
+    #define IDX_METRIC(component, ray_id) ((component) * bundle_stride + (ray_id))
 
     #pragma omp parallel for
     for (long int c = 0; c < current_chunk_size; ++c) {{
@@ -147,6 +147,7 @@ def axial_angular_momentum(normalized_eom: bool = False) -> None:
         arg_dict["d_metric_bundle"] = "const double *restrict"
     arg_dict["d_angular_momentum_bundle"] = "axial_angular_momentum_t *restrict"
     arg_dict["current_chunk_size"] = "const long int"
+    arg_dict["bundle_stride"] = "const long int"
 
     prefunc, launch_body = parallel_utils.generate_kernel_and_launch_code(
         kernel_name="axial_angular_momentum_z_kernel",
@@ -178,7 +179,7 @@ def axial_angular_momentum(normalized_eom: bool = False) -> None:
         @param[in] d_f_bundle Photon state vectors in Structure-of-Arrays layout.{metric_description}
         @param[out] d_angular_momentum_bundle Per-photon $L_z$ structures.
         @param current_chunk_size Number of active photons in the chunk.
-        @param stream_idx CPU compatibility argument.
+        @param bundle_stride Distance between successive bundle components.
         """,
         cfunc_type="void",
         name="axial_angular_momentum_z",
@@ -186,11 +187,10 @@ def axial_angular_momentum(normalized_eom: bool = False) -> None:
             "const double *restrict d_f_bundle, "
             f"{metric_parameter}"
             "axial_angular_momentum_t *restrict d_angular_momentum_bundle, "
-            "const long int current_chunk_size, "
-            "const int stream_idx"
+            "const long int current_chunk_size, const long int bundle_stride"
         ),
         include_CodeParameters_h=False,
-        body=f"(void)stream_idx;\n{launch_body}",
+        body=launch_body,
     )
 
     writer_body = r"""

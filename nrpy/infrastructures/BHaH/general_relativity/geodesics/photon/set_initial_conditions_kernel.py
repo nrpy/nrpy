@@ -206,6 +206,18 @@ batch_structs_c_code = r"""
 """
 
 
+def register_photon_tile_counts(add_to_parfile: bool) -> None:
+    """
+    Register the horizontal and vertical tile counts.
+
+    :param add_to_parfile: Include tile counts in the generated parameter file.
+    """
+    for name in ("tiles_width", "tiles_height"):
+        par.register_CodeParameter(
+            "int", __name__, name, 1, commondata=True, add_to_parfile=add_to_parfile
+        )
+
+
 def register_photon_batch_structs() -> None:
     """
     Register the shared photon batch structs and blueprint field definitions.
@@ -264,6 +276,8 @@ def set_initial_conditions_kernel(
     ...     defaults = [par.glb_code_params_dict[name].defaultvalue for name in names]
     ...     assert defaults == [False, 0.0, 1.0, 0.0, 1.0]
     ...     assert all(par.glb_code_params_dict[name].add_to_parfile for name in names)
+    ...     observer_code = cfc.CFunction_dict["set_initial_conditions_kernel"].full_function
+    ...     assert "nrpy_photon_cross_spatial(v1, selected_up_seed, right_seed);" in observer_code
     ... finally:
     ...     par.glb_code_params_dict.clear()
     ...     par.glb_code_params_dict.update(saved_params)
@@ -918,10 +932,10 @@ static void nrpy_photon_construct_observer_tetrad(
     } // END IF: no usable up seed
 
     // Step 6: Construct e_3 by metric Gram-Schmidt from the Euclidean right
-    // seed up x forward.  The cross product supplies orientation only; metric
-    // orthogonalization supplies the actual spacetime normalization.
+    // seed forward x up. The cross product sets the direction of increasing
+    // image width. Metric orthogonalization supplies the spacetime normalization.
     double right_seed[4];
-    nrpy_photon_cross_spatial(selected_up_seed, v1, right_seed);
+    nrpy_photon_cross_spatial(v1, selected_up_seed, right_seed);
     double e3[4];
     bool found_e3 = nrpy_photon_metric_orthogonalize_spacelike(
         metric,
@@ -995,49 +1009,55 @@ static void nrpy_photon_construct_observer_tetrad(
     //==========================================
     // INITIAL EVENT-SIDE FLAGS
     //==========================================
-    // Event detection uses each plane's own normal and center. The observer
-    // direction and observer up seed are deliberately not used here.
-    const double non_terminal_plane_normal_norm = sqrt(
-        commondata->non_terminal_plane_normal_x * commondata->non_terminal_plane_normal_x +
-        commondata->non_terminal_plane_normal_y * commondata->non_terminal_plane_normal_y +
-        commondata->non_terminal_plane_normal_z * commondata->non_terminal_plane_normal_z);
-    const double terminal_plane_normal_norm = sqrt(
-        commondata->terminal_plane_normal_x * commondata->terminal_plane_normal_x +
-        commondata->terminal_plane_normal_y * commondata->terminal_plane_normal_y +
-        commondata->terminal_plane_normal_z * commondata->terminal_plane_normal_z);
-    if (!isfinite(non_terminal_plane_normal_norm) ||
-        !isfinite(terminal_plane_normal_norm) ||
-        non_terminal_plane_normal_norm <= 1.0e-14 ||
-        terminal_plane_normal_norm <= 1.0e-14) {
-        fprintf(stderr, "ERROR: an event-plane normal is degenerate.\n");
-        exit(EXIT_FAILURE);
-    } // END IF: degenerate event-plane normal
-    if (!isfinite(commondata->terminal_plane_min_coord_radius) ||
-        !isfinite(commondata->terminal_plane_max_coord_radius) ||
-        commondata->terminal_plane_min_coord_radius < 0.0 ||
-        commondata->terminal_plane_max_coord_radius <
-            commondata->terminal_plane_min_coord_radius) {
-        fprintf(
-            stderr,
-            "ERROR: terminal-plane coordinate-radius bounds are invalid.\n");
-        exit(EXIT_FAILURE);
-    } // END IF: invalid terminal radius interval
-    const double non_terminal_plane_side_value =
-        commondata->non_terminal_plane_normal_x *
-            (commondata->observer_x - commondata->non_terminal_plane_center_x) +
-        commondata->non_terminal_plane_normal_y *
-            (commondata->observer_y - commondata->non_terminal_plane_center_y) +
-        commondata->non_terminal_plane_normal_z *
-            (commondata->observer_z - commondata->non_terminal_plane_center_z);
-    const bool init_non_terminal_plane_side = (non_terminal_plane_side_value > 0.0);
-    const double terminal_plane_side_value =
-        commondata->terminal_plane_normal_x *
-            (commondata->observer_x - commondata->terminal_plane_center_x) +
-        commondata->terminal_plane_normal_y *
-            (commondata->observer_y - commondata->terminal_plane_center_y) +
-        commondata->terminal_plane_normal_z *
-            (commondata->observer_z - commondata->terminal_plane_center_z);
-    const bool init_terminal_plane_side = (terminal_plane_side_value > 0.0);
+    // Use each plane normal and center to determine the side containing the observer.
+    bool init_non_terminal_plane_side = false;
+    if (commondata->non_terminal_plane_enabled) {
+        const double non_terminal_plane_normal_norm = sqrt(
+            commondata->non_terminal_plane_normal_x * commondata->non_terminal_plane_normal_x +
+            commondata->non_terminal_plane_normal_y * commondata->non_terminal_plane_normal_y +
+            commondata->non_terminal_plane_normal_z * commondata->non_terminal_plane_normal_z);
+        if (!isfinite(non_terminal_plane_normal_norm) || non_terminal_plane_normal_norm <= 1.0e-14) {
+            fprintf(stderr, "ERROR: an event-plane normal is degenerate.\n");
+            exit(EXIT_FAILURE);
+        } // END IF: degenerate event-plane normal
+        const double non_terminal_plane_side_value =
+            commondata->non_terminal_plane_normal_x *
+                (commondata->observer_x - commondata->non_terminal_plane_center_x) +
+            commondata->non_terminal_plane_normal_y *
+                (commondata->observer_y - commondata->non_terminal_plane_center_y) +
+            commondata->non_terminal_plane_normal_z *
+                (commondata->observer_z - commondata->non_terminal_plane_center_z);
+        init_non_terminal_plane_side = (non_terminal_plane_side_value > 0.0);
+    } // END IF: initialize enabled plane side
+    bool init_terminal_plane_side = false;
+    if (commondata->terminal_plane_enabled) {
+        const double terminal_plane_normal_norm = sqrt(
+            commondata->terminal_plane_normal_x * commondata->terminal_plane_normal_x +
+            commondata->terminal_plane_normal_y * commondata->terminal_plane_normal_y +
+            commondata->terminal_plane_normal_z * commondata->terminal_plane_normal_z);
+        if (!isfinite(terminal_plane_normal_norm) || terminal_plane_normal_norm <= 1.0e-14) {
+            fprintf(stderr, "ERROR: an event-plane normal is degenerate.\n");
+            exit(EXIT_FAILURE);
+        } // END IF: degenerate event-plane normal
+        if (!isfinite(commondata->terminal_plane_min_coord_radius) ||
+            !isfinite(commondata->terminal_plane_max_coord_radius) ||
+            commondata->terminal_plane_min_coord_radius < 0.0 ||
+            commondata->terminal_plane_max_coord_radius <
+                commondata->terminal_plane_min_coord_radius) {
+            fprintf(
+                stderr,
+                "ERROR: terminal-plane coordinate-radius bounds are invalid.\n");
+            exit(EXIT_FAILURE);
+        } // END IF: invalid terminal radius interval
+        const double terminal_plane_side_value =
+            commondata->terminal_plane_normal_x *
+                (commondata->observer_x - commondata->terminal_plane_center_x) +
+            commondata->terminal_plane_normal_y *
+                (commondata->observer_y - commondata->terminal_plane_center_y) +
+            commondata->terminal_plane_normal_z *
+                (commondata->observer_z - commondata->terminal_plane_center_z);
+        init_terminal_plane_side = (terminal_plane_side_value > 0.0);
+    } // END IF: initialize enabled plane side
     if (all_photons->on_positive_side_of_non_terminal_plane_prev != NULL &&
         all_photons->on_positive_side_of_terminal_plane_prev != NULL) {
         for (long int plane_i = 0; plane_i < num_rays; ++plane_i) {

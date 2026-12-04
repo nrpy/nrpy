@@ -23,6 +23,9 @@ import nrpy.c_codegen as ccg
 import nrpy.c_function as cfc
 import nrpy.helpers.parallelization.utilities as parallel_utils
 import nrpy.params as par
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.numerical_rkf45_cuda import (
+    register_numerical_cuda_stage,
+)
 
 
 def calculate_ode_rhs_kernel(
@@ -30,6 +33,8 @@ def calculate_ode_rhs_kernel(
     coordinate_symbols: List[sp.Symbol],
     rhs_uses_metric_derivatives: bool,
     normalized_eom: bool = False,
+    host_trial: bool = False,
+    numerical_cuda: bool = False,
 ) -> None:
     r"""
     Provide the global kernel registration for computing the ODE right-hand side.
@@ -50,13 +55,20 @@ def calculate_ode_rhs_kernel(
         to true for ``g4DD`` and ``g4DD_d0`` and false for ``GammaUDD``.
     :param normalized_eom: Whether the state stores normalized photon variables
         ``u`` and ``PiD_i`` instead of direct four-momentum ``pU_i``.
+    :param host_trial: Whether to register the host evaluator for a CUDA project.
+    :param numerical_cuda: Whether to also register the numerical CUDA launcher.
     :raises ValueError: If the provided geodesic expression list is empty.
     """
     if not geodesic_rhs_expressions:
         raise ValueError(
             "geodesic_rhs_expressions must contain at least one mathematical expression."
         )
-    parallelization = par.parval_from_str("parallelization")
+    parallelization = "openmp" if host_trial else par.parval_from_str("parallelization")
+    name = (
+        "calculate_ode_rhs_kernel_host_trial"
+        if host_trial
+        else "calculate_ode_rhs_kernel"
+    )
 
     # Select the generated RHS inputs once for this registration.
     geometry_bundle_arg_name = "d_rhs_geometry_bundle"
@@ -174,6 +186,9 @@ def calculate_ode_rhs_kernel(
     if coordinate_time_preamble and str(coordinate_symbols[0]) in used_symbol_names:
         preamble_lines.append(coordinate_time_preamble)
 
+    arg_dict_cuda["bundle_stride"] = "const long int"
+    arg_dict_host["bundle_stride"] = "const long int"
+
     if normalized_eom:
         preamble_lines.extend(
             [
@@ -264,7 +279,7 @@ def calculate_ode_rhs_kernel(
     // OPENMP LOOP ARCHITECTURE
     //==========================================
     // Distribute photon rays across available CPU threads for parallel evaluation.
-    #pragma omp parallel for
+    #pragma omp parallel for if(chunk_size > 1)
     for(long int i = 0; i < chunk_size; i++) {
     """
         loop_postamble = "    } // END LOOP: for i over chunk_size rays"
@@ -275,13 +290,13 @@ def calculate_ode_rhs_kernel(
     // MACRO DEFINITIONS FOR BUNDLE ACCESS
     //==========================================
     // IDX_F maps a component to the flattened state bundle using SoA layout.
-    #define IDX_F(c, ray_id) ((c) * BUNDLE_CAPACITY + (ray_id)) // Computes the 1D index for the state bundle.
+    #define IDX_F(c, ray_id) ((c) * bundle_stride + (ray_id)) // Computes the 1D index for the state bundle.
     // IDX_METRIC maps a component to the flattened symmetric metric bundle.
-    #define IDX_METRIC(c, ray_id) ((c) * BUNDLE_CAPACITY + (ray_id)) // Computes the 1D index for the metric bundle.
+    #define IDX_METRIC(c, ray_id) ((c) * bundle_stride + (ray_id)) // Computes the 1D index for the metric bundle.
     // {geometry_index_comment}
-    #define {geometry_index_macro}(c, ray_id) ((c) * BUNDLE_CAPACITY + (ray_id))
+    #define {geometry_index_macro}(c, ray_id) ((c) * bundle_stride + (ray_id))
     // IDX_K maps a stage and component triplet to the flattened derivative bundle.
-    #define IDX_K(s, c, ray_id) (((s) - 1) * 9 * BUNDLE_CAPACITY + (c) * BUNDLE_CAPACITY + (ray_id)) // Computes the 1D index for the RKF45 derivative bundle.
+    #define IDX_K(s, c, ray_id) (((s) - 1) * 9 * bundle_stride + (c) * bundle_stride + (ray_id)) // Computes the 1D index for the RKF45 derivative bundle.
 
     {preamble_unpacking_str}
 
@@ -317,6 +332,11 @@ def calculate_ode_rhs_kernel(
     #undef IDX_K
     """
 
+    if numerical_cuda:
+        register_numerical_cuda_stage(
+            "calculate_ode_rhs_kernel_numerical_cuda", arg_dict_cuda, core_math
+        )
+
     kernel_body = f"{loop_preamble}\n{core_math}\n{loop_postamble}"
 
     # Generate the kernel and the C host wrapper.
@@ -327,7 +347,7 @@ def calculate_ode_rhs_kernel(
     }
 
     prefunc_kernel, launch_code = parallel_utils.generate_kernel_and_launch_code(
-        kernel_name="calculate_ode_rhs_kernel",
+        kernel_name=name,
         kernel_body=kernel_body,
         arg_dict_cuda=arg_dict_cuda,
         arg_dict_host=arg_dict_host,
@@ -364,14 +384,13 @@ def calculate_ode_rhs_kernel(
             "@param[out] d_k_bundle Pointer to the flattened derivative array.",
             "@param stage Current RKF45 stage index used to select the write offset.",
             "@param chunk_size Number of active rays in the bundle batch.",
+            "@param bundle_stride Distance between successive bundle components.",
             "@param stream_idx Active execution stream identifier.",
         ]
     )
     desc = "\n".join(desc_lines)
 
     cfunc_type = "void"
-
-    name = "calculate_ode_rhs_kernel"
 
     params_list = [
         "const double *restrict d_f_temp_bundle",
@@ -390,6 +409,7 @@ def calculate_ode_rhs_kernel(
             "double *restrict d_k_bundle",
             "const int stage",
             "const long int chunk_size",
+            "const long int bundle_stride",
             "const int stream_idx",
         ]
     )
@@ -410,6 +430,14 @@ def calculate_ode_rhs_kernel(
         include_CodeParameters_h=include_CodeParameters_h,
         body=body,
     )
+    if parallelization == "cuda":
+        calculate_ode_rhs_kernel(
+            geodesic_rhs_expressions,
+            coordinate_symbols,
+            rhs_uses_metric_derivatives,
+            normalized_eom,
+            host_trial=True,
+        )
 
 
 if __name__ == "__main__":

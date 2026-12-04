@@ -5,11 +5,11 @@ This module generates a BHaH diagnostics helper that, on each scheduled output
 step, evaluates the Cartesian covariant four-metric from the native BSSN
 evolution state using the transformed symbolic recipe in
 ``nrpy.equations.general_relativity.geodesics.geodesics``, and writes a stable
-binary payload for later raytracing.
+binary spacetime slice for later raytracing.
 
-Depending on ``raytracing_data_mode``, the payload stores the Cartesian metric
+Depending on ``raytracing_data_mode``, each slice stores the Cartesian metric
 alone, the metric plus its time derivative, or the metric plus Christoffels.
-The reader reconstructs only geometry absent from the selected payload.
+The reader reconstructs geometry absent from the selected slice format.
 
 Author: Dalton J. Moone
         daltonmoone **at** gmail **dot** com
@@ -17,7 +17,7 @@ Author: Dalton J. Moone
 
 from inspect import currentframe as cfr
 from types import FrameType as FT
-from typing import List, Sequence, Tuple, Union, cast
+from typing import List, Tuple, Union, cast
 
 import sympy as sp
 
@@ -97,18 +97,16 @@ def register_CFunction_output_raytracing_data(
     1. Cartesian coordinates ``(x, y, z)``.
     2. The 10 unique covariant four-metric components ``g4DD`` in a fixed
        upper-triangular order.
-    3. The mode-selected secondary payload: ten metric time derivatives for
-       ``g4DD_d0``, forty Christoffels for ``GammaUDD``, or both secondary
-       payloads for ``all``.
+    3. Ten metric time derivatives in ``g4DD_d0`` or forty Christoffels in
+       ``GammaUDD``. Mode ``all`` writes a file in each format.
 
     The exporter evaluates Cartesian metric expressions only on interior
     points. Cartesian coordinates are evaluated on the full logical grid.
-    Ghost-zone tensor payload records are then filled using the existing BHaH
+    Ghost-zone tensor records are then filled using the existing BHaH
     boundary ordering: pure outer ghost zones are extrapolated first, and
     inner-boundary records are copied from their mapped source records in
-    ``bcstruct``. The payload-local ordering remains zero-based storage order,
-    while the serialized payload window exposes the corresponding logical-grid
-    half-open interval ``[-NGHOSTS, Nxx + NGHOSTS)``.
+    ``bcstruct``. The file stores point records in zero-based array order
+    and records the logical-grid interval ``[-NGHOSTS, Nxx + NGHOSTS)``.
 
     :param CoordSystem: Coordinate system used by the evolved BSSN state.
     :param enable_rfm_precompute: Whether the generated project uses
@@ -219,74 +217,29 @@ def register_CFunction_output_raytracing_data(
                 use_static_time_derivatives=True,
             )
 
-    metric_components = METRIC_COMPONENTS
-    secondary_components: Sequence[
-        Union[Tuple[Tuple[int, int], str], Tuple[Tuple[int, int, int], str]]
-    ] = ()
-    if raytracing_data_mode == "g4DD_d0":
-        secondary_components = METRIC_D0_COMPONENTS
-    elif raytracing_data_mode == "GammaUDD":
-        secondary_components = CHRISTOFFEL_COMPONENTS
-
-    # Step 2: Flatten only the symbolic expressions required by the selected
-    #         output path. The all-mode path must not build a second unused
-    #         single-dataset interpolation kernel.
-    expr_list: List[sp.Expr] = []
-    lhs_list: List[str] = []
-    all_codegen_expr_list: List[sp.Expr] = []
-    all_codegen_lhs_list: List[str] = []
-    static_gamma_expr_list: List[sp.Expr] = []
-    static_gamma_lhs_list: List[str] = []
-    if raytracing_data_mode in ("GammaUDD", "all") and Gamma4UDD_static is not None:
-        static_gamma_expr_list = [
+    # Generate only the fields written by the requested slice files.
+    expr_list: List[sp.Expr] = [g4DD[mu][nu] for (mu, nu), _ in METRIC_COMPONENTS]
+    lhs_list = [f"REAL {name}" for _, name in METRIC_COMPONENTS]
+    if g4DD_d0 is not None:
+        expr_list.extend(g4DD_d0[mu][nu] for (mu, nu), _ in METRIC_D0_COMPONENTS)
+        lhs_list.extend(f"REAL {name}" for _, name in METRIC_D0_COMPONENTS)
+    if Gamma4UDD is not None:
+        expr_list.extend(
+            Gamma4UDD[alpha][mu][nu] for (alpha, mu, nu), _ in CHRISTOFFEL_COMPONENTS
+        )
+        lhs_list.extend(f"REAL {name}" for _, name in CHRISTOFFEL_COMPONENTS)
+    static_gamma = (
+        [
             Gamma4UDD_static[alpha][mu][nu]
             for (alpha, mu, nu), _ in CHRISTOFFEL_COMPONENTS
         ]
-        static_gamma_lhs_list = [
-            f"REAL Gamma4UDD_static{alpha}{mu}{nu}"
-            for (alpha, mu, nu), _ in CHRISTOFFEL_COMPONENTS
-        ]
-    if raytracing_data_mode == "all":
-        all_codegen_expr_list = [g4DD[mu][nu] for (mu, nu), _ in METRIC_COMPONENTS]
-        all_codegen_lhs_list = [f"REAL {name}" for _, name in METRIC_COMPONENTS]
-        assert g4DD_d0 is not None
-        all_codegen_expr_list.extend(
-            g4DD_d0[mu][nu] for (mu, nu), _ in METRIC_D0_COMPONENTS
-        )
-        all_codegen_lhs_list.extend(f"REAL {name}" for _, name in METRIC_D0_COMPONENTS)
-        assert Gamma4UDD is not None
-        all_codegen_expr_list.extend(
-            Gamma4UDD[alpha][mu][nu] for (alpha, mu, nu), _ in CHRISTOFFEL_COMPONENTS
-        )
-        all_codegen_lhs_list.extend(
-            f"REAL {name}" for _, name in CHRISTOFFEL_COMPONENTS
-        )
-        all_codegen_expr_list.extend(static_gamma_expr_list)
-        all_codegen_lhs_list.extend(static_gamma_lhs_list)
-    else:
-        expr_list = [g4DD[mu][nu] for (mu, nu), _ in metric_components]
-        lhs_list = [f"REAL {name}" for _, name in metric_components]
-        if raytracing_data_mode == "g4DD_d0":
-            assert g4DD_d0 is not None
-            expr_list.extend(g4DD_d0[mu][nu] for (mu, nu), _ in METRIC_D0_COMPONENTS)
-            lhs_list.extend(f"REAL {name}" for _, name in METRIC_D0_COMPONENTS)
-        elif raytracing_data_mode == "GammaUDD":
-            assert Gamma4UDD is not None
-            expr_list.extend(
-                Gamma4UDD[alpha][mu][nu]
-                for (alpha, mu, nu), _ in CHRISTOFFEL_COMPONENTS
-            )
-            lhs_list.extend(f"REAL {name}" for _, name in CHRISTOFFEL_COMPONENTS)
-            expr_list.extend(static_gamma_expr_list)
-            lhs_list.extend(static_gamma_lhs_list)
-    expression_list_for_definitions = (
-        all_codegen_expr_list if raytracing_data_mode == "all" else expr_list
+        if Gamma4UDD_static is not None
+        else []
     )
 
-    # Step 4: Ask the shared expression helpers which runtime parameters the
-    #         symbolic recipes need, then generate the corresponding C locals.
+    # Generate local bindings for parameters used by either point calculation.
     params_symbols, commondata_symbols = get_params_commondata_symbols_from_expr_list(
-        expression_list_for_definitions
+        expr_list + static_gamma
     )
     params_definitions = generate_definition_header(
         params_symbols,
@@ -299,106 +252,48 @@ def register_CFunction_output_raytracing_data(
         var_access="commondata->",
     )
 
-    # Step 5: Define the fixed-width header layout.
-    record_component_names = ["x", "y", "z"]
-    record_component_names.extend(name for _, name in metric_components)
-    record_component_names.extend(name for _, name in secondary_components)
-    header_label = {
-        "g4DD": "NRPy RT metric data",
-        "g4DD_d0": "NRPy RT metric and dt data",
-        "GammaUDD": "NRPy RT spacetime data",
-        "all": "NRPy RT spacetime data",
-    }[raytracing_data_mode]
-    record_component_name_bytes = 24
-    header_label_bytes = 32
-    format_name = {
-        "g4DD": "Cartesian g4DD",
-        "g4DD_d0": "Cartesian g4DD+g4DDdt",
-        "GammaUDD": "Cartesian g4DD+Gamma4UDD",
-        "all": "Cartesian g4DD+Gamma4UDD",
-    }[raytracing_data_mode]
-    format_name_bytes = 32
-    target_basis_name = "Cartesian"
-    basis_name_bytes = 16
-    coord_name_bytes = 32
-    loop_order_name = "i2maj_i0fast"
-    loop_order_name_bytes = 16
-    metric_component_name_bytes = 16
-    num_metric_components = len(metric_components)
-    num_secondary_components = len(secondary_components)
-    num_record_components = len(record_component_names)
-    point_record_real_count = 3 + num_metric_components + num_secondary_components
-    point_record_bytes = 8 * point_record_real_count
-    num_u32_header_fields = 19 if raytracing_data_mode == "GammaUDD" else 18
-    num_u64_header_fields = 15
-    num_f64_header_fields = 15
-    cf_convention_bytes = format_name_bytes
-    header_size_bytes = (
-        16
-        + num_u32_header_fields * 4
-        + num_u64_header_fields * 8
-        + num_f64_header_fields * 8
-        + header_label_bytes
-        + format_name_bytes
-        + basis_name_bytes
-        + coord_name_bytes
-        + loop_order_name_bytes
-        + cf_convention_bytes
-        + num_record_components * record_component_name_bytes
-        + num_metric_components * metric_component_name_bytes
-        + (
-            num_secondary_components * metric_component_name_bytes
-            if raytracing_data_mode == "GammaUDD"
-            else 0
-        )
+    # Each file shares the coordinate and metric fields, with optional tensor fields.
+    modes = {
+        "g4DD": ("NRPYRTMETRIC1", "NRPy RT metric data", "Cartesian g4DD", ()),
+        "g4DD_d0": (
+            "NRPYRTMETRIC2",
+            "NRPy RT metric and dt data",
+            "Cartesian g4DD+g4DDdt",
+            tuple(name for _, name in METRIC_D0_COMPONENTS),
+        ),
+        "GammaUDD": (
+            "NRPYRTDATA4D",
+            "NRPy RT spacetime data",
+            "Cartesian g4DD+Gamma4UDD",
+            tuple(name for _, name in CHRISTOFFEL_COMPONENTS),
+        ),
+    }
+    selected_modes = (
+        tuple(modes) if raytracing_data_mode == "all" else (raytracing_data_mode,)
     )
+    metric_names = tuple(name for _, name in METRIC_COMPONENTS)
     cf_convention = cast(str, par.parval_from_str("EvolvedConformalFactor_cf"))
+    _validate_fixed_width_string(CoordSystem, 32, "source_coord_system")
+    _validate_fixed_width_string(cf_convention, 32, "cf_convention")
+    for mode in selected_modes:
+        _, label, format_name, secondary_names = modes[mode]
+        _validate_fixed_width_string(label, 32, "header_label")
+        _validate_fixed_width_string(format_name, 32, "format_name")
+        for name in metric_names + secondary_names:
+            _validate_fixed_width_string(name, 24, "record_component_names")
+        for name in metric_names + (secondary_names if mode == "GammaUDD" else ()):
+            _validate_fixed_width_string(name, 16, "tensor_component_names")
 
-    # Step 5.a: Validate every fixed-width string before generating the C exporter.
-    _validate_fixed_width_string(header_label, header_label_bytes, "header_label")
-    _validate_fixed_width_string(format_name, format_name_bytes, "format_name")
-    _validate_fixed_width_string(target_basis_name, basis_name_bytes, "target_basis")
-    _validate_fixed_width_string(CoordSystem, coord_name_bytes, "source_coord_system")
-    _validate_fixed_width_string(loop_order_name, loop_order_name_bytes, "loop_order")
-    _validate_fixed_width_string(cf_convention, cf_convention_bytes, "cf_convention")
-    for component_name in record_component_names:
-        _validate_fixed_width_string(
-            component_name, record_component_name_bytes, "record_component_names"
-        )
-    for _, component_name in metric_components:
-        _validate_fixed_width_string(
-            component_name, metric_component_name_bytes, "metric_component_names"
-        )
-    if raytracing_data_mode == "GammaUDD":
-        for _, component_name in secondary_components:
-            _validate_fixed_width_string(
-                component_name,
-                metric_component_name_bytes,
-                "christoffel_component_names",
-            )
-
-    # Step 6: Build the interior-point evaluation kernel for the selected
-    #         output path. The all-mode path gets its own combined kernel below.
     rhs_bindings = ""
-    all_rhs_bindings = ""
-    if raytracing_data_mode in ("g4DD_d0", "GammaUDD"):
+    if raytracing_data_mode != "g4DD":
         rhs_bindings = """
   MAYBE_UNUSED const REAL alpha_d0 = rhs_gfs[IDX4pt(ALPHAGF, idx3)];
   MAYBE_UNUSED const REAL vetU_d00 = rhs_gfs[IDX4pt(VETU0GF, idx3)];
   MAYBE_UNUSED const REAL vetU_d01 = rhs_gfs[IDX4pt(VETU1GF, idx3)];
   MAYBE_UNUSED const REAL vetU_d02 = rhs_gfs[IDX4pt(VETU2GF, idx3)];
 """
-    if raytracing_data_mode == "all":
-        all_rhs_bindings = """
-  MAYBE_UNUSED const REAL alpha_d0 = rhs_gfs[IDX4pt(ALPHAGF, idx3)];
-  MAYBE_UNUSED const REAL vetU_d00 = rhs_gfs[IDX4pt(VETU0GF, idx3)];
-  MAYBE_UNUSED const REAL vetU_d01 = rhs_gfs[IDX4pt(VETU1GF, idx3)];
-  MAYBE_UNUSED const REAL vetU_d02 = rhs_gfs[IDX4pt(VETU2GF, idx3)];
-"""
 
-    loop = ""
-    if raytracing_data_mode != "all":
-        loop_body = rf"""
+    point_bindings = rf"""
 {commondata_definitions}
 {params_definitions}
   MAYBE_UNUSED const REAL invdxx0 = params->invdxx0;
@@ -412,119 +307,54 @@ def register_CFunction_output_raytracing_data(
       i0 - NGHOSTS, i1 - NGHOSTS, i2 - NGHOSTS, payload_i0_start,
       payload_i1_start, payload_i2_start, (uint64_t)Nxx_plus_2NGHOSTS0_u32,
       (uint64_t)Nxx_plus_2NGHOSTS1_u32, (uint64_t)Nxx_plus_2NGHOSTS2_u32);
-  const uint64_t base_index = point_index * (uint64_t)point_record_real_count;
 {rhs_bindings}
   const REAL *restrict in_gfs = y_n_gfs;
-
-{ccg.c_codegen(
-        expr_list,
-        lhs_list,
-        enable_fd_codegen=True,
-        enable_simd=False,
-        enable_fd_functions=False,
-        include_braces=False,
-    )}
 """
-        component_index = 3
-        for _, name in metric_components:
-            loop_body += (
-                f"  payload_buffer[base_index + {component_index}] = (double){name};\n"
-            )
-            component_index += 1
-        for _, name in secondary_components:
-            value_name = (
-                f"(use_static_christoffels ? Gamma4UDD_static{name[len('Gamma4UDD') :]} : {name})"
-                if raytracing_data_mode == "GammaUDD" and enable_static_christoffels
-                else name
-            )
-            loop_body += (
-                f"  payload_buffer[base_index + {component_index}] = "
-                f"(double){value_name};\n"
-            )
-            component_index += 1
-        # Step 7: Wrap the pointwise kernel in the standard BHaH interior loop.
-        loop = BHaH.simple_loop.simple_loop(
-            loop_body=loop_body,
-            loop_region="interior",
-            enable_intrinsics=False,
-            CoordSystem=CoordSystem,
-            enable_rfm_precompute=enable_rfm_precompute,
-            read_xxs=not enable_rfm_precompute,
-            OMP_collapse=1,
+    point_output = ""
+    for channel in selected_modes:
+        field_names = modes[channel][3]
+        suffix = f"_{channel}"
+        buffer_name = f"payload{suffix}"
+        point_bindings += (
+            f"  const uint64_t base_index{suffix} = "
+            f"point_index * (uint64_t)point_record_real_count{suffix};\n"
         )
+        component_names = tuple(name for _, name in METRIC_COMPONENTS) + field_names
+        for index, name in enumerate(component_names, start=3):
+            point_output += (
+                f"  {buffer_name}[base_index{suffix} + {index}] = (double){name};\n"
+            )
 
-    all_loop = ""
-
-    if raytracing_data_mode == "all":
-        all_loop_body = rf"""
-{commondata_definitions}
-{params_definitions}
-  MAYBE_UNUSED const REAL invdxx0 = params->invdxx0;
-  MAYBE_UNUSED const REAL invdxx1 = params->invdxx1;
-  MAYBE_UNUSED const REAL invdxx2 = params->invdxx2;
-  MAYBE_UNUSED const REAL xx0 = xx[0][i0];
-  MAYBE_UNUSED const REAL xx1 = xx[1][i1];
-  MAYBE_UNUSED const REAL xx2 = xx[2][i2];
-  MAYBE_UNUSED const int idx3 = IDX3(i0, i1, i2);
-  const uint64_t point_index = raytracing_data_point_index_from_logical_indices(
-      i0 - NGHOSTS, i1 - NGHOSTS, i2 - NGHOSTS, payload_i0_start,
-      payload_i1_start, payload_i2_start, (uint64_t)Nxx_plus_2NGHOSTS0_u32,
-      (uint64_t)Nxx_plus_2NGHOSTS1_u32, (uint64_t)Nxx_plus_2NGHOSTS2_u32);
-  const uint64_t base_index_g4DD =
-      point_index * (uint64_t)point_record_real_count_g4DD;
-  const uint64_t base_index_g4DD_d0 =
-      point_index * (uint64_t)point_record_real_count_g4DD_d0;
-  const uint64_t base_index_GammaUDD =
-      point_index * (uint64_t)point_record_real_count_GammaUDD;
-{all_rhs_bindings}
-  const REAL *restrict in_gfs = y_n_gfs;
-
-{ccg.c_codegen(
-        all_codegen_expr_list,
-        all_codegen_lhs_list,
-        enable_fd_codegen=True,
-        enable_simd=False,
-        enable_fd_functions=False,
-        include_braces=False,
-    )}
-"""
-        for component_index, (_, name) in enumerate(METRIC_COMPONENTS, start=3):
-            all_loop_body += (
-                f"  payload_g4DD[base_index_g4DD + {component_index}] = "
-                f"(double){name};\n"
+    # Select the Christoffel calculation before entering the OpenMP grid loop.
+    expression_variants = [expr_list]
+    if static_gamma:
+        expression_variants.append(expr_list[: -len(static_gamma)] + static_gamma)
+    loops = []
+    for expressions in expression_variants:
+        point_calculation = ccg.c_codegen(
+            expressions,
+            lhs_list,
+            enable_fd_codegen=True,
+            enable_simd=False,
+            enable_fd_functions=False,
+            include_braces=False,
+        )
+        loops.append(
+            BHaH.simple_loop.simple_loop(
+                loop_body=point_bindings + point_calculation + "\n" + point_output,
+                loop_region="interior",
+                enable_intrinsics=False,
+                CoordSystem=CoordSystem,
+                enable_rfm_precompute=enable_rfm_precompute,
+                read_xxs=not enable_rfm_precompute,
+                OMP_collapse=1,
             )
-            all_loop_body += (
-                f"  payload_g4DD_d0[base_index_g4DD_d0 + {component_index}] = "
-                f"(double){name};\n"
-            )
-            all_loop_body += (
-                f"  payload_GammaUDD[base_index_GammaUDD + {component_index}] = "
-                f"(double){name};\n"
-            )
-        for component_index, (_, name) in enumerate(METRIC_D0_COMPONENTS, start=13):
-            all_loop_body += (
-                f"  payload_g4DD_d0[base_index_g4DD_d0 + {component_index}] = "
-                f"(double){name};\n"
-            )
-        for component_index, (_, name) in enumerate(CHRISTOFFEL_COMPONENTS, start=13):
-            gamma_value = (
-                f"(use_static_christoffels ? "
-                f"Gamma4UDD_static{name[len('Gamma4UDD') :]} : {name})"
-                if enable_static_christoffels
-                else name
-            )
-            all_loop_body += (
-                f"  payload_GammaUDD[base_index_GammaUDD + {component_index}] = "
-                f"(double){gamma_value};\n"
-            )
-        all_loop = BHaH.simple_loop.simple_loop(
-            loop_body=all_loop_body,
-            loop_region="interior",
-            enable_intrinsics=False,
-            CoordSystem=CoordSystem,
-            enable_rfm_precompute=enable_rfm_precompute,
-            read_xxs=not enable_rfm_precompute,
-            OMP_collapse=1,
+        )
+    interior_loop = loops[0]
+    if static_gamma:
+        interior_loop = (
+            f"  if (use_static_christoffels) {{\n{loops[1]}\n"
+            f"  }} else {{\n{loops[0]}\n  }}\n"
         )
 
     # Step 8: Register the generated C exporter and its helper functions.
@@ -549,12 +379,12 @@ For a single mode, this function writes one binary file per diagnostics output
 to ``./raytracing_slices/<mode>/``. In ``all`` mode it writes one file in each
 of the three method directories during the same grid traversal.
 
-The established slice magic and payload layout are retained for each method:
+The established slice identifiers and point-record layout are retained for each method:
 g4DD stores 13 doubles per point, g4DD_d0 stores 23, and GammaUDD stores 53.
 
-where the eight-digit index is the diagnostics output index. Each file is
+The eight-digit filename index is the diagnostics output index. Each file is
 written to a unique temporary sibling path and then installed at the final
-path without overwriting an existing file. The payload stores the physical
+path without overwriting an existing file. Each slice stores the physical
 simulation time and one point record per full logical-grid point, including
 ghost zones.
 
@@ -570,9 +400,9 @@ evaluates the Cartesian metric only on interior logical-grid points.
 It then fills pure outer ghost-zone tensor fields using the existing BHaH
 2nd-order extrapolation ordering and copies inner-boundary ghost-zone tensor
 fields from their mapped source records in bcstruct. Point records are
-first assembled into a deterministic in-memory payload buffer using the
+first assembled into an array using the
 documented logical-grid ordering, then written to disk after the ghost-fill
-phase completes. The serialized payload metadata exposes the logical-grid
+phase completes. The slice header records the logical-grid
 half-open interval [-NGHOSTS, Nxx + NGHOSTS) while preserving the
 underlying zero-based storage order.
 
@@ -589,6 +419,7 @@ underlying zero-based storage order.
     )
     if enable_static_christoffels:
         params += ", const int use_static_christoffels"
+        desc += "@param use_static_christoffels Whether to compute Christoffels with zero metric time derivatives.\n"
 
     prefunc = r"""
 /**
@@ -600,6 +431,35 @@ static void raytracing_data_abort_with_message(const char *restrict message) {
   fprintf(stderr, "%s\n", message);
   exit(1);
 } // END FUNCTION: raytracing_data_abort_with_message
+
+static void raytracing_data_set_output_permissions(const int temporary_fd, const char *temporary_filename) {
+  const mode_t current_umask = umask((mode_t)0);
+  umask(current_umask);
+  if (fchmod(temporary_fd, (mode_t)(0666 & ~current_umask)) != 0) {
+    const int saved_errno = errno;
+    const int close_result = close(temporary_fd);
+    const int close_errno = close_result == 0 ? 0 : errno;
+    const int cleanup_result = remove(temporary_filename);
+    const int cleanup_errno = cleanup_result == 0 ? 0 : errno;
+    if (close_result != 0 || cleanup_result != 0) {
+      fprintf(stderr,
+              "Error: output_raytracing_data could not adjust permissions on %s and cleanup was incomplete. fchmod errno=%d close result=%d close errno=%d cleanup result=%d cleanup errno=%d\n",
+              temporary_filename,
+              saved_errno,
+              close_result,
+              close_errno,
+              cleanup_result,
+              cleanup_errno);
+      exit(1);
+    } // END IF: cleanup after fchmod failure failed
+    fprintf(stderr,
+            "Error: output_raytracing_data could not adjust permissions on %s. errno=%d\n",
+            temporary_filename,
+            saved_errno);
+    exit(1);
+  } // END IF: temporary output permissions failed
+} // END FUNCTION: set output slice permissions
+
 
 /**
  * Cast a nonnegative integer to uint32_t, aborting on invalid input.
@@ -625,7 +485,7 @@ static uint32_t raytracing_data_u32_from_nonnegative_int_or_abort(
             label,
             value);
     exit(1);
-  } // END IF: value exceeds the documented header
+  } // END IF: value exceeds uint64 range
   return (uint32_t)value;
 } // END FUNCTION: raytracing_data_u32_from_nonnegative_int_or_abort
 
@@ -690,7 +550,7 @@ static size_t raytracing_data_size_t_from_u64_or_abort(
             label,
             value);
     exit(1);
-  } // END IF: value exceeds the local size_t
+  } // END IF: value exceeds size_t range
   return (size_t)value;
 } // END FUNCTION: raytracing_data_size_t_from_u64_or_abort
 
@@ -806,7 +666,7 @@ static void raytracing_data_write_f64_or_abort(
  * Write an array of binary64 values in little-endian byte order.
  *
  * @param[in,out] fp  File pointer.
- * @param[in] values  Contiguous binary64 payload values.
+ * @param[in] values  Contiguous binary64 point-record values.
  * @param count  Number of binary64 values to write.
  * @param[in] label  Label for the error message.
  */
@@ -824,7 +684,7 @@ static void raytracing_data_write_f64_array_or_abort(
 
   for (size_t i = 0; i < count; i++) {
     raytracing_data_write_f64_or_abort(fp, values[i], label);
-  } // END LOOP: for i over payload binary64
+  } // END LOOP: for i over values
 } // END FUNCTION: raytracing_data_write_f64_array_or_abort
 
 /**
@@ -875,18 +735,18 @@ static void raytracing_data_write_fixed_length_string_or_abort(
 } // END FUNCTION: raytracing_data_write_fixed_length_string_or_abort
 
 /**
- * Map logical-grid indices to the payload-local point-record order.
+ * Map logical-grid indices to the point-record order.
  *
- * @param i0  Signed logical x0 index in the payload window.
- * @param i1  Signed logical x1 index in the payload window.
- * @param i2  Signed logical x2 index in the payload window.
- * @param payload_i0_start  Logical x0 start index of the half-open payload window.
- * @param payload_i1_start  Logical x1 start index of the half-open payload window.
- * @param payload_i2_start  Logical x2 start index of the half-open payload window.
+ * @param i0  Signed logical x0 index in the stored grid.
+ * @param i1  Signed logical x1 index in the stored grid.
+ * @param i2  Signed logical x2 index in the stored grid.
+ * @param payload_i0_start  Logical x0 start index of the stored grid.
+ * @param payload_i1_start  Logical x1 start index of the stored grid.
+ * @param payload_i2_start  Logical x2 start index of the stored grid.
  * @param payload_i0_count  Full logical-grid point count in the x0 direction.
  * @param payload_i1_count  Full logical-grid point count in the x1 direction.
  * @param payload_i2_count  Full logical-grid point count in the x2 direction.
- * @return The zero-based payload-local point index in i2-major, i0-fast order.
+ * @return The zero-based point-record index in i2-major, i0-fast order.
  */
 static uint64_t raytracing_data_point_index_from_logical_indices(
     const int i0,
@@ -904,537 +764,54 @@ static uint64_t raytracing_data_point_index_from_logical_indices(
   const int64_t j2_signed = (int64_t)i2 - payload_i2_start;
   if (j0_signed < 0 || j1_signed < 0 || j2_signed < 0) {
     raytracing_data_abort_with_message(
-        "Error: output_raytracing_data logical indices fell below the payload window.");
-  } // END IF: logical indices must not fall
+        "Error: output_raytracing_data logical indices fell below the stored grid.");
+  } // END IF: lower logical index bound
   const uint64_t j0 = (uint64_t)j0_signed;
   const uint64_t j1 = (uint64_t)j1_signed;
   const uint64_t j2 = (uint64_t)j2_signed;
   if (j0 >= payload_i0_count || j1 >= payload_i1_count ||
       j2 >= payload_i2_count) {
     raytracing_data_abort_with_message(
-        "Error: output_raytracing_data logical indices exceeded payload bounds.");
-  } // END IF: logical indices must stay within
+        "Error: output_raytracing_data logical indices exceeded the stored grid.");
+  } // END IF: upper logical index bound
   return j0 + payload_i0_count * (j1 + payload_i1_count * j2);
 } // END FUNCTION: raytracing_data_point_index_from_logical_indices
 
 """
 
-    if raytracing_data_mode == "all":
-        all_header_prefix_bytes = (
-            16
-            + 18 * 4
-            + 15 * 8
-            + 15 * 8
-            + header_label_bytes
-            + format_name_bytes
-            + basis_name_bytes
-            + coord_name_bytes
-            + loop_order_name_bytes
-            + cf_convention_bytes
-        )
-        all_channel_specs = (
-            (
-                "g4DD",
-                "NRPYRTMETRIC1",
-                "NRPy RT metric data",
-                "Cartesian g4DD",
-                18,
-                13,
-                METRIC_COMPONENTS,
-                (),
-                False,
-            ),
-            (
-                "g4DD_d0",
-                "NRPYRTMETRIC2",
-                "NRPy RT metric and dt data",
-                "Cartesian g4DD+g4DDdt",
-                18,
-                23,
-                METRIC_COMPONENTS,
-                METRIC_D0_COMPONENTS,
-                False,
-            ),
-            (
-                "GammaUDD",
-                "NRPYRTDATA4D",
-                "NRPy RT spacetime data",
-                "Cartesian g4DD+Gamma4UDD",
-                19,
-                53,
-                METRIC_COMPONENTS,
-                CHRISTOFFEL_COMPONENTS,
-                True,
-            ),
-        )
-        all_body = r"""
-  if (commondata->NUMGRIDS != 1)
-    raytracing_data_abort_with_message(
-        "Error: output_raytracing_data currently requires commondata->NUMGRIDS == 1.");
-  if (time_output_index < 0)
-    raytracing_data_abort_with_message(
-        "Error: output_raytracing_data received a negative output index.");
-
-  raytracing_data_validate_binary64_output_or_abort();
-
-  const params_struct *restrict params = &griddata[0].params;
-  const bc_struct *restrict bcstruct = &griddata[0].bcstruct;
-  const rfm_struct *restrict rfmstruct = griddata[0].rfmstruct;
-  const REAL *restrict y_n_gfs = griddata[0].gridfuncs.y_n_gfs;
-  REAL *restrict auxevol_gfs = griddata[0].gridfuncs.auxevol_gfs;
-  REAL *restrict xx[3] = {
-      griddata[0].xx[0],
-      griddata[0].xx[1],
-      griddata[0].xx[2],
-  };
+    prefunc += r"""
+/**
+ * Write one ray-tracing slice and install it without replacing existing data.
+ *
+ * @param[in] params Logical grid dimensions and coordinate parameters.
+ * @param time_output_index Scheduled slice index.
+ * @param simulation_time Coordinate time of the grid data.
+ * @param[in] mode Name of the storage format directory.
+ * @param[in] magic File identifier padded to sixteen bytes.
+ * @param[in] label Human-readable file label.
+ * @param[in] format Storage format name.
+ * @param record_component_count Number of coordinate and tensor fields per point.
+ * @param christoffel_component_count Number of Christoffels in a GammaUDD record.
+ * @param[in] record_names Names of the coordinate and tensor fields.
+ * @param[in] payload Cartesian coordinate and tensor records, including ghost zones.
+ */
+static void raytracing_data_write_slice(
+    const params_struct *params, const int time_output_index, const double simulation_time,
+    const char *mode, const char magic[16], const char *label, const char *format,
+    const uint32_t record_component_count, const uint32_t christoffel_component_count,
+    const char *const *record_names, const double *payload) {
+  const uint32_t num_grids = 1U;
+  const uint32_t metric_component_count = 10U;
+  const uint32_t point_record_real_count = record_component_count;
+  const uint32_t point_record_bytes = 8U * record_component_count;
+  const uint32_t header_size =
+      16U + 18U * 4U + 30U * 8U + 160U + 24U * record_component_count
+      + 16U * metric_component_count
+      + (christoffel_component_count ? 4U + 16U * christoffel_component_count : 0U);
   const uint32_t output_index =
       raytracing_data_u32_from_nonnegative_int_or_abort(
           time_output_index, "time_output_index");
-  const uint32_t num_grids = (uint32_t)commondata->NUMGRIDS;
   const uint32_t serialized_real_bytes = 8U;
-  const uint32_t payload_includes_ghost_zones = 1U;
-  const uint32_t file_is_little_endian = 1U;
-  const uint32_t time_variable_is_f64 = 1U;
-  const uint32_t reserved_u32 = 0U;
-  const uint32_t Nxx0 =
-      raytracing_data_u32_from_nonnegative_int_or_abort(params->Nxx0, "Nxx0");
-  const uint32_t Nxx1 =
-      raytracing_data_u32_from_nonnegative_int_or_abort(params->Nxx1, "Nxx1");
-  const uint32_t Nxx2 =
-      raytracing_data_u32_from_nonnegative_int_or_abort(params->Nxx2, "Nxx2");
-  const uint32_t Nxx_plus_2NGHOSTS0_u32 =
-      raytracing_data_u32_from_nonnegative_int_or_abort(
-          params->Nxx_plus_2NGHOSTS0, "Nxx_plus_2NGHOSTS0");
-  const uint32_t Nxx_plus_2NGHOSTS1_u32 =
-      raytracing_data_u32_from_nonnegative_int_or_abort(
-          params->Nxx_plus_2NGHOSTS1, "Nxx_plus_2NGHOSTS1");
-  const uint32_t Nxx_plus_2NGHOSTS2_u32 =
-      raytracing_data_u32_from_nonnegative_int_or_abort(
-          params->Nxx_plus_2NGHOSTS2, "Nxx_plus_2NGHOSTS2");
-  const uint64_t point_record_count = raytracing_data_mul_u64_or_abort(
-      raytracing_data_mul_u64_or_abort(
-          (uint64_t)Nxx_plus_2NGHOSTS0_u32,
-          (uint64_t)Nxx_plus_2NGHOSTS1_u32,
-          "Nxx_plus_2NGHOSTS0*Nxx_plus_2NGHOSTS1"),
-      (uint64_t)Nxx_plus_2NGHOSTS2_u32,
-      "full logical-grid point count");
-  const int64_t payload_i0_start = -(int64_t)NGHOSTS;
-  const int64_t payload_i1_start = -(int64_t)NGHOSTS;
-  const int64_t payload_i2_start = -(int64_t)NGHOSTS;
-  const int64_t payload_i0_end = (int64_t)Nxx0 + (int64_t)NGHOSTS;
-  const int64_t payload_i1_end = (int64_t)Nxx1 + (int64_t)NGHOSTS;
-  const int64_t payload_i2_end = (int64_t)Nxx2 + (int64_t)NGHOSTS;
-  SET_NXX_PLUS_2NGHOSTS_VARS(0);
-  const double dxx[3] = {
-      (double)params->dxx0, (double)params->dxx1, (double)params->dxx2
-  };
-  const double invdxx[3] = {
-      (double)params->invdxx0, (double)params->invdxx1, (double)params->invdxx2
-  };
-  const double xxmin[3] = {
-      (double)params->xxmin0, (double)params->xxmin1, (double)params->xxmin2
-  };
-  const double xxmax[3] = {
-      (double)params->xxmax0, (double)params->xxmax1, (double)params->xxmax2
-  };
-  const double cart_origin[3] = {
-      (double)params->Cart_originx,
-      (double)params->Cart_originy,
-      (double)params->Cart_originz
-  };
-"""
-        for (
-            mode_name,
-            _,
-            _,
-            _,
-            header_fields,
-            record_count,
-            metric_names,
-            secondary_names,
-            has_gamma_count,
-        ) in all_channel_specs:
-            metric_count = len(metric_names)
-            secondary_count = len(secondary_names)
-            header_size = (
-                all_header_prefix_bytes
-                + (header_fields - 18) * 4
-                + record_count * record_component_name_bytes
-                + metric_count * metric_component_name_bytes
-                + (
-                    secondary_count * metric_component_name_bytes
-                    if has_gamma_count
-                    else 0
-                )
-            )
-            all_body += rf"""
-  const uint32_t header_size_{mode_name} = {header_size}U;
-  const uint32_t record_component_count_{mode_name} = {record_count}U;
-  const uint32_t metric_component_count_{mode_name} = {metric_count}U;
-  {f"const uint32_t christoffel_component_count_{mode_name} = {secondary_count}U;" if has_gamma_count else ""}
-  const uint32_t point_record_real_count_{mode_name} = {record_count}U;
-  const uint32_t point_record_bytes_{mode_name} =
-      8U * point_record_real_count_{mode_name};
-  const uint64_t point_records_bytes_{mode_name} =
-      raytracing_data_mul_u64_or_abort(
-          point_record_count, (uint64_t)point_record_bytes_{mode_name},
-          "point-record payload size");
-  const uint64_t payload_value_count_u64_{mode_name} =
-      raytracing_data_mul_u64_or_abort(
-          point_record_count, (uint64_t)point_record_real_count_{mode_name},
-          "point-record payload value count");
-  const size_t point_records_bytes_size_t_{mode_name} =
-      raytracing_data_size_t_from_u64_or_abort(
-          point_records_bytes_{mode_name}, "point-record payload size");
-  const size_t payload_value_count_{mode_name} =
-      raytracing_data_size_t_from_u64_or_abort(
-          payload_value_count_u64_{mode_name}, "point-record payload value count");
-  double *restrict payload_{mode_name};
-  BHAH_MALLOC(payload_{mode_name}, point_records_bytes_size_t_{mode_name});
-  if (payload_{mode_name} == NULL)
-    raytracing_data_abort_with_message(
-        "Error: output_raytracing_data could not allocate an all-mode payload buffer.");
-"""
-        all_body += r"""
-  const uint64_t Nxx_plus_2NGHOSTS_tot = raytracing_data_mul_u64_or_abort(
-      raytracing_data_mul_u64_or_abort(
-          (uint64_t)params->Nxx_plus_2NGHOSTS0,
-          (uint64_t)params->Nxx_plus_2NGHOSTS1,
-          "Nxx_plus_2NGHOSTS_tot"),
-      (uint64_t)params->Nxx_plus_2NGHOSTS2,
-      "Nxx_plus_2NGHOSTS_tot");
-  const uint64_t rhs_gfs_bytes_u64 = raytracing_data_mul_u64_or_abort(
-      raytracing_data_mul_u64_or_abort(
-          (uint64_t)NUM_EVOL_GFS, Nxx_plus_2NGHOSTS_tot, "rhs_gfs value count"),
-      (uint64_t)sizeof(REAL), "rhs_gfs byte count");
-  const size_t rhs_gfs_bytes = raytracing_data_size_t_from_u64_or_abort(
-      rhs_gfs_bytes_u64, "rhs_gfs byte count");
-  REAL *restrict rhs_gfs;
-  BHAH_MALLOC(rhs_gfs, rhs_gfs_bytes);
-  if (rhs_gfs == NULL)
-    raytracing_data_abort_with_message(
-        "Error: output_raytracing_data could not allocate rhs_gfs.");
-  Ricci_eval(params, rfmstruct, y_n_gfs, auxevol_gfs);
-  rhs_eval(commondata, params, rfmstruct, auxevol_gfs, y_n_gfs, rhs_gfs);
-
-  for (int i2 = 0; i2 < Nxx_plus_2NGHOSTS2; i2++) {
-    for (int i1 = 0; i1 < Nxx_plus_2NGHOSTS1; i1++) {
-      for (int i0 = 0; i0 < Nxx_plus_2NGHOSTS0; i0++) {
-        const uint64_t point_index = raytracing_data_point_index_from_logical_indices(
-            i0 - NGHOSTS, i1 - NGHOSTS, i2 - NGHOSTS, payload_i0_start,
-            payload_i1_start, payload_i2_start,
-            (uint64_t)Nxx_plus_2NGHOSTS0_u32,
-            (uint64_t)Nxx_plus_2NGHOSTS1_u32,
-            (uint64_t)Nxx_plus_2NGHOSTS2_u32);
-        const REAL xOrig[3] = {xx[0][i0], xx[1][i1], xx[2][i2]};
-        REAL xCart[3];
-        xx_to_Cart(params, xOrig, xCart);
-"""
-        for mode_name, _, _, _, _, _, _, _, _ in all_channel_specs:
-            all_body += rf"""
-        const uint64_t base_index_{mode_name} =
-            point_index * (uint64_t)point_record_real_count_{mode_name};
-        payload_{mode_name}[base_index_{mode_name} + 0] = (double)xCart[0];
-        payload_{mode_name}[base_index_{mode_name} + 1] = (double)xCart[1];
-        payload_{mode_name}[base_index_{mode_name} + 2] = (double)xCart[2];
-"""
-        all_body += r"""
-      } // END LOOP: for i0 over all-mode coordinate
-    } // END LOOP: for i1 over all-mode coordinate
-  } // END LOOP: for i2 over all-mode coordinate
-
-"""
-        all_body += all_loop
-        all_body += r"""
-  const bc_info_struct *restrict bc_info = &bcstruct->bc_info;
-  for (int which_gz = 0; which_gz < NGHOSTS; which_gz++) {
-    for (int dirn = 0; dirn < 3; dirn++) {
-      const int num_pure_outer_boundary_points =
-          bc_info->num_pure_outer_boundary_points[which_gz][dirn];
-      if (num_pure_outer_boundary_points <= 0)
-        continue;
-      const size_t gz_idx = (size_t)dirn + 3U * (size_t)which_gz;
-      const outerpt_bc_struct *restrict pure_outer_bc_array =
-          bcstruct->pure_outer_bc_array[gz_idx];
-#pragma omp parallel for schedule(static)
-      for (int idx2d = 0; idx2d < num_pure_outer_boundary_points; idx2d++) {
-        const short i0 = pure_outer_bc_array[idx2d].i0;
-        const short i1 = pure_outer_bc_array[idx2d].i1;
-        const short i2 = pure_outer_bc_array[idx2d].i2;
-        const short face_x0 = pure_outer_bc_array[idx2d].FACEX0;
-        const short face_x1 = pure_outer_bc_array[idx2d].FACEX1;
-        const short face_x2 = pure_outer_bc_array[idx2d].FACEX2;
-        const int idx_offset0 = IDX3(i0, i1, i2);
-        const int idx_offset1 = IDX3(i0 + face_x0, i1 + face_x1, i2 + face_x2);
-        const int idx_offset2 = IDX3(i0 + 2 * face_x0, i1 + 2 * face_x1, i2 + 2 * face_x2);
-        const int idx_offset3 = IDX3(i0 + 3 * face_x0, i1 + 3 * face_x1, i2 + 3 * face_x2);
-"""
-        for mode_name, _, _, _, _, _, _, _, _ in all_channel_specs:
-            all_body += rf"""
-        const size_t base_offset0_{mode_name} =
-            (size_t)idx_offset0 * (size_t)point_record_real_count_{mode_name};
-        const size_t base_offset1_{mode_name} =
-            (size_t)idx_offset1 * (size_t)point_record_real_count_{mode_name};
-        const size_t base_offset2_{mode_name} =
-            (size_t)idx_offset2 * (size_t)point_record_real_count_{mode_name};
-        const size_t base_offset3_{mode_name} =
-            (size_t)idx_offset3 * (size_t)point_record_real_count_{mode_name};
-        for (size_t comp = 3; comp < (size_t)point_record_real_count_{mode_name}; comp++) {{
-          payload_{mode_name}[base_offset0_{mode_name} + comp] =
-              3.0 * payload_{mode_name}[base_offset1_{mode_name} + comp]
-              - 3.0 * payload_{mode_name}[base_offset2_{mode_name} + comp]
-              + payload_{mode_name}[base_offset3_{mode_name} + comp];
-        }} // END LOOP: for comp over {mode_name} tensor
-"""
-        all_body += r"""
-      } // END LOOP: for idx2d over all-mode outer
-    } // END LOOP: for dirn over all-mode outer
-  } // END LOOP: for which_gz over all-mode ghost
-
-#pragma omp parallel for schedule(static)
-  for (int pt = 0; pt < bc_info->num_inner_boundary_points; pt++) {
-    const innerpt_bc_struct *restrict bc = &bcstruct->inner_bc_array[pt];
-"""
-        for mode_name, _, _, _, _, _, _, _, _ in all_channel_specs:
-            all_body += rf"""
-    const size_t dst_base_offset_{mode_name} =
-        (size_t)bc->dstpt * (size_t)point_record_real_count_{mode_name};
-    const size_t src_base_offset_{mode_name} =
-        (size_t)bc->srcpt * (size_t)point_record_real_count_{mode_name};
-    for (size_t comp = 3; comp < (size_t)point_record_real_count_{mode_name}; comp++) {{
-      payload_{mode_name}[dst_base_offset_{mode_name} + comp] =
-          payload_{mode_name}[src_base_offset_{mode_name} + comp];
-    }} // END LOOP: for comp over {mode_name} inner-boundary
-"""
-        all_body += r"""
-  } // END LOOP: for pt over all-mode inner
-
-"""
-        for (
-            mode_name,
-            magic,
-            channel_label,
-            channel_format,
-            _header_fields,
-            _record_count,
-            metric_names,
-            secondary_names,
-            has_gamma_count,
-        ) in all_channel_specs:
-            record_names = (
-                ["x", "y", "z"]
-                + [name for _, name in metric_names]
-                + [name for _, name in secondary_names]
-            )
-            metric_component_names = [name for _, name in metric_names]
-            secondary_component_names = [name for _, name in secondary_names]
-            block = rf"""
-  {{
-    const char magic_{mode_name}[16] = "{magic}";
-    char final_filename_{mode_name}[256];
-    char temporary_filename_{mode_name}[256];
-    if (mkdir("raytracing_slices", (mode_t)0777) != 0 && errno != EEXIST)
-      raytracing_data_abort_with_message(
-          "Error: output_raytracing_data could not create raytracing_slices.");
-    if (mkdir("raytracing_slices/{mode_name}", (mode_t)0777) != 0 && errno != EEXIST)
-      raytracing_data_abort_with_message(
-          "Error: output_raytracing_data could not create an all-mode method directory.");
-    snprintf(final_filename_{mode_name}, sizeof(final_filename_{mode_name}),
-             "./raytracing_slices/{mode_name}/raytracing_data_t%08d.bin",
-             time_output_index);
-    snprintf(temporary_filename_{mode_name}, sizeof(temporary_filename_{mode_name}),
-             "./raytracing_slices/{mode_name}/raytracing_data_t%08d.bin.tmp.XXXXXX",
-             time_output_index);
-    const int temporary_fd_{mode_name} = mkstemp(temporary_filename_{mode_name});
-    if (temporary_fd_{mode_name} == -1)
-      raytracing_data_abort_with_message(
-          "Error: output_raytracing_data could not create an all-mode temporary file.");
-    FILE *restrict fp_{mode_name} = fdopen(temporary_fd_{mode_name}, "wb");
-    if (fp_{mode_name} == NULL) {{
-      close(temporary_fd_{mode_name});
-      remove(temporary_filename_{mode_name});
-      raytracing_data_abort_with_message(
-          "Error: output_raytracing_data could not open an all-mode temporary file.");
-    }} // END IF: all-mode temporary file unavailable
-    raytracing_data_write_or_abort(fp_{mode_name}, magic_{mode_name}, sizeof(char), 16, "magic");
-    raytracing_data_write_u32_or_abort(fp_{mode_name}, header_size_{mode_name}, "header_size");
-    raytracing_data_write_u32_or_abort(fp_{mode_name}, output_index, "output_index");
-    raytracing_data_write_u32_or_abort(fp_{mode_name}, num_grids, "num_grids");
-    raytracing_data_write_u32_or_abort(fp_{mode_name}, serialized_real_bytes, "serialized_real_bytes");
-    raytracing_data_write_u32_or_abort(fp_{mode_name}, record_component_count_{mode_name}, "record_component_count");
-    raytracing_data_write_u32_or_abort(fp_{mode_name}, metric_component_count_{mode_name}, "metric_component_count");
-"""
-            if has_gamma_count:
-                block += rf"""    raytracing_data_write_u32_or_abort(
-        fp_{mode_name}, christoffel_component_count_{mode_name}, "christoffel_component_count");
-"""
-            block += rf"""    raytracing_data_write_u32_or_abort(fp_{mode_name}, point_record_real_count_{mode_name}, "point_record_real_count");
-    raytracing_data_write_u32_or_abort(fp_{mode_name}, point_record_bytes_{mode_name}, "point_record_bytes");
-    raytracing_data_write_u32_or_abort(fp_{mode_name}, payload_includes_ghost_zones, "payload_includes_ghost_zones");
-    raytracing_data_write_u32_or_abort(fp_{mode_name}, file_is_little_endian, "file_is_little_endian");
-    raytracing_data_write_u32_or_abort(fp_{mode_name}, time_variable_is_f64, "time_variable_is_f64");
-    raytracing_data_write_u32_or_abort(fp_{mode_name}, reserved_u32, "reserved_u32");
-    raytracing_data_write_u32_or_abort(fp_{mode_name}, Nxx0, "Nxx0");
-    raytracing_data_write_u32_or_abort(fp_{mode_name}, Nxx1, "Nxx1");
-    raytracing_data_write_u32_or_abort(fp_{mode_name}, Nxx2, "Nxx2");
-    raytracing_data_write_u32_or_abort(fp_{mode_name}, Nxx_plus_2NGHOSTS0_u32, "Nxx_plus_2NGHOSTS0");
-    raytracing_data_write_u32_or_abort(fp_{mode_name}, Nxx_plus_2NGHOSTS1_u32, "Nxx_plus_2NGHOSTS1");
-    raytracing_data_write_u32_or_abort(fp_{mode_name}, Nxx_plus_2NGHOSTS2_u32, "Nxx_plus_2NGHOSTS2");
-    raytracing_data_write_u64_or_abort(fp_{mode_name}, point_record_count, "point_record_count");
-    raytracing_data_write_u64_or_abort(fp_{mode_name}, (uint64_t)header_size_{mode_name}, "simulation_time_offset");
-    raytracing_data_write_u64_or_abort(fp_{mode_name}, (uint64_t)header_size_{mode_name} + 8ULL, "point_records_offset");
-    raytracing_data_write_u64_or_abort(fp_{mode_name}, point_records_bytes_{mode_name}, "point_records_bytes");
-    raytracing_data_write_u64_or_abort(fp_{mode_name}, (uint64_t)header_size_{mode_name} + 8ULL + point_records_bytes_{mode_name}, "total_file_bytes");
-    raytracing_data_write_u64_or_abort(fp_{mode_name}, (uint64_t)NGHOSTS, "NGHOSTS");
-    raytracing_data_write_u64_or_abort(fp_{mode_name}, (uint64_t)Nxx_plus_2NGHOSTS0_u32, "payload_i0_count");
-    raytracing_data_write_u64_or_abort(fp_{mode_name}, (uint64_t)Nxx_plus_2NGHOSTS1_u32, "payload_i1_count");
-    raytracing_data_write_u64_or_abort(fp_{mode_name}, (uint64_t)Nxx_plus_2NGHOSTS2_u32, "payload_i2_count");
-    raytracing_data_write_i64_or_abort(fp_{mode_name}, payload_i0_start, "payload_i0_start");
-    raytracing_data_write_i64_or_abort(fp_{mode_name}, payload_i1_start, "payload_i1_start");
-    raytracing_data_write_i64_or_abort(fp_{mode_name}, payload_i2_start, "payload_i2_start");
-    raytracing_data_write_i64_or_abort(fp_{mode_name}, payload_i0_end, "payload_i0_end");
-    raytracing_data_write_i64_or_abort(fp_{mode_name}, payload_i1_end, "payload_i1_end");
-    raytracing_data_write_i64_or_abort(fp_{mode_name}, payload_i2_end, "payload_i2_end");
-    for (int i = 0; i < 3; i++) raytracing_data_write_f64_or_abort(fp_{mode_name}, dxx[i], "dxx");
-    for (int i = 0; i < 3; i++) raytracing_data_write_f64_or_abort(fp_{mode_name}, invdxx[i], "invdxx");
-    for (int i = 0; i < 3; i++) raytracing_data_write_f64_or_abort(fp_{mode_name}, xxmin[i], "xxmin");
-    for (int i = 0; i < 3; i++) raytracing_data_write_f64_or_abort(fp_{mode_name}, xxmax[i], "xxmax");
-    for (int i = 0; i < 3; i++) raytracing_data_write_f64_or_abort(fp_{mode_name}, cart_origin[i], "cart_origin");
-    raytracing_data_write_fixed_length_string_or_abort(fp_{mode_name}, "{channel_label}", 32, "header_label");
-    raytracing_data_write_fixed_length_string_or_abort(fp_{mode_name}, "{channel_format}", 32, "format_name");
-    raytracing_data_write_fixed_length_string_or_abort(fp_{mode_name}, "Cartesian", 16, "target_basis");
-    raytracing_data_write_fixed_length_string_or_abort(fp_{mode_name}, "{CoordSystem}", 32, "source_coord_system");
-    raytracing_data_write_fixed_length_string_or_abort(fp_{mode_name}, "i2maj_i0fast", 16, "loop_order");
-    raytracing_data_write_fixed_length_string_or_abort(fp_{mode_name}, "{cf_convention}", 32, "cf_convention");
-"""
-            for component_name in record_names:
-                block += (
-                    "    raytracing_data_write_fixed_length_string_or_abort("
-                    f'fp_{mode_name}, "{component_name}", 24, "record_component_names");\n'
-                )
-            for component_name in metric_component_names:
-                block += (
-                    "    raytracing_data_write_fixed_length_string_or_abort("
-                    f'fp_{mode_name}, "{component_name}", 16, "metric_component_names");\n'
-                )
-            if has_gamma_count:
-                for component_name in secondary_component_names:
-                    block += (
-                        "    raytracing_data_write_fixed_length_string_or_abort("
-                        f'fp_{mode_name}, "{component_name}", 16, "christoffel_component_names");\n'
-                    )
-            block += rf"""    raytracing_data_write_f64_or_abort(fp_{mode_name}, (double)commondata->time, "simulation_time");
-    raytracing_data_write_f64_array_or_abort(
-        fp_{mode_name}, payload_{mode_name}, payload_value_count_{mode_name}, "point-record payload");
-    if (fflush(fp_{mode_name}) != 0) {{
-      fclose(fp_{mode_name});
-      remove(temporary_filename_{mode_name});
-      raytracing_data_abort_with_message(
-          "Error: output_raytracing_data failed while flushing an all-mode file.");
-    }} // END IF: all-mode file flush failed
-    if (fclose(fp_{mode_name}) != 0) {{
-      remove(temporary_filename_{mode_name});
-      raytracing_data_abort_with_message(
-          "Error: output_raytracing_data failed while closing an all-mode file.");
-    }} // END IF: all-mode file close failed
-    BHAH_FREE(payload_{mode_name});
-    if (link(temporary_filename_{mode_name}, final_filename_{mode_name}) != 0) {{
-      const int saved_errno = errno;
-      if (remove(temporary_filename_{mode_name}) != 0 && saved_errno != EEXIST)
-        raytracing_data_abort_with_message(
-            "Error: output_raytracing_data could not clean up an all-mode file.");
-      if (saved_errno != EEXIST)
-        raytracing_data_abort_with_message(
-            "Error: output_raytracing_data could not install an all-mode file.");
-    }} else if (remove(temporary_filename_{mode_name}) != 0) {{
-      raytracing_data_abort_with_message(
-          "Error: output_raytracing_data could not remove an all-mode temporary file.");
-    }} // END ELSE IF: all-mode file installation
-  }} // END BLOCK: write {mode_name} all-mode slice
-"""
-            all_body += block
-        all_body += "  BHAH_FREE(rhs_gfs);\n"
-        body = all_body
-    else:
-        single_mode_magic = {
-            "g4DD": "NRPYRTMETRIC1",
-            "g4DD_d0": "NRPYRTMETRIC2",
-            "GammaUDD": "NRPYRTDATA4D",
-        }[raytracing_data_mode]
-        rhs_gfs_cleanup = (
-            "  BHAH_FREE(rhs_gfs);\n"
-            if raytracing_data_mode in ("g4DD_d0", "GammaUDD")
-            else ""
-        )
-        christoffel_count_declaration = (
-            f"  const uint32_t christoffel_component_count = "
-            f"{num_secondary_components}U;\n"
-            if raytracing_data_mode == "GammaUDD"
-            else ""
-        )
-        rhs_gfs_initialization = (
-            r"""  const uint64_t Nxx_plus_2NGHOSTS_tot = raytracing_data_mul_u64_or_abort(
-      raytracing_data_mul_u64_or_abort(
-          (uint64_t)params->Nxx_plus_2NGHOSTS0,
-          (uint64_t)params->Nxx_plus_2NGHOSTS1,
-          "Nxx_plus_2NGHOSTS_tot"),
-      (uint64_t)params->Nxx_plus_2NGHOSTS2,
-      "Nxx_plus_2NGHOSTS_tot");
-  const uint64_t rhs_gfs_bytes_u64 = raytracing_data_mul_u64_or_abort(
-      raytracing_data_mul_u64_or_abort(
-          (uint64_t)NUM_EVOL_GFS, Nxx_plus_2NGHOSTS_tot, "rhs_gfs value count"),
-      (uint64_t)sizeof(REAL), "rhs_gfs byte count");
-  const size_t rhs_gfs_bytes = raytracing_data_size_t_from_u64_or_abort(
-      rhs_gfs_bytes_u64, "rhs_gfs byte count");
-  REAL *restrict rhs_gfs;
-  BHAH_MALLOC(rhs_gfs, rhs_gfs_bytes);
-  if (rhs_gfs == NULL)
-    raytracing_data_abort_with_message(
-        "Error: output_raytracing_data could not allocate rhs_gfs.");
-  Ricci_eval(params, rfmstruct, y_n_gfs, auxevol_gfs);
-  rhs_eval(commondata, params, rfmstruct, auxevol_gfs, y_n_gfs, rhs_gfs);
-"""
-            if raytracing_data_mode in ("g4DD_d0", "GammaUDD")
-            else ""
-        )
-        christoffel_count_write = (
-            r"""  raytracing_data_write_u32_or_abort(
-      fp, christoffel_component_count, "christoffel_component_count");
-"""
-            if raytracing_data_mode == "GammaUDD"
-            else ""
-        )
-        body = rf"""
-  if (commondata->NUMGRIDS != 1)
-    raytracing_data_abort_with_message(
-        "Error: output_raytracing_data currently requires commondata->NUMGRIDS == 1.");
-  if (time_output_index < 0)
-    raytracing_data_abort_with_message(
-        "Error: output_raytracing_data received a negative output index.");
-
-  raytracing_data_validate_binary64_output_or_abort();
-
-  const params_struct *restrict params = &griddata[0].params;
-  const bc_struct *restrict bcstruct = &griddata[0].bcstruct;
-  const rfm_struct *restrict rfmstruct = griddata[0].rfmstruct;
-  const REAL *restrict y_n_gfs = griddata[0].gridfuncs.y_n_gfs;
-{"  REAL *restrict auxevol_gfs = griddata[0].gridfuncs.auxevol_gfs;" if raytracing_data_mode in ("g4DD_d0", "GammaUDD") else ""}
-  REAL *restrict xx[3] = {{
-      griddata[0].xx[0],
-      griddata[0].xx[1],
-      griddata[0].xx[2],
-  }};
-  const uint32_t header_size = {header_size_bytes}U;
-  const uint32_t output_index =
-      raytracing_data_u32_from_nonnegative_int_or_abort(
-          time_output_index, "time_output_index");
-  const uint32_t num_grids = (uint32_t)commondata->NUMGRIDS;
-  const uint32_t serialized_real_bytes = 8U;
-  const uint32_t record_component_count = {num_record_components}U;
-  const uint32_t metric_component_count = {num_metric_components}U;
-{christoffel_count_declaration}
-  const uint32_t point_record_real_count = {point_record_real_count}U;
-  const uint32_t point_record_bytes = {point_record_bytes}U;
   const uint32_t payload_includes_ghost_zones = 1U;
   const uint32_t file_is_little_endian = 1U;
   const uint32_t time_variable_is_f64 = 1U;
@@ -1464,116 +841,89 @@ static uint64_t raytracing_data_point_index_from_logical_indices(
   const uint64_t point_records_bytes = raytracing_data_mul_u64_or_abort(
       point_record_count,
       (uint64_t)point_record_bytes,
-      "point-record payload size");
+      "point-record byte count");
   const uint64_t payload_value_count_u64 = raytracing_data_mul_u64_or_abort(
       point_record_count,
       (uint64_t)point_record_real_count,
-      "point-record payload value count");
+      "number of stored doubles");
   const uint64_t simulation_time_offset = (uint64_t)header_size;
   const uint64_t point_records_offset = raytracing_data_add_u64_or_abort(
-      simulation_time_offset, 8ULL, "point-record payload offset");
+      simulation_time_offset, 8ULL, "point-record file offset");
   const uint64_t total_file_bytes = raytracing_data_add_u64_or_abort(
       point_records_offset, point_records_bytes, "total file bytes");
-  const size_t point_records_bytes_size_t =
-      raytracing_data_size_t_from_u64_or_abort(
-          point_records_bytes, "point-record payload size");
   const size_t payload_value_count =
       raytracing_data_size_t_from_u64_or_abort(
-          payload_value_count_u64, "point-record payload value count");
+          payload_value_count_u64, "number of stored doubles");
   const int64_t payload_i0_start = -(int64_t)NGHOSTS;
   const int64_t payload_i1_start = -(int64_t)NGHOSTS;
   const int64_t payload_i2_start = -(int64_t)NGHOSTS;
   const int64_t payload_i0_end = (int64_t)Nxx0 + (int64_t)NGHOSTS;
   const int64_t payload_i1_end = (int64_t)Nxx1 + (int64_t)NGHOSTS;
   const int64_t payload_i2_end = (int64_t)Nxx2 + (int64_t)NGHOSTS;
-  SET_NXX_PLUS_2NGHOSTS_VARS(0);
-  const double dxx[3] = {{
+  const double dxx[3] = {
       (double)params->dxx0,
       (double)params->dxx1,
       (double)params->dxx2,
-  }};
-  const double invdxx[3] = {{
+  };
+  const double invdxx[3] = {
       (double)params->invdxx0,
       (double)params->invdxx1,
       (double)params->invdxx2,
-  }};
-  const double xxmin[3] = {{
+  };
+  const double xxmin[3] = {
       (double)params->xxmin0,
       (double)params->xxmin1,
       (double)params->xxmin2,
-  }};
-  const double xxmax[3] = {{
+  };
+  const double xxmax[3] = {
       (double)params->xxmax0,
       (double)params->xxmax1,
       (double)params->xxmax2,
-  }};
-  const double cart_origin[3] = {{
+  };
+  const double cart_origin[3] = {
       (double)params->Cart_originx,
       (double)params->Cart_originy,
       (double)params->Cart_originz,
-  }};
-  const char magic[16] = "{single_mode_magic}";
+  };
   char final_filename[256];
   char temporary_filename[256];
   if (mkdir("raytracing_slices", (mode_t)0777) != 0 && errno != EEXIST)
     raytracing_data_abort_with_message(
         "Error: output_raytracing_data could not create raytracing_slices.");
-  if (mkdir("raytracing_slices/{raytracing_data_mode}", (mode_t)0777) != 0 &&
+  char mode_directory[64];
+  snprintf(mode_directory, sizeof(mode_directory), "raytracing_slices/%s", mode);
+  if (mkdir(mode_directory, (mode_t)0777) != 0 &&
       errno != EEXIST)
     raytracing_data_abort_with_message(
         "Error: output_raytracing_data could not create the method directory.");
   snprintf(final_filename, sizeof(final_filename),
-           "./raytracing_slices/{raytracing_data_mode}/raytracing_data_t%08d.bin",
-           time_output_index);
+           "%s/raytracing_data_t%08d.bin",
+           mode_directory, time_output_index);
   snprintf(
       temporary_filename,
       sizeof(temporary_filename),
-      "./raytracing_slices/{raytracing_data_mode}/raytracing_data_t%08d.bin.tmp.XXXXXX",
-      time_output_index);
+      "%s/raytracing_data_t%08d.bin.tmp.XXXXXX",
+      mode_directory, time_output_index);
 
   const int temporary_fd = mkstemp(temporary_filename);
-  if (temporary_fd == -1) {{
+  if (temporary_fd == -1) {
     fprintf(stderr,
             "Error: output_raytracing_data could not create temporary file %s. errno=%d\n",
             temporary_filename,
             errno);
     exit(1);
-  }} // END IF: temporary output file unavailable
+  } // END IF: temporary output file unavailable
 
-  const mode_t current_umask = umask((mode_t)0);
-  umask(current_umask);
-  if (fchmod(temporary_fd, (mode_t)(0666 & ~current_umask)) != 0) {{
-    const int saved_errno = errno;
-    const int close_result = close(temporary_fd);
-    const int close_errno = close_result == 0 ? 0 : errno;
-    const int cleanup_result = remove(temporary_filename);
-    const int cleanup_errno = cleanup_result == 0 ? 0 : errno;
-    if (close_result != 0 || cleanup_result != 0) {{
-      fprintf(stderr,
-              "Error: output_raytracing_data could not adjust permissions on %s and cleanup was incomplete. fchmod errno=%d close result=%d close errno=%d cleanup result=%d cleanup errno=%d\n",
-              temporary_filename,
-              saved_errno,
-              close_result,
-              close_errno,
-              cleanup_result,
-              cleanup_errno);
-      exit(1);
-    }} // END IF: cleanup after fchmod failure failed
-    fprintf(stderr,
-            "Error: output_raytracing_data could not adjust permissions on %s. errno=%d\n",
-            temporary_filename,
-            saved_errno);
-    exit(1);
-  }} // END IF: temporary output permissions failed
+  raytracing_data_set_output_permissions(temporary_fd, temporary_filename);
 
   FILE *restrict fp = fdopen(temporary_fd, "wb");
-  if (fp == NULL) {{
+  if (fp == NULL) {
     const int saved_errno = errno;
     const int close_result = close(temporary_fd);
     const int close_errno = close_result == 0 ? 0 : errno;
     const int cleanup_result = remove(temporary_filename);
     const int cleanup_errno = cleanup_result == 0 ? 0 : errno;
-    if (close_result != 0 || cleanup_result != 0) {{
+    if (close_result != 0 || cleanup_result != 0) {
       fprintf(stderr,
               "Error: output_raytracing_data could not open %s for writing and cleanup was incomplete. fdopen errno=%d close result=%d close errno=%d cleanup result=%d cleanup errno=%d\n",
               temporary_filename,
@@ -1583,23 +933,13 @@ static uint64_t raytracing_data_point_index_from_logical_indices(
               cleanup_result,
               cleanup_errno);
       exit(1);
-    }} // END IF: cleanup after fdopen failure failed
+    } // END IF: cleanup after fdopen failure failed
     fprintf(stderr,
             "Error: output_raytracing_data could not open %s for writing. errno=%d\n",
             temporary_filename,
             saved_errno);
     exit(1);
-  }} // END IF: fdopen failed
-
-{rhs_gfs_initialization}
-  double *restrict payload_buffer;
-  BHAH_MALLOC(payload_buffer, point_records_bytes_size_t);
-  if (payload_buffer == NULL) {{
-    fclose(fp);
-    remove(temporary_filename);
-    raytracing_data_abort_with_message(
-        "Error: output_raytracing_data could not allocate the raytracing payload buffer.");
-  }} // END IF: payload buffer allocation failed
+  } // END IF: fdopen failed
 
   // Step 1: Write the fixed-size file header in documented little-endian field order.
   raytracing_data_write_or_abort(fp, magic, sizeof(char), 16, "magic");
@@ -1609,7 +949,8 @@ static uint64_t raytracing_data_point_index_from_logical_indices(
   raytracing_data_write_u32_or_abort(fp, serialized_real_bytes, "serialized_real_bytes");
   raytracing_data_write_u32_or_abort(fp, record_component_count, "record_component_count");
   raytracing_data_write_u32_or_abort(fp, metric_component_count, "metric_component_count");
-{christoffel_count_write}
+  if (christoffel_component_count != 0)
+    raytracing_data_write_u32_or_abort(fp, christoffel_component_count, "christoffel_component_count");
   raytracing_data_write_u32_or_abort(fp, point_record_real_count, "point_record_real_count");
   raytracing_data_write_u32_or_abort(fp, point_record_bytes, "point_record_bytes");
   raytracing_data_write_u32_or_abort(
@@ -1655,203 +996,270 @@ static uint64_t raytracing_data_point_index_from_logical_indices(
   for (int i = 0; i < 3; i++)
     raytracing_data_write_f64_or_abort(fp, cart_origin[i], "cart_origin");
 
+
+  raytracing_data_write_fixed_length_string_or_abort(fp, label, 32, "header_label");
+  raytracing_data_write_fixed_length_string_or_abort(fp, format, 32, "format_name");
+  raytracing_data_write_fixed_length_string_or_abort(fp, "Cartesian", 16, "target_basis");
+  raytracing_data_write_fixed_length_string_or_abort(fp, "@COORD_SYSTEM@", 32, "source_coord_system");
+  raytracing_data_write_fixed_length_string_or_abort(fp, "i2maj_i0fast", 16, "loop_order");
+  raytracing_data_write_fixed_length_string_or_abort(fp, "@CF_CONVENTION@", 32, "cf_convention");
+  for (uint32_t i = 0; i < record_component_count; ++i)
+    raytracing_data_write_fixed_length_string_or_abort(fp, record_names[i], 24, "record_component_names");
+  for (uint32_t i = 0; i < metric_component_count; ++i)
+    raytracing_data_write_fixed_length_string_or_abort(fp, record_names[3 + i], 16, "metric_component_names");
+  for (uint32_t i = 0; i < christoffel_component_count; ++i)
+    raytracing_data_write_fixed_length_string_or_abort(
+        fp, record_names[3 + metric_component_count + i], 16, "christoffel_component_names");
+  raytracing_data_write_f64_or_abort(fp, simulation_time, "simulation_time");
+  raytracing_data_write_f64_array_or_abort(fp, payload, payload_value_count, "point-record payload");
+  if (fflush(fp) != 0) {
+    const int saved_errno = errno;
+    fclose(fp);
+    remove(temporary_filename);
+    fprintf(stderr,
+            "Error: output_raytracing_data failed while flushing %s. errno=%d\n",
+            temporary_filename,
+            saved_errno);
+    exit(1);
+  } // END IF: fflush failed
+  if (fclose(fp) != 0) {
+    const int saved_errno = errno;
+    remove(temporary_filename);
+    fprintf(stderr,
+            "Error: output_raytracing_data failed while closing %s. errno=%d\n",
+            temporary_filename,
+            saved_errno);
+    exit(1);
+  } // END IF: fclose failed
+  if (link(temporary_filename, final_filename) != 0) {
+    const int saved_errno = errno;
+    if (remove(temporary_filename) != 0) {
+      fprintf(stderr,
+              "Error: output_raytracing_data could not install %s at %s and could not remove %s. link errno=%d cleanup errno=%d\n",
+              temporary_filename,
+              final_filename,
+              temporary_filename,
+              saved_errno,
+              errno);
+      exit(1);
+    } // END IF: cleanup failed after installation failure
+    if (saved_errno == EEXIST)
+      return;
+    fprintf(stderr,
+            "Error: output_raytracing_data could not install %s at %s. errno=%d\n",
+            temporary_filename,
+            final_filename,
+            saved_errno);
+    exit(1);
+  } // END IF: final output file unavailable
+  if (remove(temporary_filename) != 0) {
+    fprintf(stderr,
+            "Error: output_raytracing_data installed %s but could not remove %s. errno=%d\n",
+            final_filename,
+            temporary_filename,
+            errno);
+    exit(1);
+  } // END IF: temporary output file unavailable
+} // END FUNCTION: write one ray-tracing slice
+""".replace("@COORD_SYSTEM@", CoordSystem).replace("@CF_CONVENTION@", cf_convention)
+
+    body = r"""
+  if (commondata->NUMGRIDS != 1)
+    raytracing_data_abort_with_message(
+    "Error: output_raytracing_data currently requires commondata->NUMGRIDS == 1.");
+  if (time_output_index < 0)
+    raytracing_data_abort_with_message(
+    "Error: output_raytracing_data received a negative output index.");
+
+  raytracing_data_validate_binary64_output_or_abort();
+
+  const params_struct *restrict params = &griddata[0].params;
+  const bc_struct *restrict bcstruct = &griddata[0].bcstruct;
+  const rfm_struct *restrict rfmstruct = griddata[0].rfmstruct;
+  const REAL *restrict y_n_gfs = griddata[0].gridfuncs.y_n_gfs;
+  REAL *restrict xx[3] = {
+      griddata[0].xx[0],
+      griddata[0].xx[1],
+      griddata[0].xx[2],
+  };
+  const uint32_t Nxx0 =
+      raytracing_data_u32_from_nonnegative_int_or_abort(params->Nxx0, "Nxx0");
+  const uint32_t Nxx1 =
+      raytracing_data_u32_from_nonnegative_int_or_abort(params->Nxx1, "Nxx1");
+  const uint32_t Nxx2 =
+      raytracing_data_u32_from_nonnegative_int_or_abort(params->Nxx2, "Nxx2");
+  const uint32_t Nxx_plus_2NGHOSTS0_u32 =
+      raytracing_data_u32_from_nonnegative_int_or_abort(
+      params->Nxx_plus_2NGHOSTS0, "Nxx_plus_2NGHOSTS0");
+  const uint32_t Nxx_plus_2NGHOSTS1_u32 =
+      raytracing_data_u32_from_nonnegative_int_or_abort(
+      params->Nxx_plus_2NGHOSTS1, "Nxx_plus_2NGHOSTS1");
+  const uint32_t Nxx_plus_2NGHOSTS2_u32 =
+      raytracing_data_u32_from_nonnegative_int_or_abort(
+      params->Nxx_plus_2NGHOSTS2, "Nxx_plus_2NGHOSTS2");
+  const uint64_t point_record_count = raytracing_data_mul_u64_or_abort(
+      raytracing_data_mul_u64_or_abort(
+      (uint64_t)Nxx_plus_2NGHOSTS0_u32,
+      (uint64_t)Nxx_plus_2NGHOSTS1_u32,
+      "Nxx_plus_2NGHOSTS0*Nxx_plus_2NGHOSTS1"),
+      (uint64_t)Nxx_plus_2NGHOSTS2_u32,
+      "full logical-grid point count");
+  const int64_t payload_i0_start = -(int64_t)NGHOSTS;
+  const int64_t payload_i1_start = -(int64_t)NGHOSTS;
+  const int64_t payload_i2_start = -(int64_t)NGHOSTS;
+  const int64_t payload_i0_end = (int64_t)Nxx0 + (int64_t)NGHOSTS;
+  const int64_t payload_i1_end = (int64_t)Nxx1 + (int64_t)NGHOSTS;
+  const int64_t payload_i2_end = (int64_t)Nxx2 + (int64_t)NGHOSTS;
+  SET_NXX_PLUS_2NGHOSTS_VARS(0);
 """
-        body += (
-            "  raytracing_data_write_fixed_length_string_or_abort("
-            f'fp, "{header_label}", {header_label_bytes}, "header_label");\n'
-        )
-        body += (
-            "  raytracing_data_write_fixed_length_string_or_abort("
-            f'fp, "{format_name}", {format_name_bytes}, "format_name");\n'
-        )
-        body += (
-            "  raytracing_data_write_fixed_length_string_or_abort("
-            f'fp, "{target_basis_name}", {basis_name_bytes}, "target_basis");\n'
-        )
-        body += (
-            f'  raytracing_data_write_fixed_length_string_or_abort(fp, "{CoordSystem}",'
-            f' {coord_name_bytes}, "source_coord_system");\n'
-        )
-        body += (
-            "  raytracing_data_write_fixed_length_string_or_abort("
-            f'fp, "{loop_order_name}", {loop_order_name_bytes}, "loop_order");\n'
-        )
-        body += (
-            "  raytracing_data_write_fixed_length_string_or_abort("
-            f'fp, "{cf_convention}", {cf_convention_bytes}, "cf_convention");\n'
-        )
-        for component_name in record_component_names:
-            body += (
-                "  raytracing_data_write_fixed_length_string_or_abort("
-                f'fp, "{component_name}", {record_component_name_bytes}, "record_component_names");\n'
-            )
-        for _, component_name in metric_components:
-            body += (
-                "  raytracing_data_write_fixed_length_string_or_abort("
-                f'fp, "{component_name}", {metric_component_name_bytes}, "metric_component_names");\n'
-            )
-        if raytracing_data_mode == "GammaUDD":
-            for _, component_name in secondary_components:
-                body += (
-                    "  raytracing_data_write_fixed_length_string_or_abort("
-                    f'fp, "{component_name}", {metric_component_name_bytes}, "christoffel_component_names");\n'
-                )
-        body += r"""
-
-      // Step 2: Write the physical simulation time.
-      raytracing_data_write_f64_or_abort(fp, (double)commondata->time, "simulation_time");
-
-      // Step 3: Evaluate Cartesian coordinates on the full logical grid. This
-      //         loop is handwritten instead of generated by simple_loop()
-      //         because it covers the full ghost-aware storage window and
-      //         initializes payload coordinates before the interior tensor loop.
-      for (int i2 = 0; i2 < Nxx_plus_2NGHOSTS2; i2++) {
-        for (int i1 = 0; i1 < Nxx_plus_2NGHOSTS1; i1++) {
-          for (int i0 = 0; i0 < Nxx_plus_2NGHOSTS0; i0++) {
-            const uint64_t point_index = raytracing_data_point_index_from_logical_indices(
-                i0 - NGHOSTS, i1 - NGHOSTS, i2 - NGHOSTS, payload_i0_start,
-                payload_i1_start, payload_i2_start, (uint64_t)Nxx_plus_2NGHOSTS0_u32,
-                (uint64_t)Nxx_plus_2NGHOSTS1_u32, (uint64_t)Nxx_plus_2NGHOSTS2_u32);
-            const uint64_t base_index =
-                point_index * (uint64_t)point_record_real_count;
-            const REAL xOrig[3] = {xx[0][i0], xx[1][i1], xx[2][i2]};
-            REAL xCart[3];
-            xx_to_Cart(params, xOrig, xCart);
-
-            payload_buffer[base_index + 0] = (double)xCart[0];
-            payload_buffer[base_index + 1] = (double)xCart[1];
-            payload_buffer[base_index + 2] = (double)xCart[2];
-          } // END LOOP: for i0 over full logical-grid
-        } // END LOOP: for i1 over full logical-grid
-      } // END LOOP: for i2 over full logical-grid
-
-      // Step 4: Evaluate the Cartesian metric into interior tensor payload records.
-    """
-        body += loop
-        body += r"""
-
-      // Step 5: Fill tensor fields for pure outer and inner ghost-zone payload records.
-      //         Inner-boundary source records may map to outer-boundary records, so
-      //         this phase preserves the canonical BHaH outer-then-inner ordering.
-      const bc_info_struct *restrict bc_info = &bcstruct->bc_info;
-      for (int which_gz = 0; which_gz < NGHOSTS; which_gz++) {
-        for (int dirn = 0; dirn < 3; dirn++) {
-          const int num_pure_outer_boundary_points =
-              bc_info->num_pure_outer_boundary_points[which_gz][dirn];
-          if (num_pure_outer_boundary_points <= 0)
-            continue;
-
-          const size_t gz_idx = (size_t)dirn + 3U * (size_t)which_gz;
-          const outerpt_bc_struct *restrict pure_outer_bc_array =
-              bcstruct->pure_outer_bc_array[gz_idx];
-
-    #pragma omp parallel for schedule(static)
-          for (int idx2d = 0; idx2d < num_pure_outer_boundary_points; idx2d++) {
-            const short i0 = pure_outer_bc_array[idx2d].i0;
-            const short i1 = pure_outer_bc_array[idx2d].i1;
-            const short i2 = pure_outer_bc_array[idx2d].i2;
-            const short face_x0 = pure_outer_bc_array[idx2d].FACEX0;
-            const short face_x1 = pure_outer_bc_array[idx2d].FACEX1;
-            const short face_x2 = pure_outer_bc_array[idx2d].FACEX2;
-            const int idx_offset0 = IDX3(i0, i1, i2);
-            const int idx_offset1 =
-                IDX3(i0 + face_x0, i1 + face_x1, i2 + face_x2);
-            const int idx_offset2 =
-                IDX3(i0 + 2 * face_x0, i1 + 2 * face_x1, i2 + 2 * face_x2);
-            const int idx_offset3 =
-                IDX3(i0 + 3 * face_x0, i1 + 3 * face_x1, i2 + 3 * face_x2);
-            const size_t base_offset0 =
-                (size_t)idx_offset0 * (size_t)point_record_real_count;
-            const size_t base_offset1 =
-                (size_t)idx_offset1 * (size_t)point_record_real_count;
-            const size_t base_offset2 =
-                (size_t)idx_offset2 * (size_t)point_record_real_count;
-            const size_t base_offset3 =
-                (size_t)idx_offset3 * (size_t)point_record_real_count;
-
-            for (size_t comp = 3; comp < (size_t)point_record_real_count; comp++) {
-              payload_buffer[base_offset0 + comp] =
-                  +3.0 * payload_buffer[base_offset1 + comp]
-                  - 3.0 * payload_buffer[base_offset2 + comp]
-                  + 1.0 * payload_buffer[base_offset3 + comp];
-            } // END LOOP: for comp over serialized tensor
-          } // END LOOP: for idx2d over pure outer
-        } // END LOOP: for dirn over pure outer
-      } // END LOOP: for which_gz over pure outer
-
-    #pragma omp parallel for schedule(static)
-      for (int pt = 0; pt < bc_info->num_inner_boundary_points; pt++) {
-        const innerpt_bc_struct *restrict bc = &bcstruct->inner_bc_array[pt];
-        const size_t dst_base_offset =
-            (size_t)bc->dstpt * (size_t)point_record_real_count;
-        const size_t src_base_offset =
-            (size_t)bc->srcpt * (size_t)point_record_real_count;
-
-        for (size_t comp = 3; comp < (size_t)point_record_real_count; comp++) {
-          payload_buffer[dst_base_offset + comp] =
-              payload_buffer[src_base_offset + comp];
-        } // END LOOP: for comp over serialized tensor
-      } // END LOOP: for pt over inner boundary
-
-      // Step 6: Serialize the payload buffer using the documented little-endian binary64 layout.
-      raytracing_data_write_f64_array_or_abort(
-          fp, payload_buffer, payload_value_count, "point-record payload");
-
-      // Step 7: Finalize the file and install it without overwriting an existing output.
-      BHAH_FREE(payload_buffer);
+    for mode_name in selected_modes:
+        record_count = 3 + len(metric_names) + len(modes[mode_name][3])
+        body += rf"""
+  const uint32_t point_record_real_count_{mode_name} = {record_count}U;
+  const uint64_t point_records_bytes_{mode_name} = raytracing_data_mul_u64_or_abort(
+      point_record_count, 8ULL * point_record_real_count_{mode_name}, "point-record byte count");
+  double *restrict payload_{mode_name};
+  BHAH_MALLOC(payload_{mode_name}, raytracing_data_size_t_from_u64_or_abort(
+      point_records_bytes_{mode_name}, "point-record byte count"));
+  if (payload_{mode_name} == NULL)
+    raytracing_data_abort_with_message(
+        "Error: output_raytracing_data could not allocate a payload buffer.");
 """
-        body += rhs_gfs_cleanup
+    if raytracing_data_mode != "g4DD":
         body += r"""
+  REAL *restrict auxevol_gfs = griddata[0].gridfuncs.auxevol_gfs;
+  const uint64_t Nxx_plus_2NGHOSTS_tot = raytracing_data_mul_u64_or_abort(
+      raytracing_data_mul_u64_or_abort(
+      (uint64_t)params->Nxx_plus_2NGHOSTS0,
+      (uint64_t)params->Nxx_plus_2NGHOSTS1,
+      "Nxx_plus_2NGHOSTS_tot"),
+      (uint64_t)params->Nxx_plus_2NGHOSTS2,
+      "Nxx_plus_2NGHOSTS_tot");
+  const uint64_t rhs_gfs_bytes_u64 = raytracing_data_mul_u64_or_abort(
+      raytracing_data_mul_u64_or_abort(
+      (uint64_t)NUM_EVOL_GFS, Nxx_plus_2NGHOSTS_tot, "rhs_gfs value count"),
+      (uint64_t)sizeof(REAL), "rhs_gfs byte count");
+  const size_t rhs_gfs_bytes = raytracing_data_size_t_from_u64_or_abort(
+      rhs_gfs_bytes_u64, "rhs_gfs byte count");
+  REAL *restrict rhs_gfs;
+  BHAH_MALLOC(rhs_gfs, rhs_gfs_bytes);
+  if (rhs_gfs == NULL)
+    raytracing_data_abort_with_message(
+    "Error: output_raytracing_data could not allocate rhs_gfs.");
+  Ricci_eval(params, rfmstruct, y_n_gfs, auxevol_gfs);
+  rhs_eval(commondata, params, rfmstruct, auxevol_gfs, y_n_gfs, rhs_gfs);
 
-      if (fflush(fp) != 0) {
-        const int saved_errno = errno;
-        fclose(fp);
-        remove(temporary_filename);
-        fprintf(stderr,
-                "Error: output_raytracing_data failed while flushing %s. errno=%d\n",
-                temporary_filename,
-                saved_errno);
-        exit(1);
-      } // END IF: fflush failed
-      if (fclose(fp) != 0) {
-        const int saved_errno = errno;
-        remove(temporary_filename);
-        fprintf(stderr,
-                "Error: output_raytracing_data failed while closing %s. errno=%d\n",
-                temporary_filename,
-                saved_errno);
-        exit(1);
-      } // END IF: fclose failed
-      if (link(temporary_filename, final_filename) != 0) {
-        const int saved_errno = errno;
-        if (remove(temporary_filename) != 0) {
-          fprintf(stderr,
-                  "Error: output_raytracing_data could not install %s at %s and could not remove %s. link errno=%d cleanup errno=%d\n",
-                  temporary_filename,
-                  final_filename,
-                  temporary_filename,
-                  saved_errno,
-                  errno);
-          exit(1);
-        } // END IF: cleanup failed after installation failure
-        if (saved_errno == EEXIST)
-          return;
-        fprintf(stderr,
-                "Error: output_raytracing_data could not install %s at %s. errno=%d\n",
-                temporary_filename,
-                final_filename,
-                saved_errno);
-        exit(1);
-      } // END IF: final output file unavailable
-      if (remove(temporary_filename) != 0) {
-        fprintf(stderr,
-                "Error: output_raytracing_data installed %s but could not remove %s. errno=%d\n",
-                final_filename,
-                temporary_filename,
-                errno);
-        exit(1);
-      } // END IF: temporary output file unavailable
-    """
+
+"""
+    body += r"""
+  for (int i2 = 0; i2 < Nxx_plus_2NGHOSTS2; i2++) {
+    for (int i1 = 0; i1 < Nxx_plus_2NGHOSTS1; i1++) {
+      for (int i0 = 0; i0 < Nxx_plus_2NGHOSTS0; i0++) {
+    const uint64_t point_index = raytracing_data_point_index_from_logical_indices(
+        i0 - NGHOSTS, i1 - NGHOSTS, i2 - NGHOSTS, payload_i0_start,
+        payload_i1_start, payload_i2_start,
+        (uint64_t)Nxx_plus_2NGHOSTS0_u32,
+        (uint64_t)Nxx_plus_2NGHOSTS1_u32,
+        (uint64_t)Nxx_plus_2NGHOSTS2_u32);
+    const REAL xOrig[3] = {xx[0][i0], xx[1][i1], xx[2][i2]};
+    REAL xCart[3];
+    xx_to_Cart(params, xOrig, xCart);
+"""
+    for mode_name in selected_modes:
+        body += rf"""
+    const uint64_t base_index_{mode_name} =
+        point_index * (uint64_t)point_record_real_count_{mode_name};
+    payload_{mode_name}[base_index_{mode_name} + 0] = (double)xCart[0];
+    payload_{mode_name}[base_index_{mode_name} + 1] = (double)xCart[1];
+    payload_{mode_name}[base_index_{mode_name} + 2] = (double)xCart[2];
+"""
+    body += r"""
+      } // END LOOP: for i0 over coordinate
+    } // END LOOP: for i1 over coordinate
+  } // END LOOP: for i2 over coordinate
+
+"""
+    body += interior_loop
+    body += r"""
+  const bc_info_struct *restrict bc_info = &bcstruct->bc_info;
+  for (int which_gz = 0; which_gz < NGHOSTS; which_gz++) {
+    for (int dirn = 0; dirn < 3; dirn++) {
+      const int num_pure_outer_boundary_points =
+      bc_info->num_pure_outer_boundary_points[which_gz][dirn];
+      if (num_pure_outer_boundary_points <= 0)
+    continue;
+      const size_t gz_idx = (size_t)dirn + 3U * (size_t)which_gz;
+      const outerpt_bc_struct *restrict pure_outer_bc_array =
+      bcstruct->pure_outer_bc_array[gz_idx];
+#pragma omp parallel for schedule(static)
+      for (int idx2d = 0; idx2d < num_pure_outer_boundary_points; idx2d++) {
+    const short i0 = pure_outer_bc_array[idx2d].i0;
+    const short i1 = pure_outer_bc_array[idx2d].i1;
+    const short i2 = pure_outer_bc_array[idx2d].i2;
+    const short face_x0 = pure_outer_bc_array[idx2d].FACEX0;
+    const short face_x1 = pure_outer_bc_array[idx2d].FACEX1;
+    const short face_x2 = pure_outer_bc_array[idx2d].FACEX2;
+    const int idx_offset0 = IDX3(i0, i1, i2);
+    const int idx_offset1 = IDX3(i0 + face_x0, i1 + face_x1, i2 + face_x2);
+    const int idx_offset2 = IDX3(i0 + 2 * face_x0, i1 + 2 * face_x1, i2 + 2 * face_x2);
+    const int idx_offset3 = IDX3(i0 + 3 * face_x0, i1 + 3 * face_x1, i2 + 3 * face_x2);
+"""
+    for mode_name in selected_modes:
+        body += rf"""
+    const size_t base_offset0_{mode_name} =
+        (size_t)idx_offset0 * (size_t)point_record_real_count_{mode_name};
+    const size_t base_offset1_{mode_name} =
+        (size_t)idx_offset1 * (size_t)point_record_real_count_{mode_name};
+    const size_t base_offset2_{mode_name} =
+        (size_t)idx_offset2 * (size_t)point_record_real_count_{mode_name};
+    const size_t base_offset3_{mode_name} =
+        (size_t)idx_offset3 * (size_t)point_record_real_count_{mode_name};
+    for (size_t comp = 3; comp < (size_t)point_record_real_count_{mode_name}; comp++) {{
+      payload_{mode_name}[base_offset0_{mode_name} + comp] =
+          3.0 * payload_{mode_name}[base_offset1_{mode_name} + comp]
+          - 3.0 * payload_{mode_name}[base_offset2_{mode_name} + comp]
+          + payload_{mode_name}[base_offset3_{mode_name} + comp];
+    }} // END LOOP: for comp over {mode_name} tensor
+"""
+    body += r"""
+      } // END LOOP: for idx2d over outer
+    } // END LOOP: for dirn over outer
+  } // END LOOP: for which_gz over ghost
+
+#pragma omp parallel for schedule(static)
+  for (int pt = 0; pt < bc_info->num_inner_boundary_points; pt++) {
+    const innerpt_bc_struct *restrict bc = &bcstruct->inner_bc_array[pt];
+"""
+    for mode_name in selected_modes:
+        body += rf"""
+    const size_t dst_base_offset_{mode_name} =
+    (size_t)bc->dstpt * (size_t)point_record_real_count_{mode_name};
+    const size_t src_base_offset_{mode_name} =
+    (size_t)bc->srcpt * (size_t)point_record_real_count_{mode_name};
+    for (size_t comp = 3; comp < (size_t)point_record_real_count_{mode_name}; comp++) {{
+      payload_{mode_name}[dst_base_offset_{mode_name} + comp] =
+      payload_{mode_name}[src_base_offset_{mode_name} + comp];
+    }} // END LOOP: for comp over {mode_name} inner-boundary
+"""
+    body += r"""
+  } // END LOOP: for pt over inner
+
+"""
+    for mode_name in selected_modes:
+        magic, label, format_name, secondary_names = modes[mode_name]
+        record_names = ("x", "y", "z") + metric_names + secondary_names
+        fields = ", ".join(f'"{field}"' for field in record_names)
+        christoffel_count = len(secondary_names) if mode_name == "GammaUDD" else 0
+        body += rf"""
+  static const char magic_{mode_name}[16] = "{magic}";
+  static const char *const record_names_{mode_name}[] = {{{fields}}};
+  raytracing_data_write_slice(params, time_output_index, (double)commondata->time,
+      "{mode_name}", magic_{mode_name}, "{label}", "{format_name}",
+      point_record_real_count_{mode_name}, {christoffel_count}U, record_names_{mode_name}, payload_{mode_name});
+  BHAH_FREE(payload_{mode_name});
+"""
+    if raytracing_data_mode != "g4DD":
+        body += "  BHAH_FREE(rhs_gfs);\n"
 
     cfc.register_CFunction(
         subdirectory="diagnostics",

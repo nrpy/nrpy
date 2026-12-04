@@ -21,17 +21,27 @@ Author: Dalton J. Moone
 import nrpy.c_function as cfc
 import nrpy.helpers.parallelization.utilities as parallel_utils
 import nrpy.params as par
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.numerical_rkf45_cuda import (
+    register_numerical_cuda_stage,
+)
+
+# Fehlberg stage abscissae, in the order used by the state update.
+RKF45_STAGE_TIME_FRACTIONS = "{0.0, 1.0 / 4.0, 3.0 / 8.0, 12.0 / 13.0, 1.0, 1.0 / 2.0}"
 
 
-def rkf45_stage_update() -> None:
+def rkf45_stage_update(host_trial: bool = False, numerical_cuda: bool = False) -> None:
     r"""
     Orchestrates the global memory kernel for RKF45 intermediate stage updates.
 
     The kernel reads the base nine-component state and its computed derivative
     vectors from memory bundles, applies the Butcher Tableau coefficients, and
     writes the resulting temporary state for the next interpolation step.
+
+    :param host_trial: Whether to register the host evaluator for a CUDA project.
+    :param numerical_cuda: Whether to also register the numerical CUDA launcher.
     """
-    parallelization = par.parval_from_str("parallelization")
+    parallelization = "openmp" if host_trial else par.parval_from_str("parallelization")
+    name = "rkf45_stage_update_host_trial" if host_trial else "rkf45_stage_update"
 
     arg_dict_cuda = {
         "d_f_start": "const double *restrict",
@@ -51,6 +61,9 @@ def rkf45_stage_update() -> None:
         "d_f_temp": "double *restrict",
     }
 
+    arg_dict_cuda["bundle_stride"] = "const long int"
+    arg_dict_host["bundle_stride"] = "const long int"
+
     if parallelization == "cuda":
         loop_preamble = """
     //==========================================
@@ -69,7 +82,7 @@ def rkf45_stage_update() -> None:
     // OPENMP LOOP ARCHITECTURE
     //==========================================
     // Distribute photon rays across available CPU threads for parallel evaluation.
-    #pragma omp parallel for
+    #pragma omp parallel for if(chunk_size > 1)
     for(long int i = 0; i < chunk_size; i++) { // Thread index $i$ maps to a unique photon ray.
     """
         loop_postamble = "    } // END LOOP: for i over chunk_size rays"
@@ -79,10 +92,10 @@ def rkf45_stage_update() -> None:
     // MACRO DEFINITIONS FOR BUNDLE ACCESS
     //==========================================
     // Mapping function for the mode-independent nine-component state bundle.
-    #define IDX_F(c, ray_id) ((c) * BUNDLE_CAPACITY + (ray_id))
+    #define IDX_F(c, ray_id) ((c) * bundle_stride + (ray_id))
 
     // Mapping function for the RKF45 derivative bundle.
-    #define IDX_K(s, c, ray_id) ((s) * 9 * BUNDLE_CAPACITY + (c) * BUNDLE_CAPACITY + (ray_id))
+    #define IDX_K(s, c, ray_id) ((s) * 9 * bundle_stride + (c) * bundle_stride + (ray_id))
 
     //==========================================
     // STATE LOADING
@@ -159,6 +172,21 @@ def rkf45_stage_update() -> None:
     #undef IDX_K
     """
 
+    if host_trial:
+        core_math = (
+            "#define ReadCUDA(ptr) (*(ptr))\n"
+            "#define WriteCUDA(ptr, value) (*(ptr) = (value))\n"
+            "#define MulCUDA(a, b) ((a) * (b))\n"
+            "#define FusedMulAddCUDA(a, b, c) fma((a), (b), (c))\n"
+            + core_math
+            + "\n#undef ReadCUDA\n#undef WriteCUDA\n#undef MulCUDA\n#undef FusedMulAddCUDA\n"
+        )
+
+    if numerical_cuda:
+        register_numerical_cuda_stage(
+            "rkf45_stage_update_numerical_cuda", arg_dict_cuda, core_math
+        )
+
     kernel_body = f"{loop_preamble}\n{core_math}\n{loop_postamble}"
 
     launch_dict = {
@@ -168,7 +196,7 @@ def rkf45_stage_update() -> None:
     }
 
     prefunc, launch_code = parallel_utils.generate_kernel_and_launch_code(
-        kernel_name="rkf45_stage_update_kernel",
+        kernel_name=f"{name}_kernel",
         kernel_body=kernel_body,
         arg_dict_cuda=arg_dict_cuda,
         arg_dict_host=arg_dict_host,
@@ -183,18 +211,17 @@ def rkf45_stage_update() -> None:
 
     desc = r""" Orchestrates the memory kernel for RKF45 intermediate stage updates.
 
-    @param d_f_start Pointer to the base nine-component state bundle in memory.
-    @param d_k_bundle Pointer to the flattened RKF45 derivative bundle.
-    @param d_h Pointer to the step size array $h$ in memory.
+    @param[in] d_f_start Base nine-component photon state array.
+    @param[in] d_k_bundle Array of RKF45 stage derivatives.
+    @param[in] d_h Pointer to the step size array $h$ in memory.
     @param stage The current RKF45 stage index ($1-6$).
-    @param chunk_size The number of active rays in the current bundle.
-    @param d_f_temp Pointer to the destination bundle for the intermediate state.
+    @param chunk_size Number of active photons in the current chunk.
+    @param[out] d_f_temp Output array for the RKF45 stage state.
+    @param bundle_stride Stride between successive state components.
     @param stream_idx The active execution stream identifier.
     """
 
     cfunc_type = "void"
-
-    name = "rkf45_stage_update"
 
     params = (
         "const double *restrict d_f_start, "
@@ -203,6 +230,7 @@ def rkf45_stage_update() -> None:
         "const int stage, "
         "const int chunk_size, "
         "double *restrict d_f_temp, "
+        "const long int bundle_stride, "
         "const int stream_idx"
     )
 
@@ -226,6 +254,8 @@ def rkf45_stage_update() -> None:
         include_CodeParameters_h=include_CodeParameters_h,
         body=body,
     )
+    if parallelization == "cuda":
+        rkf45_stage_update(host_trial=True)
 
 
 if __name__ == "__main__":

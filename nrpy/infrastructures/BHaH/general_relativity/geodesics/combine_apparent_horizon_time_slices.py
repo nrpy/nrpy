@@ -1,4 +1,9 @@
-"""Store BHaHAHA angular radius grids at the saved spacetime output times."""
+"""
+Store BHaHAHA angular radius grids at the saved spacetime output times.
+
+Author: Dalton J. Moone
+        daltonmoone **at** gmail **dot** com
+"""
 
 import argparse
 import importlib
@@ -37,25 +42,7 @@ def _spacetime_times(path: Path, raw_directory: Path) -> SliceTimes:
     """
     result: SliceTimes = []
     if path.is_file():
-        with path.open("rb") as stream:
-            header = spacetime._unpack_fixed_header(
-                stream.read(spacetime.FIXED_HEADER_BYTES)
-            )
-            if (
-                header.magic not in spacetime.FORMAT_BY_COMBINED_MAGIC
-                or header.slice_table_entry_bytes != spacetime.SLICE_TABLE_ENTRY_BYTES
-                or header.slice_table_offset < spacetime.FIXED_HEADER_BYTES
-                or header.slice_table_offset
-                + header.num_time_slices * header.slice_table_entry_bytes
-                > path.stat().st_size
-            ):
-                raise ValueError(f"{path}: invalid spacetime slice table")
-            stream.seek(header.slice_table_offset)
-            for _ in range(header.num_time_slices):
-                entry = spacetime._unpack_slice_entry(
-                    stream.read(header.slice_table_entry_bytes)
-                )
-                result.append((entry.output_index, entry.simulation_time))
+        result = spacetime.read_combined_slice_times(path)
     else:
         for source in raw_directory.glob("raytracing_data_t????????.bin"):
             info = spacetime.parse_input_slice_file(source)
@@ -74,16 +61,37 @@ def _spacetime_times(path: Path, raw_directory: Path) -> SliceTimes:
 
 
 def _read_track(path: Path) -> Dict[str, HorizonRow]:
-    """
+    r"""
     Read iterations and centroids keyed by the written diagnostic time.
 
     :param path: BHaHAHA diagnostic table.
-    :return: Rows keyed by time at BHaHAHA's printed precision.
-    :raises ValueError: If a diagnostic time or iteration is repeated.
+    :return: Rows keyed by time at BHaHAHA's printed precision, or an empty
+        track if the horizon finder did not write a table.
+    :raises ValueError: If rows are nonfinite or a time or iteration is ambiguous.
+
+    >>> with tempfile.TemporaryDirectory() as directory:
+    ...     project = Path(directory)
+    ...     _ = (project / "BHaHAHA_diagnostics.ah1.gp").write_text(
+    ...         "0 0.000 -1 0 0\n", encoding="ascii"
+    ...     )
+    ...     _ = (project / "BHaHAHA_diagnostics.ah2.gp").write_text(
+    ...         "0 0.000 1 0 0\n", encoding="ascii"
+    ...     )
+    ...     [_read_track(project / f"BHaHAHA_diagnostics.ah{h}.gp") for h in (1, 2, 3)]
+    [{'0.000': (0, (-1.0, 0.0, 0.0))}, {'0.000': (0, (1.0, 0.0, 0.0))}, {}]
+    >>> with tempfile.TemporaryDirectory() as directory:
+    ...     table = Path(directory) / "BHaHAHA_diagnostics.ah3.gp"
+    ...     _ = table.write_text("42 1.500 -1 0 0\n43 1.600 0 0 0\n42 1.500 1 0 0\n")
+    ...     _read_track(table)
+    {'1.500': (42, (1.0, 0.0, 0.0)), '1.600': (43, (0.0, 0.0, 0.0))}
     """
+    try:
+        lines = path.read_text(encoding="ascii").splitlines()
+    except FileNotFoundError:
+        return {}
     rows: Dict[str, HorizonRow] = {}
-    iterations = set()
-    for line in path.read_text(encoding="ascii").splitlines():
+    iteration_times: Dict[int, str] = {}
+    for line in lines:
         fields = line.split()
         if not fields or fields[0].startswith("#"):
             continue
@@ -91,13 +99,13 @@ def _read_track(path: Path) -> Dict[str, HorizonRow]:
         time = f"{float(fields[1]):.3f}"
         x, y, z = map(float, fields[2:5])
         if (
-            time in rows
-            or iteration in iterations
-            or not all(map(math.isfinite, (float(time), x, y, z)))
+            not all(map(math.isfinite, (float(time), x, y, z)))
+            or (time in rows and rows[time][0] != iteration)
+            or (iteration in iteration_times and iteration_times[iteration] != time)
         ):
             raise ValueError(f"{path}: invalid or repeated diagnostic row at t={time}")
         rows[time] = (iteration, (x, y, z))
-        iterations.add(iteration)
+        iteration_times[iteration] = time
     return rows
 
 

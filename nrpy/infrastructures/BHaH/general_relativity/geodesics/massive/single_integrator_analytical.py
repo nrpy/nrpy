@@ -15,6 +15,9 @@ Author: Dalton J. Moone
 import nrpy.c_function as cfc
 import nrpy.infrastructures.BHaH.BHaH_defines_h as Bdefines_h
 import nrpy.params as par
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.geodesic_codegen import (
+    register_geodesic_escape_radius,
+)
 
 
 def register_struct_definitions() -> None:
@@ -56,6 +59,7 @@ def single_integrator_analytical(spacetime: str, particle: str) -> None:
     """
     register_struct_definitions()
 
+    register_geodesic_escape_radius()
     par.register_CodeParameters(
         "REAL",
         __name__,
@@ -70,7 +74,6 @@ def single_integrator_analytical(spacetime: str, particle: str) -> None:
             "initial_y",
             "initial_z",
             "evolution_measure_max",
-            "r_escape",
         ],
         [
             0.0,
@@ -83,7 +86,6 @@ def single_integrator_analytical(spacetime: str, particle: str) -> None:
             0.0,
             0.0,
             1000.0,
-            150.0,
         ],
         commondata=True,
         add_to_parfile=True,
@@ -283,7 +285,7 @@ conserved-quantity diagnostics.
     g4DD_metric_{spacetime}(&commondata, y, g4dd_local);
 
     normalization_constraint_t norm_final;
-    normalization_constraint_{particle}(y, g4dd_local, &norm_final, 1, 0);
+    normalization_constraint_{particle}(y, g4dd_local, &norm_final, 1, 1, 0);
 
     printf("Final Normalization Constraint Evaluation (Massive particle):\n");
     printf("  Expected g_mu_nu u^mu u^nu = -1.0\n");

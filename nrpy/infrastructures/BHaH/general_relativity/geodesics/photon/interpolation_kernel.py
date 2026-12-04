@@ -38,9 +38,6 @@ def interpolation_kernel(spacetime_name: str) -> None:
     metric_worker = f"g4DD_metric_{spacetime_name}"
     conn_worker = f"connections_{spacetime_name}"
 
-    metric_c_code = cfc.CFunction_dict[metric_worker].full_function
-    conn_c_code = cfc.CFunction_dict[conn_worker].full_function
-
     arg_dict_cuda = {
         "d_f_bundle": "const double *restrict",
         "d_metric_bundle": "double *restrict",
@@ -169,18 +166,16 @@ def interpolation_kernel(spacetime_name: str) -> None:
         thread_tiling_macro_suffix="RKF45",
     )
 
-    prefunc = "\n\n".join([metric_c_code, conn_c_code, prefunc_kernel])
-
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
     if parallelization == "cuda":
         includes.append("cuda_intrinsics.h")
 
     desc = rf""" Evaluates the {spacetime_name} metric and connection for a photon chunk.
 
-    @param commondata Pointer to spacetime parameters shared by all rays.
-    @param d_f_bundle Pointer to the state vector array $f^{{\mu}}$ in memory.
-    @param d_metric_bundle Pointer to the destination metric array $g_{{\mu\nu}}$ in memory.
-    @param d_connection_bundle Pointer to the destination connection array $\Gamma^{{\alpha}}_{{\beta\gamma}}$ in memory.
+    @param[in] commondata Pointer to spacetime parameters shared by all rays.
+    @param[in] d_f_bundle Pointer to the state vector array $f^{{\mu}}$ in memory.
+    @param[out] d_metric_bundle Pointer to the destination metric array $g_{{\mu\nu}}$ in memory.
+    @param[out] d_connection_bundle Pointer to the destination connection array $\Gamma^{{\alpha}}_{{\beta\gamma}}$ in memory.
     @param chunk_size The number of active rays in the current ray chunk.
     @param stream_idx Work-array index; CUDA uses the corresponding stream.
     """
@@ -201,7 +196,7 @@ def interpolation_kernel(spacetime_name: str) -> None:
     body = launch_code
 
     cfc.register_CFunction(
-        prefunc=prefunc,
+        prefunc=prefunc_kernel,
         includes=includes,
         desc=desc,
         cfunc_type=cfunc_type,

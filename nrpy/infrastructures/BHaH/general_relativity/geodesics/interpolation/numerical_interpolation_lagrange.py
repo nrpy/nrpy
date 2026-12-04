@@ -36,9 +36,6 @@ import nrpy.params as par
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.interpolation.azimuthal_symmetry_spatial_lagrange_interpolation import (
     register_CFunction_azimuthal_symmetry_spatial_lagrange_interpolation,
 )
-from nrpy.infrastructures.BHaH.general_relativity.geodesics.interpolation.azimuthal_symmetry_spatial_lagrange_interpolation_masked import (
-    register_CFunction_azimuthal_symmetry_spatial_lagrange_interpolation_masked,
-)
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.interpolation.temporal_lagrange_interpolation import (
     register_CFunction_temporal_lagrange_interpolation,
 )
@@ -50,13 +47,13 @@ from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.time_slot_man
 )
 
 
-def register_CFunction_numerical_interpolation(
+def register_CFunction_numerical_interpolation_lagrange(
     CoordSystem: str,
     interpolation_method: str = "g4DD",
     enable_simd: bool = False,
     project_dir: str = ".",
     normalized_eom: bool = False,
-    skip_non_active_status: bool = False,
+    active_rays_only: bool = False,
     track_synthetic_slice_usage: bool = False,
     fast_light: bool = False,
 ) -> Union[None, pcg.NRPyEnv_type]:
@@ -105,8 +102,7 @@ def register_CFunction_numerical_interpolation(
     :param project_dir: Destination project directory for copied headers.
     :param normalized_eom: Whether coordinate time is the RKF45 integration
         parameter instead of state component zero.
-    :param skip_non_active_status: Whether to skip every photon whose status is
-        not ``ACTIVE`` before reading its state or interpolating the metric.
+    :param active_rays_only: Whether to read states and interpolate metrics only for active photons.
     :param track_synthetic_slice_usage: Whether to emit optional per-photon
         records for synthetic temporal-stencil nodes outside the numerical
         spacetime time range. Batch evolution enables this; diagnostic calls
@@ -129,28 +125,28 @@ def register_CFunction_numerical_interpolation(
     ...     old_cache_home = os.environ.get("XDG_CACHE_HOME")
     ...     _ = os.environ.__setitem__("XDG_CACHE_HOME", project_dir)
     ...     with contextlib.redirect_stdout(io.StringIO()):
-    ...         _ = register_CFunction_numerical_interpolation(
+    ...         _ = register_CFunction_numerical_interpolation_lagrange(
     ...             "SinhCylindricalv2n2",
     ...             enable_simd=True,
     ...             project_dir=project_dir,
     ...         )
     ...         generated = clang_format(
-    ...             cfc.CFunction_dict["numerical_interpolation"].full_function
+    ...             cfc.CFunction_dict["numerical_interpolation_lagrange"].full_function
     ...         )
-    ...         _ = validate_strings(generated, "numerical_interpolation", file_ext="c")
-    ...         del cfc.CFunction_dict["numerical_interpolation"]
-    ...         _ = register_CFunction_numerical_interpolation(
+    ...         _ = validate_strings(generated, "numerical_interpolation_lagrange", file_ext="c")
+    ...         del cfc.CFunction_dict["numerical_interpolation_lagrange"]
+    ...         _ = register_CFunction_numerical_interpolation_lagrange(
     ...             "SinhCylindricalv2n2",
     ...             enable_simd=True,
     ...             project_dir=project_dir,
     ...             normalized_eom=True,
     ...         )
     ...         normalized_generated = clang_format(
-    ...             cfc.CFunction_dict["numerical_interpolation"].full_function
+    ...             cfc.CFunction_dict["numerical_interpolation_lagrange"].full_function
     ...         )
     ...         _ = validate_strings(
     ...             normalized_generated,
-    ...             "numerical_interpolation_normalized",
+    ...             "numerical_interpolation_lagrange_normalized",
     ...             file_ext="c",
     ...         )
     ...     if old_cache_home is None:
@@ -164,7 +160,7 @@ def register_CFunction_numerical_interpolation(
 
     if CoordSystem != "SinhCylindricalv2n2":
         raise ValueError(
-            "numerical_interpolation currently supports only "
+            "numerical_interpolation_lagrange currently supports only "
             "CoordSystem='SinhCylindricalv2n2'; "
             f"found '{CoordSystem}'."
         )
@@ -240,7 +236,7 @@ def register_CFunction_numerical_interpolation(
                 const int stage,"""
         integration_parameter_desc = """@param[in] d_integration_param_bundle Coordinate-time integration-parameter bundle.
 @param[in] d_h RKF45 step-size bundle.
-@param[in] stage Current RKF45 stage index.
+@param stage Current RKF45 stage index.
 """
         coordinate_time_c_code = r"""
     const REAL integration_param = (REAL)d_integration_param_bundle[i];
@@ -275,12 +271,12 @@ def register_CFunction_numerical_interpolation(
       const long int photon_index = d_photon_indices[i];
       if (photon_index >= 0) {
         for (int missing_idx = 0; missing_idx < num_missing_slices; missing_idx++) {
-          if (missing_slice_times[missing_idx] < 0.0 &&
+          if (missing_slice_times[missing_idx] < (double)t_numerical_initial &&
               !synthetic_slice_usage_by_photon[photon_index].used_lower_endpoint) {
             synthetic_slice_usage_by_photon[photon_index].used_lower_endpoint = true;
             synthetic_slice_usage_by_photon[photon_index].lower_request_time = (double)t;
           } // END IF: first synthetic node below t=0
-          if (missing_slice_times[missing_idx] > t_numerical_end &&
+          if (missing_slice_times[missing_idx] > (double)t_final_numerical_slice &&
               !synthetic_slice_usage_by_photon[photon_index].used_upper_endpoint) {
             synthetic_slice_usage_by_photon[photon_index].used_upper_endpoint = true;
             synthetic_slice_usage_by_photon[photon_index].upper_request_time = (double)t;
@@ -311,7 +307,7 @@ def register_CFunction_numerical_interpolation(
       continue;
     } // END IF: photon is not active
 """
-        if skip_non_active_status
+        if active_rays_only
         else r"""    if (d_status[i] == FAILURE_SPATIAL_INTERPOLATION ||
         d_status[i] == FAILURE_TEMPORAL_INTERPOLATION) {
       for (int comp = 0; comp < TEMPORAL_LAGRANGE_INTERP_G4_COMPONENT_COUNT; comp++)
@@ -327,20 +323,6 @@ def register_CFunction_numerical_interpolation(
     if "time_slot_manager" not in par.glb_extras_dict.get("BHaH_defines", {}):
         time_slot_manager_helpers()
     time_window_manager_numerical(interpolation_method)
-    _ = par.register_CodeParameter(
-        "REAL",
-        __name__,
-        "t_numerical_end",
-        1.0,
-        commondata=True,
-        add_to_parfile=True,
-        description=(
-            "Coordinate time of the final selected numerical slice. The "
-            "numerical interpolation wrapper validates this user-facing value "
-            "against the selected stride endpoint within two selected time "
-            "steps and freezes the numerical spacetime thereafter."
-        ),
-    )
 
     spatial_name = (
         "azimuthal_symmetry_spatial_lagrange_interpolation__rfm__" f"{CoordSystem}"
@@ -358,54 +340,6 @@ def register_CFunction_numerical_interpolation(
             enable_simd=enable_simd,
             project_dir=project_dir,
         )
-    masked_spatial_name = (
-        "azimuthal_symmetry_spatial_lagrange_interpolation_masked__rfm__"
-        f"{CoordSystem}"
-    )
-    if masked_spatial_name not in cfc.CFunction_dict:
-        register_CFunction_azimuthal_symmetry_spatial_lagrange_interpolation_masked(
-            CoordSystem,
-            interpolation_method=interpolation_method,
-            enable_simd=enable_simd,
-            project_dir=project_dir,
-        )
-    prefunc = r"""
-/**
- * Select ordinary or masked spatial interpolation for one geometry request.
- *
- * @param has_excluded_nodes Whether the attempt excludes any spatial nodes.
- * @param[in] mask Locked spatial exclusion bytes.
- * @param[in] context Stored azimuthal planes.
- * @param[in] commondata Interpolation parameters.
- * @param[in] params Numerical grid parameters.
- * @param x Cartesian x coordinate.
- * @param y Cartesian y coordinate.
- * @param z Cartesian z coordinate.
- * @param[in] center Locked spatial center or NULL for independent sampling.
- * @param count Number of requested slices.
- * @param[in] slices Mapped slice pointers.
- * @param[out] metric Ten Cartesian metric components per slice.
- * @param[out] geometry Forty Cartesian geometry components per slice.
- * @return Spatial interpolation status.
- */
-static int numerical_interpolation_spatial_dispatch(
-    const bool has_excluded_nodes, const unsigned char *restrict mask,
-    const azimuthal_symmetry_spatial_lagrange_context_struct *restrict context,
-    const commondata_struct *restrict commondata,
-    const params_struct *restrict params,
-    const REAL x, const REAL y, const REAL z,
-    const NumericalSpatialStencilCenter *restrict center,
-    const int count, const double *const *restrict slices,
-    REAL *restrict metric, REAL *restrict geometry) {
-  if (has_excluded_nodes)
-    return @MASKED@(
-        context, commondata, params, x, y, z, center, count, slices,
-        metric, geometry, mask);
-  return @ORDINARY@(
-      context, commondata, params, x, y, z, center, count, slices, metric, geometry);
-} // END FUNCTION: select spatial interpolation method
-""".replace("@MASKED@", masked_spatial_name).replace("@ORDINARY@", spatial_name)
-
     includes = [
         "BHaH_defines.h",
         "BHaH_function_prototypes.h",
@@ -442,12 +376,12 @@ independently ray-by-ray.
 {spatial_center_desc}{integration_parameter_desc}{synthetic_slice_usage_desc}@param[out] d_metric_bundle Destination metric bundle.
 @param[out] d_rhs_geometry_bundle Destination 40-component geometry bundle, or NULL.
 @param chunk_size Number of active rays in the chunk.
-@param stream_idx Analytic-kernel compatibility argument; ignored on CPU.
+@param bundle_stride Distance between successive bundle components.
 
 @pre `numerical_window` must already map all slices needed by the active chunk.
 """
     cfunc_type = "void"
-    name = "numerical_interpolation"
+    name = "numerical_interpolation_lagrange"
     params = (
         """const commondata_struct *restrict commondata,
                 const params_struct *restrict params,
@@ -461,7 +395,7 @@ independently ray-by-ray.
                 double *restrict d_metric_bundle,
                 double *restrict d_rhs_geometry_bundle,
                 const long int chunk_size,
-                const int stream_idx""".replace(
+                const long int bundle_stride""".replace(
             "{spatial_center_params}", spatial_center_params
         )
         .replace("{integration_parameter_params}", integration_parameter_params)
@@ -476,11 +410,9 @@ independently ray-by-ray.
     )
     body = (
         r"""
-  (void)stream_idx;
-
-  #define IDX_F(c, ray_id) ((c) * BUNDLE_CAPACITY + (ray_id))
-  #define IDX_METRIC(c, ray_id) ((c) * BUNDLE_CAPACITY + (ray_id))
-  #define IDX_RHS_GEOMETRY(c, ray_id) ((c) * BUNDLE_CAPACITY + (ray_id))
+  #define IDX_F(c, ray_id) ((c) * bundle_stride + (ray_id))
+  #define IDX_METRIC(c, ray_id) ((c) * bundle_stride + (ray_id))
+  #define IDX_RHS_GEOMETRY(c, ray_id) ((c) * bundle_stride + (ray_id))
   #define G4_SLICE(base_ptr, slice_idx, comp_idx) \
     ((base_ptr)[(slice_idx) * TEMPORAL_LAGRANGE_INTERP_G4_COMPONENT_COUNT + (comp_idx)])
   #define GEOMETRY_SLICE(base_ptr, slice_idx, comp_idx) \
@@ -495,14 +427,14 @@ independently ray-by-ray.
   // Step 0: Reject shared caller/configuration errors before per-ray work.
   if (d_status == NULL) {
     fprintf(stderr,
-            "ERROR: numerical_interpolation requires a non-NULL status bundle.\n");
+            "ERROR: numerical_interpolation_lagrange requires a non-NULL status bundle.\n");
     exit(1);
   } // END IF: status bundle missing
   if (numerical_window == NULL || numerical_window->slice_times == NULL ||
       numerical_window->num_time_slices < 1ULL ||
       numerical_window->time_slice_stride == 0ULL) {
     fprintf(stderr,
-            "ERROR: numerical_interpolation received invalid mapped-window metadata.\n");
+            "ERROR: numerical_interpolation_lagrange received invalid mapped-window metadata.\n");
     exit(1);
   } // END IF: mapped window metadata invalid
   const uint64_t first_slice_index = 0ULL;
@@ -532,7 +464,7 @@ independently ray-by-ray.
       !isfinite((double)t_final_numerical_slice) ||
       t_numerical_initial >= t_numerical_end) {
     fprintf(stderr,
-            "ERROR: numerical_interpolation received inconsistent temporal bounds or stencil metadata.\n");
+            "ERROR: numerical_interpolation_lagrange received inconsistent temporal bounds or stencil metadata.\n");
     exit(1);
   } // END IF: temporal bounds or mapped stencil
   if (fabs((double)(t_numerical_end - t_final_numerical_slice)) >
@@ -548,11 +480,11 @@ independently ray-by-ray.
   const int temporal_num_points = 2 * temporal_half_width + 1;
   if (temporal_num_points != numerical_window->temporal_interp_num_points) {
     fprintf(stderr,
-            "ERROR: numerical_interpolation temporal stencil size disagrees with the mapped window.\n");
+            "ERROR: numerical_interpolation_lagrange temporal stencil size disagrees with the mapped window.\n");
     exit(1);
   } // END IF: runtime stencil size mismatched
 
-  #pragma omp parallel for
+  #pragma omp parallel for if(chunk_size > 1)
   for (long int i = 0; i < chunk_size; i++) {
 {inactive_ray_skip}
 
@@ -636,7 +568,8 @@ independently ray-by-ray.
             {spatial_name}(
                 spatial_context, commondata, params, x, y, z,
                 {fixed_spatial_center_argument}
-                1, first_slice_payloads, g4dd_local, geometry_local);
+                1, first_slice_payloads, g4dd_local, geometry_local,
+                has_excluded_nodes ? spatial_mask : NULL);
         if (spatial_status != AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_INTERP_SUCCESS) {
           interpolation_failure = FAILURE_SPATIAL_INTERPOLATION;
         } else {
@@ -663,7 +596,8 @@ independently ray-by-ray.
             {spatial_name}(
                 spatial_context, commondata, params, x, y, z,
                 {fixed_spatial_center_argument}
-                1, final_slice_payloads, g4dd_local, geometry_local);
+                1, final_slice_payloads, g4dd_local, geometry_local,
+                has_excluded_nodes ? spatial_mask : NULL);
         if (spatial_status != AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_INTERP_SUCCESS) {
           interpolation_failure = FAILURE_SPATIAL_INTERPOLATION;
         } else {
@@ -705,7 +639,7 @@ independently ray-by-ray.
                 spatial_context, commondata, params, x, y, z,
                 {fixed_spatial_center_argument}
                 num_available_slices, available_slice_payloads, g4dd_available,
-                geometry_available);
+                geometry_available, has_excluded_nodes ? spatial_mask : NULL);
         if (spatial_status != AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_INTERP_SUCCESS) {
           interpolation_failure = FAILURE_SPATIAL_INTERPOLATION;
         } else {
@@ -754,35 +688,17 @@ independently ray-by-ray.
 {frozen_node_time_derivative_c_code}
             } // END ELSE: upper endpoint payload valid
           } else {
-            const double *first_slice_payloads[1];
-            first_slice_payloads[0] =
-                time_window_manager_numerical_grid_ptr(
-                    numerical_window, first_slice_index);
-            if (first_slice_payloads[0] == NULL) {
+            if (available_slice_indices[0] != first_slice_index) {
               interpolation_failure = FAILURE_TEMPORAL_INTERPOLATION;
             } else {
-              const int first_slice_spatial_status =
-                  {spatial_name}(
-                      spatial_context, commondata, params, x, y, z,
-                      {fixed_spatial_center_argument}
-                      1, first_slice_payloads, g4dd_missing_local,
-                      geometry_missing_local);
-              if (first_slice_spatial_status !=
-                  AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_INTERP_SUCCESS) {
-                interpolation_failure = FAILURE_SPATIAL_INTERPOLATION;
-              } else {
+              for (int comp = 0;
+                   comp < TEMPORAL_LAGRANGE_INTERP_G4_COMPONENT_COUNT; comp++)
+                g4dd_missing_local[comp] = G4_SLICE(g4dd_available, 0, comp);
+              for (int comp = 0;
+                   comp < TEMPORAL_LAGRANGE_INTERP_GEOMETRY_COMPONENT_COUNT; comp++)
+                geometry_missing_local[comp] = GEOMETRY_SLICE(geometry_available, 0, comp);
 {frozen_node_time_derivative_c_code}
-                for (int comp = 0;
-                     comp < TEMPORAL_LAGRANGE_INTERP_G4_COMPONENT_COUNT; comp++)
-                  if (!isfinite((double)g4dd_missing_local[comp]))
-                    interpolation_failure = FAILURE_SPATIAL_INTERPOLATION;
-                if (d_rhs_geometry_bundle != NULL)
-                  for (int comp = 0;
-                       comp < TEMPORAL_LAGRANGE_INTERP_GEOMETRY_COMPONENT_COUNT; comp++)
-                    if (!isfinite((double)geometry_missing_local[comp]))
-                      interpolation_failure = FAILURE_SPATIAL_INTERPOLATION;
-              } // END ELSE: lower spatial outputs returned
-            } // END ELSE: first endpoint payload available
+            } // END ELSE: lower endpoint data available
           } // END ELSE: lower edge reconstruction
         } // END IF: missing temporal nodes present
 
@@ -893,11 +809,7 @@ independently ray-by-ray.
   #undef IDX_RHS_GEOMETRY
   #undef G4_SLICE
   #undef GEOMETRY_SLICE
-""".replace("{spatial_name}", "numerical_interpolation_spatial_dispatch")
-        .replace(
-            "spatial_context, commondata, params, x, y, z,",
-            "has_excluded_nodes, spatial_mask, spatial_context, commondata, params, x, y, z,",
-        )
+""".replace("{spatial_name}", spatial_name)
         .replace("{spatial_center_params}", spatial_center_params)
         .replace("{spatial_center_setup}", spatial_center_setup)
         .replace("{fixed_spatial_center_argument}", fixed_spatial_center_argument)
@@ -930,7 +842,6 @@ independently ray-by-ray.
 
     cfc.register_CFunction(
         subdirectory="interpolation",
-        prefunc=prefunc,
         includes=includes,
         desc=desc,
         cfunc_type=cfunc_type,

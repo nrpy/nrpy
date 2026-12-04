@@ -8,6 +8,9 @@ Author: Dalton J. Moone
 import nrpy.c_function as cfc
 import nrpy.infrastructures.BHaH.BHaH_defines_h as Bdefines_h
 import nrpy.params as par
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.rkf45_stage_update import (
+    RKF45_STAGE_TIME_FRACTIONS,
+)
 
 
 def register_plane_crossing_candidates() -> None:
@@ -71,8 +74,75 @@ def register_plane_crossing_root() -> None:
     )
 
 
+def register_plane_crossing_writer() -> None:
+    """Register the binary writer for the selected plane crossings."""
+    if "write_plane_crossings" in cfc.CFunction_dict:
+        return
+    cfc.register_CFunction(
+        includes=["BHaH_defines.h"],
+        desc="""Write selected photon crossings in tile sample order.
+
+@param[in] path Plane-crossing output filename.
+@param num_rays Number of photons in the tile.
+@param[in] non_terminal_results Selected nonterminal events.
+@param[in] terminal_results Selected terminal events.
+@param terminal_plane Whether to write terminal events.
+""",
+        cfunc_type="void",
+        name="write_plane_crossings",
+        params=(
+            "const char *restrict path, const long int num_rays, "
+            "const non_terminal_plane_crossing_result_t *restrict non_terminal_results, "
+            "const terminal_plane_crossing_result_t *restrict terminal_results, "
+            "const bool terminal_plane"
+        ),
+        include_CodeParameters_h=False,
+        body=r"""
+    FILE *restrict output = fopen(path, "wb");
+    if (output == NULL) {
+        fprintf(stderr, "ERROR: Could not open plane crossing file '%s'.\n", path);
+        exit(EXIT_FAILURE);
+    } // END IF: crossing file open failed
+    for (long int photon_index = 0; photon_index < num_rays; ++photon_index) {
+        const non_terminal_plane_crossing_result_t *non_terminal =
+            &non_terminal_results[photon_index];
+        const terminal_plane_crossing_result_t *terminal =
+            &terminal_results[photon_index];
+        if (!(terminal_plane ? terminal->found : non_terminal->found)) continue;
+        plane_crossing_record_t record = {0};
+        record.photon_index = (uint64_t)photon_index;
+        record.brent_iterations = terminal_plane
+            ? terminal->brent_iterations : non_terminal->brent_iterations;
+        record.integration_param = terminal_plane
+            ? terminal->integration_param : non_terminal->integration_param;
+        record.y_local = terminal_plane
+            ? terminal->y_local : non_terminal->y_local;
+        record.z_local = terminal_plane
+            ? terminal->z_local : non_terminal->z_local;
+        for (int component = 0; component < 9; ++component) {
+            record.state[component] = terminal_plane
+                ? terminal->state[component] : non_terminal->state[component];
+        } // END LOOP: for component over state
+        if (fwrite(&record, sizeof(record), 1, output) != 1) {
+            fprintf(stderr, "ERROR: Could not write plane crossing to '%s'.\n", path);
+            fclose(output);
+            exit(EXIT_FAILURE);
+        } // END IF: crossing write failed
+    } // END LOOP: for photon_index over tile
+    if (fclose(output) != 0) {
+        fprintf(stderr, "ERROR: Could not close plane crossing file '%s'.\n", path);
+        exit(EXIT_FAILURE);
+    } // END IF: crossing file close failed
+""",
+    )
+
+
 def plane_crossing_brent_refine_candidate(
-    normalized_eom: bool = False, spacetime_name: str = "", fast_light: bool = False
+    normalized_eom: bool = False,
+    spacetime_name: str = "",
+    fast_light: bool = False,
+    hermite: bool = False,
+    track_synthetic_slice_usage: bool = False,
 ) -> None:
     """
     Register fixed-anchor fifth-order RKF45 and Brent plane refinement.
@@ -80,6 +150,8 @@ def plane_crossing_brent_refine_candidate(
     :param normalized_eom: Whether coordinate time is the integration parameter.
     :param spacetime_name: Analytical metric name; empty selects numerical data.
     :param fast_light: Whether numerical geometry samples the observer time.
+    :param hermite: Whether numerical geometry uses Hermite interpolation.
+    :param track_synthetic_slice_usage: Whether the interpolator takes diagnostic buffers.
     """
     register_plane_crossing_candidates()
     register_plane_crossing_root()
@@ -109,129 +181,16 @@ def plane_crossing_brent_refine_candidate(
     interpolation_args = "integration_parameter, h, stage, " if normalized_eom else ""
     rhs_args = "integration_parameter, h, " if normalized_eom else ""
     analytical = bool(spacetime_name)
-    synthetic_args = ""
-    if not analytical:
-        synthetic_args = (
-            "NULL, NULL, "
-            if "d_photon_indices"
-            in cfc.CFunction_dict["numerical_interpolation"].params
-            else ""
-        )
-    # Existing kernels index Structure-of-Arrays fields with BUNDLE_CAPACITY.
-    # Generate one-ray copies with stride one so Brent trials use small arrays.
-    scalar_sources = {
-        name: cfc.CFunction_dict[name].full_function
-        for name in ("calculate_ode_rhs_kernel", "rkf45_stage_update")
-    }
-    if analytical:
-        scalar_sources[f"g4DD_metric_{spacetime_name}"] = cfc.CFunction_dict[
-            f"g4DD_metric_{spacetime_name}"
-        ].full_function
-        scalar_sources[f"connections_{spacetime_name}"] = cfc.CFunction_dict[
-            f"connections_{spacetime_name}"
-        ].full_function
-        if par.parval_from_str("parallelization") == "cuda":
-            # Keep analytical CUDA imports local to this refinement path.
-            # pylint: disable=import-outside-toplevel
-            from nrpy.equations.general_relativity.geodesics.geodesics import (
-                Geodesic_Equations,
-            )
-            from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon import (
-                calculate_ode_rhs_kernel,
-                rkf45_stage_update,
-            )
-
-            prior_mode = par.parval_from_str("parallelization")
-            prior_rhs = cfc.CFunction_dict["calculate_ode_rhs_kernel"]
-            prior_stage = cfc.CFunction_dict["rkf45_stage_update"]
-            try:
-                par.set_parval_from_str("parallelization", "openmp")
-                cfc.CFunction_dict.pop("calculate_ode_rhs_kernel")
-                cfc.CFunction_dict.pop("rkf45_stage_update")
-                geodesic_data = Geodesic_Equations[f"{spacetime_name}_photon"]
-                rhs = (
-                    geodesic_data.geodesic_eom_rhs_photon_normalized_christoffel()
-                    if normalized_eom
-                    else geodesic_data.geodesic_eom_rhs_photon_christoffel()
-                )
-                calculate_ode_rhs_kernel.calculate_ode_rhs_kernel(
-                    rhs,
-                    geodesic_data.xx,
-                    rhs_uses_metric_derivatives=False,
-                    normalized_eom=normalized_eom,
-                )
-                rkf45_stage_update.rkf45_stage_update()
-                scalar_sources["calculate_ode_rhs_kernel"] = cfc.CFunction_dict[
-                    "calculate_ode_rhs_kernel"
-                ].full_function
-                scalar_sources["rkf45_stage_update"] = cfc.CFunction_dict[
-                    "rkf45_stage_update"
-                ].full_function
-            finally:
-                cfc.CFunction_dict["calculate_ode_rhs_kernel"] = prior_rhs
-                cfc.CFunction_dict["rkf45_stage_update"] = prior_stage
-                par.set_parval_from_str("parallelization", prior_mode)
-    else:
-        scalar_sources["numerical_interpolation"] = cfc.CFunction_dict[
-            "numerical_interpolation"
-        ].full_function
-
-    scalar_functions = []
-    for function_name, source in scalar_sources.items():
-        generated = source
-        generated = generated.replace("BUNDLE_CAPACITY", "1")
-        if analytical and par.parval_from_str("parallelization") == "cuda":
-            if function_name == "rkf45_stage_update":
-                for intrinsic in (
-                    "ReadCUDA",
-                    "WriteCUDA",
-                    "MulCUDA",
-                    "FusedMulAddCUDA",
-                ):
-                    generated = generated.replace(
-                        f"{intrinsic}(", f"plane_crossing_host_{intrinsic}("
-                    )
-            if function_name in (
-                f"g4DD_metric_{spacetime_name}",
-                f"connections_{spacetime_name}",
-            ):
-                generated = generated.replace("BHAH_HD_INLINE", "static inline")
-        generated = "".join(
-            (
-                line[len(line.rstrip("\r\n")) :]
-                if line.strip() == "#pragma omp parallel for"
-                else line
-            )
-            for line in generated.splitlines(keepends=True)
-        )
-        if function_name == "numerical_interpolation":
-            identifier = "numerical_interpolation"
-            renamed = []
-            start = 0
-            position = generated.find(identifier, start)
-            while position != -1:
-                before = generated[position - 1 : position]
-                after = generated[
-                    position + len(identifier) : position + len(identifier) + 1
-                ]
-                renamed.append(generated[start:position])
-                renamed.append(
-                    identifier
-                    if before.isalnum()
-                    or before == "_"
-                    or after.isalnum()
-                    or after == "_"
-                    else "plane_crossing_numerical_interpolation"
-                )
-                start = position + len(identifier)
-                position = generated.find(identifier, start)
-            renamed.append(generated[start:])
-            generated = "".join(renamed)
-        elif function_name in ("calculate_ode_rhs_kernel", "rkf45_stage_update"):
-            generated = generated.replace(
-                function_name, f"plane_crossing_{function_name}"
-            )
-        scalar_functions.append(generated)
+    interpolation_name = (
+        "numerical_interpolation_hermite"
+        if hermite
+        else "numerical_interpolation_lagrange"
+    )
+    fixed_stencils = not analytical and not hermite
+    synthetic_args = "NULL, NULL, " if track_synthetic_slice_usage else ""
+    host_suffix = (
+        "_host_trial" if par.parval_from_str("parallelization") == "cuda" else ""
+    )
     trial_geometry_params = (
         ""
         if analytical
@@ -241,7 +200,7 @@ def plane_crossing_brent_refine_candidate(
     )
     trial_stencil_params = (
         ""
-        if analytical
+        if not fixed_stencils
         else "const int stencil_i0, const int stencil_i2,\n    "
         "const uint64_t stencil_temporal_center,\n    "
         "const unsigned char *stencil_mask, const bool stencil_has_excluded_nodes,\n    "
@@ -257,7 +216,7 @@ def plane_crossing_brent_refine_candidate(
     )
     trial_stencil_desc = (
         ""
-        if analytical
+        if not fixed_stencils
         else """
  * @param stencil_i0 Locked native radial center index.
  * @param stencil_i2 Locked native vertical center index.
@@ -268,38 +227,42 @@ def plane_crossing_brent_refine_candidate(
     )
     trial_stencil_setup = (
         ""
-        if analytical
+        if not fixed_stencils
         else "int selected_i0 = stencil_i0;\n    int selected_i2 = stencil_i2;"
     )
+    stencil_args = (
+        "&selected_i0, &selected_i2, &stencil_temporal_center, "
+        "stencil_mask, &stencil_has_excluded_nodes, "
+        if fixed_stencils
+        else ""
+    )
+    trial_geometry_point = ""
+    trial_time_fractions = ""
+    geometry_state = "stage_state"
+    if analytical and normalized_eom:
+        geometry_state = "geometry_point"
+        trial_time_fractions = f"static const double rkf45_stage_time_fractions[] = {RKF45_STAGE_TIME_FRACTIONS};"
+        trial_geometry_point = """
+        const double geometry_point[4] = {
+            integration_parameter[0] + rkf45_stage_time_fractions[stage - 1] * h_value,
+            stage_state[1], stage_state[2], stage_state[3]
+        };"""
     trial_geometry_call = (
-        f"g4DD_metric_{spacetime_name}(commondata, stage_state, metric);\n"
-        f"        connections_{spacetime_name}(commondata, stage_state, geometry);"
+        f"g4DD_metric_{spacetime_name}(commondata, {geometry_state}, metric);\n"
+        f"        connections_{spacetime_name}(commondata, {geometry_state}, geometry);"
         if analytical
-        else "plane_crossing_numerical_interpolation(\n"
+        else f"{interpolation_name}(\n"
         "            commondata, numerical_params, spatial_context, numerical_window,\n"
-        "            stage_state, &status, &selected_i0, &selected_i2,\n"
-        "            &stencil_temporal_center, stencil_mask, &stencil_has_excluded_nodes,\n"
+        f"            stage_state, &status, {stencil_args}\n"
         f"            {interpolation_args}{synthetic_args}metric, geometry,\n"
-        "            chunk_size, stream_idx);"
+        "            chunk_size, 1);"
     )
     trial_status_declaration = (
         "" if analytical else "termination_type_t status = ACTIVE;"
     )
     trial_status_check = "" if analytical else "if (status != ACTIVE) return false;"
-    host_intrinsics = ""
-    if analytical and par.parval_from_str("parallelization") == "cuda":
-        host_intrinsics = r"""
-static double plane_crossing_host_ReadCUDA(const double *value) { return *value; }
-static void plane_crossing_host_WriteCUDA(double *target, const double value) {
-    *target = value;
-} // END FUNCTION: plane_crossing_host_WriteCUDA
-static double plane_crossing_host_MulCUDA(const double a, const double b) {
-    return a * b;
-} // END FUNCTION: plane_crossing_host_MulCUDA
-static double plane_crossing_host_FusedMulAddCUDA(
-    const double a, const double b, const double c) { return fma(a, b, c); }
-"""
-    prefunc = host_intrinsics + "\n".join(scalar_functions) + rf"""
+    prefunc = rf"""
+{trial_time_fractions}
 static double plane_crossing_signed_distance(
     const double *state, const double *normal, const double *center) {{
     return normal[0] * (state[1] - center[0]) +
@@ -337,7 +300,7 @@ static bool plane_crossing_rk5_trial(
     for (int component = 0; component < 9; ++component) {{
         stage_state[component] = candidate->state_before[component];
     }} // END LOOP: component copies anchor state
-    for (int stage = 1; stage <= 6; ++stage) {{
+    for (int stage = 1; stage <= 6; ++stage) {{{trial_geometry_point}
         {trial_geometry_call}
         {trial_status_check}
         for (int component = 0; component < 10; ++component) {{
@@ -346,16 +309,16 @@ static bool plane_crossing_rk5_trial(
         for (int component = 0; component < 40; ++component) {{
             if (!isfinite(geometry[component])) return false;
         }} // END LOOP: component validates Christoffels
-        plane_crossing_calculate_ode_rhs_kernel(
+        calculate_ode_rhs_kernel{host_suffix}(
             stage_state, metric, geometry, {rhs_args}k,
-            stage, chunk_size, stream_idx);
+            stage, chunk_size, 1, stream_idx);
         for (int component = 0; component < 9; ++component) {{
             if (!isfinite(k[(stage - 1) * 9 + component])) return false;
         }} // END LOOP: component validates RKF45 derivatives
         if (stage < 6) {{
-            plane_crossing_rkf45_stage_update(
+            rkf45_stage_update{host_suffix}(
                 candidate->state_before, k, h, stage,
-                (int)chunk_size, stage_state, stream_idx);
+                (int)chunk_size, stage_state, 1, stream_idx);
         }} // END IF: advance intermediate RKF45 stage
     }} // END LOOP: evaluate RKF45 stages
     for (int component = 0; component < 9; ++component) {{
@@ -450,15 +413,6 @@ static bool plane_crossing_rk5_trial(
         root->status = PLANE_CROSSING_ROOT_RKF45_FAILURE;
         return;
     } // END IF: endpoint plane distance nonfinite
-    double low = fmin(candidate->parameter_before, candidate->parameter_after);
-    double high = fmax(candidate->parameter_before, candidate->parameter_after);
-    double f_low = candidate->parameter_before < candidate->parameter_after
-                       ? anchor_distance : endpoint_distance;
-    double f_high = candidate->parameter_before < candidate->parameter_after
-                        ? endpoint_distance : anchor_distance;
-    double previous_parameter = NAN, previous_distance = NAN;
-    bool have_previous = false;
-
     // Endpoint roots have zero parameter interval width.
     if (anchor_distance == 0.0 || endpoint_distance == 0.0) {
         const bool at_anchor = anchor_distance == 0.0;
@@ -475,36 +429,76 @@ static bool plane_crossing_rk5_trial(
         return;
     } // END IF: endpoint lies on plane
 
+    if (signbit(anchor_distance) == signbit(endpoint_distance)) {
+        root->status = PLANE_CROSSING_ROOT_INVALID_BRACKET;
+        return;
+    } // END IF: endpoints do not bracket a crossing
+
+    // Brent-Dekker keeps the better endpoint at b and the preceding b values
+    // at c and d. Keep the two endpoint states with their signed distances.
+    double a = candidate->parameter_before, b = candidate->parameter_after;
+    double f_a = anchor_distance, f_b = endpoint_distance;
+    double anchor_state[9];
+    memcpy(anchor_state, candidate->state_before, sizeof(anchor_state));
+    double *state_a = anchor_state, *state_b = endpoint_state;
+    double c = NAN, f_c = NAN, d = NAN;
+    bool bisected = true;
+
     root->status = PLANE_CROSSING_ROOT_ITERATION_LIMIT;
-    for (int iteration = 1;
-         iteration <= MAX_BRENT_ITERATIONS;
-         ++iteration) {
-        // A crossing interval is required for each Brent update.
-        if (signbit(f_low) == signbit(f_high)) {
-            root->status = PLANE_CROSSING_ROOT_INVALID_BRACKET;
+    for (int iteration = 0; iteration <= MAX_BRENT_ITERATIONS; ++iteration) {
+        if (fabs(f_a) < fabs(f_b)) {
+            const double old_a = a, old_f_a = f_a;
+            double *old_state_a = state_a;
+            a = b;
+            f_a = f_b;
+            state_a = state_b;
+            b = old_a;
+            f_b = old_f_a;
+            state_b = old_state_a;
+        } // END IF: keep the smaller residual at b
+        if (iteration == 0) {
+            c = d = a;
+            f_c = f_a;
+        } // END IF: initialize Brent's step history after ordering the endpoints
+        const double width = fabs(b - a);
+        const double parameter_tolerance = fmax(commondata->plane_crossing_parameter_tolerance,
+            4.0 * DBL_EPSILON * fmax(1.0, fmax(fabs(a), fabs(b))));
+        root->iterations = iteration;
+        root->parameter = b;
+        root->plane_distance = f_b;
+        root->parameter_interval_width = f_b == 0.0 ? 0.0 : width;
+        // Adjacent doubles bracket the root at the available precision.
+        // The smaller signed-distance magnitude gives the closer endpoint.
+        if (f_b == 0.0 || nextafter(b, a) == a ||
+            (width <= parameter_tolerance &&
+             fabs(f_b) <= commondata->plane_crossing_residual_tolerance)) {
+            memcpy(root->state, state_b, sizeof(root->state));
+            root->found = true;
+            root->status = PLANE_CROSSING_ROOT_FOUND;
             return;
-        } // END IF: invalid Brent bracket
-        const double width = high - low;
-        double trial_parameter = low + 0.5 * width;
-        if (have_previous && f_low != f_high &&
-            f_low != previous_distance && f_high != previous_distance) {
+        } // END IF: resolved crossing
+        if (iteration == MAX_BRENT_ITERATIONS)
+            break;
+
+        double trial_parameter;
+        if (f_a != f_c && f_b != f_c) {
             trial_parameter =
-                low * f_high * previous_distance /
-                    ((f_low - f_high) * (f_low - previous_distance)) +
-                high * f_low * previous_distance /
-                    ((f_high - f_low) * (f_high - previous_distance)) +
-                previous_parameter * f_low * f_high /
-                    ((previous_distance - f_low) * (previous_distance - f_high));
-        } // END IF: inverse quadratic Brent trial
-        else if (f_low != f_high) {
-            trial_parameter = high - f_high * width / (f_high - f_low);
-        } // END ELSE IF: secant Brent trial
-        if (!isfinite(trial_parameter) ||
-            trial_parameter <= low + 0.1 * width ||
-            trial_parameter >= high - 0.1 * width) {
-            trial_parameter = low + 0.5 * width;
-        } // END IF: bisect unsafe Brent trial
-        if (trial_parameter <= low || trial_parameter >= high) return;
+                a * f_b * f_c / ((f_a - f_b) * (f_a - f_c)) +
+                b * f_a * f_c / ((f_b - f_a) * (f_b - f_c)) +
+                c * f_a * f_b / ((f_c - f_a) * (f_c - f_b));
+        } // END IF: inverse quadratic interpolation
+        else {
+            trial_parameter = b - f_b * (b - a) / (f_b - f_a);
+        } // END ELSE: secant step
+
+        const double limit = a + 0.25 * (b - a);
+        const double previous_step = bisected ? fabs(b - c) : fabs(c - d);
+        bisected = !isfinite(trial_parameter) ||
+            trial_parameter <= fmin(limit, b) || trial_parameter >= fmax(limit, b) ||
+            fabs(trial_parameter - b) >= 0.5 * previous_step ||
+            previous_step <= parameter_tolerance;
+        if (bisected)
+            trial_parameter = a + 0.5 * (b - a);
 
         double trial_state[9];
         if (!plane_crossing_rk5_trial(
@@ -520,38 +514,19 @@ static bool plane_crossing_rk5_trial(
             root->status = PLANE_CROSSING_ROOT_RKF45_FAILURE;
             return;
         } // END IF: trial plane distance nonfinite
-        root->iterations = iteration;
-        root->parameter = trial_parameter;
-        root->plane_distance = trial_distance;
-        if (trial_distance == 0.0) {
-            low = high = trial_parameter;
-            f_low = f_high = 0.0;
-        } // END IF: trial lies on plane
+        d = c;
+        c = b;
+        f_c = f_b;
+        if (trial_distance == 0.0 || signbit(f_a) != signbit(trial_distance)) {
+            b = trial_parameter;
+            f_b = trial_distance;
+            memcpy(state_b, trial_state, sizeof(trial_state));
+        } // END IF: replace endpoint b
         else {
-            const bool replace_low = signbit(trial_distance) == signbit(f_low);
-            previous_parameter = replace_low ? low : high;
-            previous_distance = replace_low ? f_low : f_high;
-            have_previous = true;
-            if (replace_low) {
-                low = trial_parameter;
-                f_low = trial_distance;
-            } // END IF: replace lower bracket endpoint
-            else {
-                high = trial_parameter;
-                f_high = trial_distance;
-            } // END ELSE: replace upper bracket endpoint
-        } // END ELSE: update signed crossing bracket
-        root->parameter_interval_width = high - low;
-        if (fabs(trial_distance) <= commondata->plane_crossing_residual_tolerance &&
-            root->parameter_interval_width <=
-                commondata->plane_crossing_parameter_tolerance) {
-            for (int component = 0; component < 9; ++component) {
-                root->state[component] = trial_state[component];
-            } // END LOOP: component copies converged state
-            root->found = true;
-            root->status = PLANE_CROSSING_ROOT_FOUND;
-            return;
-        } // END IF: Brent tolerances satisfied
+            a = trial_parameter;
+            f_a = trial_distance;
+            memcpy(state_a, trial_state, sizeof(trial_state));
+        } // END ELSE: replace endpoint a
     } // END LOOP: iteration refines Brent bracket
 """
     temporal_midpoint = (
@@ -565,10 +540,12 @@ static bool plane_crossing_rk5_trial(
             "candidate->state_before[4]"
         )
     )
-    temporal_setup = "" if analytical else """const uint64_t selected_temporal_center =
+    temporal_setup = (
+        "" if not fixed_stencils else """const uint64_t selected_temporal_center =
         time_window_manager_numerical_nearest_selected_slice_for_time(
             numerical_window, """ + temporal_midpoint + ");"
-    if not analytical:
+    )
+    if fixed_stencils:
         anchor_sampling_time = (
             "commondata->t_start"
             if fast_light
@@ -600,7 +577,7 @@ static bool plane_crossing_rk5_trial(
             "selected_mask, selected_has_excluded_nodes,",
         )
     body = body.replace("@TEMPORAL_CENTER_SETUP@", temporal_setup)
-    if analytical:
+    if not fixed_stencils:
         spatial_setup = """    const REAL anchor_cartesian[3] = {
         (REAL)candidate->state_before[1],
         (REAL)candidate->state_before[2],
@@ -617,6 +594,12 @@ static bool plane_crossing_rk5_trial(
 
 """
         body = body.replace(spatial_setup, "")
+    if not analytical and not fixed_stencils:
+        body = body.replace(
+            "candidate, selected_center[0], selected_center[2], selected_temporal_center,",
+            "candidate,",
+        )
+    if analytical:
         body = body.replace(
             "commondata, numerical_params, spatial_context, numerical_window,\n"
             "            candidate, selected_center[0], selected_center[2], selected_temporal_center,",
@@ -627,9 +610,14 @@ static bool plane_crossing_rk5_trial(
             "commondata, candidate,",
         )
     cfc.register_CFunction(
-        includes=["BHaH_defines.h", "BHaH_function_prototypes.h"],
+        includes=["BHaH_defines.h", "BHaH_function_prototypes.h", "float.h"],
         prefunc=prefunc,
-        desc="Refine one photon plane crossing by fixed-anchor RKF45 and Brent trials.",
+        desc=f"""Refine one photon plane crossing by fixed-anchor RKF45 and Brent trials.
+
+@param[in] commondata Photon evolution and plane parameters.{trial_geometry_desc.rstrip()}
+@param[in] candidate Crossing interval and its initial photon state.
+@param[out] root Refined crossing and convergence status.
+""",
         cfunc_type="void",
         name=(
             "plane_crossing_brent_refine_candidate_analytical"
@@ -653,6 +641,77 @@ static bool plane_crossing_rk5_trial(
     )
 
 
+_PLANE_CROSSING_SELECTION = r"""
+/**
+ * Select the recorded crossing step by its index in the photon queue.
+ *
+ * @param[in] photon Photon crossing steps.
+ * @param number Zero for the nonterminal plane or one through three for terminal candidates.
+ * @return Crossing step stored for that number.
+ */
+static const photon_plane_crossing_candidate_t *plane_crossing_candidate(
+    const photon_plane_crossing_candidates_t *photon, const int number) {
+    const photon_plane_crossing_candidate_t *const steps[4] = {
+        &photon->non_terminal_candidate, &photon->terminal_candidate_1,
+        &photon->terminal_candidate_2, &photon->terminal_candidate_3,
+    };
+    return steps[number];
+} // END FUNCTION: select a recorded crossing step
+
+/**
+ * Select the first bounded terminal crossing and retain earlier nonterminal crossings.
+ *
+ * @param[in] terminal_candidates Refined terminal candidates in trajectory order.
+ * @param[out] selected Selected terminal plane crossing.
+ * @param[in,out] non_terminal Refined nonterminal crossing.
+ * @param normalized_eom Whether the integration parameter is backward coordinate time.
+ */
+static void select_plane_crossings(
+    const terminal_plane_crossing_result_t *terminal_candidates,
+    terminal_plane_crossing_result_t *selected,
+    non_terminal_plane_crossing_result_t *non_terminal, const bool normalized_eom) {
+    for (int candidate_number = 1; candidate_number <= 3;
+         ++candidate_number) {
+        const terminal_plane_crossing_result_t *trial =
+            &terminal_candidates[candidate_number - 1];
+        if (trial->found && trial->inside_radial_bounds) {
+            *selected = *trial;
+            selected->selected_candidate_number = candidate_number;
+            break;
+        } // END IF: select first bounded crossing
+    } // END LOOP: candidate_number selects terminal crossing
+    const bool non_terminal_precedes_terminal = normalized_eom
+        ? non_terminal->integration_param >= selected->integration_param
+        : non_terminal->integration_param <= selected->integration_param;
+    if (selected->found && non_terminal->found && !non_terminal_precedes_terminal) {
+        *non_terminal = (non_terminal_plane_crossing_result_t){0};
+        non_terminal->Lz = NAN;
+    } // END IF: discard later nonterminal crossing
+} // END FUNCTION: select reported plane crossings
+
+/**
+ * Report failures from the saved plane crossing steps.
+ *
+ * @param terminal_overflow Number of rays with additional terminal crossings.
+ * @param outside_slots Number of numerical candidates outside their time slots, or -1 for analytical geometry.
+ * @param[in] failures Counts indexed by the Brent result status.
+ * @param bad_plane Number of failed plane projections.
+ */
+static void report_crossing_failures(const long terminal_overflow, const long outside_slots,
+                                     const long *failures, const long bad_plane) {
+    if (!(terminal_overflow || outside_slots > 0 || bad_plane ||
+          failures[1] || failures[2] || failures[3] || failures[4])) return;
+    fprintf(stderr, "Plane crossing refinement: terminal crossing cap reached=%ld, ", terminal_overflow);
+    if (outside_slots >= 0) fprintf(stderr, "outside time slots=%ld, ", outside_slots);
+    fprintf(stderr,
+            "invalid input=%ld, invalid bracket=%ld, RKF45 or %s geometry failure=%ld, "
+            "iteration limit=%ld, plane geometry failure=%ld.\n",
+            failures[1], failures[2], outside_slots >= 0 ? "numerical" : "analytical",
+            failures[3], failures[4], bad_plane);
+} // END FUNCTION: report crossing refinement failures
+"""
+
+
 def find_plane_crossings_brent(
     normalized_eom: bool = False, fast_light: bool = False
 ) -> None:
@@ -663,19 +722,11 @@ def find_plane_crossings_brent(
     :param fast_light: Whether to map numerical data at ``t_start`` while
         refining crossings in the advancing integration parameter. Requires
         matching numerical interpolation registration.
-    :raises ValueError: If the single-candidate Brent function is not registered.
     """
-    if "plane_crossing_brent_refine_candidate" not in cfc.CFunction_dict:
-        raise ValueError("Register plane_crossing_brent_refine_candidate first.")
     anchor_time = (
         "candidate->parameter_before"
         if normalized_eom
         else "candidate->state_before[0]"
-    )
-    non_terminal_precedes_terminal = (
-        "non_terminal->integration_param >= selected->integration_param"
-        if normalized_eom
-        else "non_terminal->integration_param <= selected->integration_param"
     )
     geometry_slot = (
         "slot_get_index(&crossing_slots, commondata->t_start)" if fast_light else "slot"
@@ -715,21 +766,12 @@ def find_plane_crossings_brent(
             ++terminal_overflow_count;
         non_terminal_results[photon] = (non_terminal_plane_crossing_result_t){0};
         terminal_results[photon] = (terminal_plane_crossing_result_t){0};
-        non_terminal_results[photon].null_constraint_abs = NAN;
         non_terminal_results[photon].Lz = NAN;
-        terminal_results[photon].null_constraint_abs = NAN;
         terminal_results[photon].Lz = NAN;
         for (int candidate_number = 0; candidate_number < 4;
              ++candidate_number) {
-            const photon_plane_crossing_candidate_t *candidate = NULL;
-            if (candidate_number == 0)
-                candidate = &candidates[photon].non_terminal_candidate;
-            else if (candidate_number == 1)
-                candidate = &candidates[photon].terminal_candidate_1;
-            else if (candidate_number == 2)
-                candidate = &candidates[photon].terminal_candidate_2;
-            else
-                candidate = &candidates[photon].terminal_candidate_3;
+            const photon_plane_crossing_candidate_t *candidate =
+                plane_crossing_candidate(&candidates[photon], candidate_number);
             if (!candidate->recorded) continue;
             const double candidate_time = @ANCHOR_TIME@;
             const int slot = slot_get_index(&crossing_slots, candidate_time);
@@ -757,15 +799,8 @@ def find_plane_crossings_brent(
                 const long int candidate_index = chunk_indices[lane];
                 const long int photon = candidate_index / 4;
                 const int candidate_number = (int)(candidate_index % 4);
-                const photon_plane_crossing_candidate_t *candidate = NULL;
-                if (candidate_number == 0)
-                    candidate = &candidates[photon].non_terminal_candidate;
-                else if (candidate_number == 1)
-                    candidate = &candidates[photon].terminal_candidate_1;
-                else if (candidate_number == 2)
-                    candidate = &candidates[photon].terminal_candidate_2;
-                else
-                    candidate = &candidates[photon].terminal_candidate_3;
+                const photon_plane_crossing_candidate_t *candidate =
+                    plane_crossing_candidate(&candidates[photon], candidate_number);
                 if (!window_available) {
                     #pragma omp atomic update
                     ++failures[PLANE_CROSSING_ROOT_RKF45_FAILURE];
@@ -800,46 +835,18 @@ def find_plane_crossings_brent(
     } // END LOOP: slot processes crossing times
 
     for (long int photon = 0; photon < num_rays; ++photon) {
-        terminal_plane_crossing_result_t *selected = &terminal_results[photon];
-        for (int candidate_number = 1; candidate_number <= 3;
-             ++candidate_number) {
-            const terminal_plane_crossing_result_t *trial =
-                &terminal_candidates[3 * photon + candidate_number - 1];
-            if (trial->found && trial->inside_radial_bounds) {
-                *selected = *trial;
-                selected->selected_candidate_number = candidate_number;
-                break;
-            } // END IF: select first bounded crossing
-        } // END LOOP: candidate_number selects terminal crossing
-        non_terminal_plane_crossing_result_t *non_terminal =
-            &non_terminal_results[photon];
-        if (selected->found && non_terminal->found &&
-            !(@NON_TERMINAL_PRECEDES_TERMINAL@)) {
-            *non_terminal = (non_terminal_plane_crossing_result_t){0};
-            non_terminal->null_constraint_abs = NAN;
-            non_terminal->Lz = NAN;
-        } // END IF: discard later nonterminal crossing
+        select_plane_crossings(&terminal_candidates[3 * photon],
+                               &terminal_results[photon], &non_terminal_results[photon],
+                               @NORMALIZED_EOM@);
     } // END LOOP: photon selects plane results
-    if (terminal_overflow_count || outside_slots ||
-        plane_geometry_failures || failures[1] ||
-        failures[2] || failures[3] || failures[4]) {
-        fprintf(stderr,
-                "Plane crossing refinement: terminal crossing cap reached=%ld, "
-                "outside time slots=%ld, "
-                "invalid input=%ld, invalid bracket=%ld, "
-                "RKF45 or numerical geometry failure=%ld, "
-                "iteration limit=%ld, plane geometry failure=%ld.\n",
-                terminal_overflow_count, outside_slots,
-                failures[1], failures[2], failures[3],
-                failures[4], plane_geometry_failures);
-    } // END IF: report crossing refinement failures
+    report_crossing_failures(terminal_overflow_count, outside_slots, failures, plane_geometry_failures);
     slot_manager_free(&crossing_slots);
     free(chunk_indices);
     free(terminal_candidates);
 """
     body = (
         body.replace("@ANCHOR_TIME@", anchor_time)
-        .replace("@NON_TERMINAL_PRECEDES_TERMINAL@", non_terminal_precedes_terminal)
+        .replace("@NORMALIZED_EOM@", str(normalized_eom).lower())
         .replace("@GEOMETRY_SLOT@", geometry_slot)
     )
     cfc.register_CFunction(
@@ -852,7 +859,19 @@ def find_plane_crossings_brent(
             "<stdio.h>",
             "<math.h>",
         ],
-        desc="Refine saved crossing steps in numerical time slots and select plane results.",
+        prefunc=_PLANE_CROSSING_SELECTION,
+        desc="""Refine saved crossing steps in numerical time slots and select plane results.
+
+@param[in] commondata Photon evolution and plane parameters.
+@param[in] numerical_params Spacetime grid parameters.
+@param[in] spatial_context Spatial interpolation data.
+@param[in,out] numerical_window Spacetime slices mapped for each coordinate-time slot.
+@param slot_manager_t_max Upper time bound for the crossing slots.
+@param num_rays Number of photons.
+@param[in] candidates Crossing intervals saved during evolution.
+@param[out] non_terminal_results First nonterminal crossings preceding terminal events.
+@param[out] terminal_results First terminal crossings within the radial bounds.
+""",
         cfunc_type="void",
         name="find_plane_crossings_brent",
         params=(
@@ -881,27 +900,8 @@ def find_plane_crossings_brent_analytical(
     :param normalized_eom: Whether coordinate time is the integration parameter.
     """
     plane_crossing_brent_refine_candidate(normalized_eom, spacetime_name)
-    projection_suffix = (
-        "_host" if par.parval_from_str("parallelization") == "cuda" else ""
-    )
-    non_terminal_precedes_terminal = (
-        "non_terminal->integration_param >= selected->integration_param"
-        if normalized_eom
-        else "non_terminal->integration_param <= selected->integration_param"
-    )
     body = r"""
     if (num_rays <= 0) return;
-    if ((size_t)num_rays > SIZE_MAX / (3 * sizeof(terminal_plane_crossing_result_t))) {
-        fprintf(stderr, "ERROR: too many photon plane candidates.\n");
-        exit(EXIT_FAILURE);
-    } // END IF: crossing candidate capacity exceeded
-    terminal_plane_crossing_result_t *terminal_candidates =
-        (terminal_plane_crossing_result_t *)calloc(
-            (size_t)(3 * num_rays), sizeof(*terminal_candidates));
-    if (terminal_candidates == NULL) {
-        fprintf(stderr, "ERROR: could not allocate plane crossing results.\n");
-        exit(EXIT_FAILURE);
-    } // END IF: crossing array allocation failed
     long int failures[5] = {0};
     long int plane_geometry_failures = 0;
     long int terminal_overflow_count = 0;
@@ -909,22 +909,14 @@ def find_plane_crossings_brent_analytical(
     for (long int photon = 0; photon < num_rays; ++photon) {
         if (candidates[photon].additional_terminal_crossing_detected)
             ++terminal_overflow_count;
+        terminal_plane_crossing_result_t terminal_candidates[3] = {0};
         non_terminal_results[photon] = (non_terminal_plane_crossing_result_t){0};
         terminal_results[photon] = (terminal_plane_crossing_result_t){0};
-        non_terminal_results[photon].null_constraint_abs = NAN;
         non_terminal_results[photon].Lz = NAN;
-        terminal_results[photon].null_constraint_abs = NAN;
         terminal_results[photon].Lz = NAN;
         for (int candidate_number = 0; candidate_number < 4; ++candidate_number) {
-            const photon_plane_crossing_candidate_t *candidate = NULL;
-            if (candidate_number == 0)
-                candidate = &candidates[photon].non_terminal_candidate;
-            else if (candidate_number == 1)
-                candidate = &candidates[photon].terminal_candidate_1;
-            else if (candidate_number == 2)
-                candidate = &candidates[photon].terminal_candidate_2;
-            else
-                candidate = &candidates[photon].terminal_candidate_3;
+            const photon_plane_crossing_candidate_t *candidate =
+                plane_crossing_candidate(&candidates[photon], candidate_number);
             if (!candidate->recorded) continue;
             photon_plane_crossing_root_t root;
             plane_crossing_brent_refine_candidate_analytical(
@@ -936,50 +928,22 @@ def find_plane_crossings_brent_analytical(
             } // END IF: crossing refinement failed
             bool plane_valid;
             if (candidate_number == 0) {
-                plane_valid = handle_non_terminal_plane_intersection@HOST@(
+                plane_valid = handle_non_terminal_plane_intersection(
                     &root, &non_terminal_results[photon], commondata);
             } // END IF: project nonterminal crossing
             else {
                 terminal_plane_crossing_result_t *result =
-                    &terminal_candidates[3 * photon + candidate_number - 1];
-                plane_valid = handle_terminal_plane_intersection@HOST@(
+                    &terminal_candidates[candidate_number - 1];
+                plane_valid = handle_terminal_plane_intersection(
                     &root, result, commondata);
             } // END ELSE: project terminal crossing
             if (!plane_valid) ++plane_geometry_failures;
         } // END LOOP: candidate_number refines recorded crossings
-        terminal_plane_crossing_result_t *selected = &terminal_results[photon];
-        for (int candidate_number = 1; candidate_number <= 3; ++candidate_number) {
-            const terminal_plane_crossing_result_t *trial =
-                &terminal_candidates[3 * photon + candidate_number - 1];
-            if (trial->found && trial->inside_radial_bounds) {
-                *selected = *trial;
-                selected->selected_candidate_number = candidate_number;
-                break;
-            } // END IF: select first bounded crossing
-        } // END LOOP: candidate_number selects terminal crossing
-        non_terminal_plane_crossing_result_t *non_terminal =
-            &non_terminal_results[photon];
-        if (selected->found && non_terminal->found &&
-            !(@NON_TERMINAL_PRECEDES_TERMINAL@)) {
-            *non_terminal = (non_terminal_plane_crossing_result_t){0};
-            non_terminal->null_constraint_abs = NAN;
-            non_terminal->Lz = NAN;
-        } // END IF: discard later nonterminal crossing
+        select_plane_crossings(terminal_candidates, &terminal_results[photon],
+                               &non_terminal_results[photon], @NORMALIZED_EOM@);
     } // END LOOP: photon refines plane crossings
-    if (terminal_overflow_count || plane_geometry_failures || failures[1] ||
-        failures[2] || failures[3] || failures[4]) {
-        fprintf(stderr,
-                "Plane crossing refinement: terminal crossing cap reached=%ld, "
-                "invalid input=%ld, invalid bracket=%ld, "
-                "RKF45 or analytical geometry failure=%ld, "
-                "iteration limit=%ld, plane geometry failure=%ld.\n",
-                terminal_overflow_count, failures[1], failures[2], failures[3],
-                failures[4], plane_geometry_failures);
-    } // END IF: report crossing refinement failures
-    free(terminal_candidates);
-""".replace("@HOST@", projection_suffix).replace(
-        "@NON_TERMINAL_PRECEDES_TERMINAL@", non_terminal_precedes_terminal
-    )
+    report_crossing_failures(terminal_overflow_count, -1, failures, plane_geometry_failures);
+""".replace("@NORMALIZED_EOM@", str(normalized_eom).lower())
     cfc.register_CFunction(
         includes=[
             "BHaH_defines.h",
@@ -989,7 +953,15 @@ def find_plane_crossings_brent_analytical(
             "<stdio.h>",
             "<math.h>",
         ],
-        desc="Refine analytical photon plane crossings and select plane results.",
+        prefunc=_PLANE_CROSSING_SELECTION,
+        desc="""Refine analytical photon plane crossings and select plane results.
+
+@param[in] commondata Photon evolution and plane parameters.
+@param num_rays Number of photons.
+@param[in] candidates Crossing intervals saved during evolution.
+@param[out] non_terminal_results First nonterminal crossings preceding terminal events.
+@param[out] terminal_results First terminal crossings within the radial bounds.
+""",
         cfunc_type="void",
         name="find_plane_crossings_brent_analytical",
         params=(

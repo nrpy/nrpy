@@ -74,6 +74,7 @@ def photon_momentum_to_normalized_kernel(
         "d_f_bundle": "double *restrict",
         "d_metric_bundle": "const double *restrict",
         "chunk_size": "const int",
+        "bundle_stride": "const long int",
     }
 
     # Step 1: Generate the raw C math for the conversion
@@ -121,9 +122,9 @@ def photon_momentum_to_normalized_kernel(
     // MACRO DEFINITIONS FOR BUNDLE ACCESS
     //==========================================
     // IDX_F maps a component to the flattened state bundle using SoA layout.
-    #define IDX_F(c, ray_id) ((c) * BUNDLE_CAPACITY + (ray_id))
+    #define IDX_F(c, ray_id) ((c) * bundle_stride + (ray_id))
     // IDX_METRIC maps a component to the flattened symmetric metric bundle.
-    #define IDX_METRIC(c, ray_id) ((c) * BUNDLE_CAPACITY + (ray_id))
+    #define IDX_METRIC(c, ray_id) ((c) * bundle_stride + (ray_id))
 
     //==========================================
     // DIRECT PHOTON MOMENTUM UNPACKING
@@ -199,6 +200,7 @@ def photon_momentum_to_normalized_kernel(
     @param[in,out] d_f_bundle Photon state-vector bundle updated in place.
     @param[in] d_metric_bundle Pre-calculated metric bundle $g_{\mu\nu}$.
     @param chunk_size The number of active rays in the current bundle batch.
+    @param bundle_stride Distance between successive bundle components.
     """
 
     cfunc_type = "void"
@@ -206,7 +208,7 @@ def photon_momentum_to_normalized_kernel(
     params = (
         "double *restrict d_f_bundle, "
         "const double *restrict d_metric_bundle, "
-        "const int chunk_size"
+        "const int chunk_size, const long int bundle_stride"
     )
 
     cfc.register_CFunction(

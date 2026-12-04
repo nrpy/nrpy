@@ -18,7 +18,6 @@ import os
 import shutil
 
 # NRPy core and helper modules for C code generation
-import nrpy.c_function as cfc
 import nrpy.helpers.generic as gh
 import nrpy.params as par
 
@@ -38,6 +37,9 @@ from nrpy.infrastructures.BHaH.general_relativity.geodesics import (
     conserved_quantities,
     g4DD_metric,
     normalization_constraint,
+)
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.geodesic_codegen import (
+    geodesic_openmp_defines,
 )
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon import (
     batch_integrator_analytical,
@@ -398,19 +400,6 @@ if __name__ == "__main__":
     batch_integrator_analytical.batch_integrator_analytical(SPACETIME)
     main_batch.main(SPACETIME, normalized_eom=False)
 
-    # Step 5.f: Remove helper registrations emitted only through other kernels.
-    # The event manager emits its local event helpers through prefunc, so keeping
-    # standalone registrations would add unused source files and prototypes. The
-    # metric and connection helpers are likewise inlined where they are consumed
-    # in this generated project. Removing these entries prevents redundant emitted
-    # wrappers in both OpenMP and CUDA builds, and also avoids duplicate CUDA
-    # definitions during device linking.
-    for internal_func in [
-        f"g4DD_metric_{SPACETIME}",
-        f"connections_{SPACETIME}",
-    ]:
-        cfc.CFunction_dict.pop(internal_func, None)
-
     # Step 6: Override CodeParameter defaults before parfile generation.
     print(" -> Overriding desired CodeParameters before .par generation...")
 
@@ -618,7 +607,9 @@ if __name__ == "__main__":
             enable_rfm_precompute=False,
             supplemental_defines_dict=cuda_macros,
         )
-        BHaH_device_defines_h.output_device_headers(project_dir=project_dir)
+        BHaH_device_defines_h.output_device_headers(
+            project_dir=project_dir, num_streams=2
+        )
 
         print(" -> Copying hardware intrinsics...")
         gh.copy_files(
@@ -634,33 +625,7 @@ if __name__ == "__main__":
         ext = "cu"
     else:
         # Step 7.a: Map the shared CUDA-style helpers onto OpenMP.
-        cpu_macros = {
-            "ReadCUDA(ptr)": "#define ReadCUDA(ptr) (*(ptr))\n",
-            "WriteCUDA(ptr, val)": "#define WriteCUDA(ptr, val) (*(ptr) = (val))\n",
-            "BHAH_MALLOC_DEVICE(a, sz)": (
-                "#define BHAH_MALLOC_DEVICE(a, sz) BHAH_MALLOC(a, sz)\n"
-            ),
-            "BHAH_FREE_DEVICE(a)": "#define BHAH_FREE_DEVICE(a) BHAH_FREE(a)\n",
-            "MulCUDA(a, b)": "#define MulCUDA(a, b) ((a) * (b))\n",
-            "DivCUDA(a, b)": "#define DivCUDA(a, b) ((a) / (b))\n",
-            "AddCUDA(a, b)": "#define AddCUDA(a, b) ((a) + (b))\n",
-            "FusedMulAddCUDA(a, b, c)": (
-                "#define FusedMulAddCUDA(a, b, c) ((a) * (b) + (c))\n"
-            ),
-            "AbsCUDA(val)": "#define AbsCUDA(val) fabs(val)\n",
-            "SqrtCUDA(val)": "#define SqrtCUDA(val) sqrt(val)\n",
-            "PowCUDA(a, b)": "#define PowCUDA(a, b) pow(a, b)\n",
-            "BHAH_HD_FUNC": "#define BHAH_HD_FUNC\n",
-            "BHAH_HD_INLINE": "#define BHAH_HD_INLINE static inline\n",
-            "BHAH_WARP_ATOMIC_ADD(ptr, val)": (
-                "#define BHAH_WARP_ATOMIC_ADD(ptr, val) "
-                '_Pragma("omp atomic") *(ptr) += (val)\n'
-            ),
-            "GLOBAL_COMMONDATA_EXTERN": (
-                "// CPU passes commondata by reference, no global needed.\n"
-            ),
-            "BHAH_DEVICE_SYNC()": "#define BHAH_DEVICE_SYNC() do {} while(0)\n",
-        }
+        cpu_macros = geodesic_openmp_defines()
 
         BHaH_defines_h.output_BHaH_defines_h(
             project_dir=project_dir,

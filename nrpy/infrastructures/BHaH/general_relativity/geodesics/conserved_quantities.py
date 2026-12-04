@@ -297,9 +297,9 @@ def conserved_quantities(spacetime_name: str, particle_type: str = "photon") -> 
         includes.append("cuda_intrinsics.h")
 
     desc = r""" Computes conserved quantities for a batch of trajectories.
-    @param all_photons The master Structure of Arrays containing the state vectors $f^\mu$.
+    @param[in] all_photons The master Structure of Arrays containing the state vectors $f^\mu$.
     @param num_rays The total number of photon trajectories.
-    @param cq_result The array of diagnostic structures to be populated.
+    @param[out] cq_result The array of diagnostic structures to be populated.
 
     Detailed algorithm:
     1. Allocates execution staging buffers for state vectors $f^\mu$ and quantity results.

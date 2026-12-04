@@ -1101,6 +1101,34 @@ def _unpack_slice_entry(raw_entry: bytes) -> SliceEntryInfo:
     )
 
 
+def read_combined_slice_times(path: Path) -> List[Tuple[int, float]]:
+    """
+    Read diagnostic output indices and times from the combined slice table.
+
+    :param path: Combined spacetime file.
+    :return: Output indices and coordinate times in the order stored.
+    :raises ValueError: If the slice table does not fit in the combined file.
+    """
+    file_size = path.stat().st_size
+    with path.open("rb") as stream:
+        header = _unpack_fixed_header(stream.read(FIXED_HEADER_BYTES))
+        if (
+            header.magic not in FORMAT_BY_COMBINED_MAGIC
+            or header.slice_table_entry_bytes != SLICE_TABLE_ENTRY_BYTES
+            or header.slice_table_offset < FIXED_HEADER_BYTES
+            or header.slice_table_offset
+            + header.num_time_slices * header.slice_table_entry_bytes
+            > file_size
+        ):
+            raise ValueError(f"{path}: invalid spacetime slice table")
+        stream.seek(header.slice_table_offset)
+        entries = [
+            _unpack_slice_entry(stream.read(SLICE_TABLE_ENTRY_BYTES))
+            for _ in range(header.num_time_slices)
+        ]
+    return [(entry.output_index, entry.simulation_time) for entry in entries]
+
+
 def inspect_combined_file(path: Path) -> None:
     """
     Inspect a combined file and print a concise summary.

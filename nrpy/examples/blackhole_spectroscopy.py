@@ -21,7 +21,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Optional
 
 import nrpy.helpers.parallel_codegen as pcg
 from nrpy import params as par
@@ -127,7 +127,7 @@ Nxx_dict = {
 if raytracing_options.nxx is not None:
     Nxx_dict[CoordSystem] = list(raytracing_options.nxx)
 # Fisheye parameter defaults exposed via physical fisheye parameters in .par.
-fisheye_param_defaults: dict[str, float] = {}
+fisheye_param_defaults: Dict[str, float] = {}
 if num_fisheye_transitions == 1:
     fisheye_param_defaults = {
         "fisheye_phys_a0": 1.0,
@@ -324,6 +324,7 @@ BHaH.diagnostics.diagnostics.register_all_diagnostics(
     enable_bhahaha=enable_bhahaha,
     enable_rfm_precompute=enable_rfm_precompute,
     enable_raytracing_data_output=raytracing_options.enabled,
+    enable_RbarDD_gridfunctions=separate_Ricci_and_BSSN_RHS,
     raytracing_data_mode=raytracing_options.data_mode,
     enable_static_christoffels=raytracing_options.static_christoffels,
 )

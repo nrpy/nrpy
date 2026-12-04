@@ -13,7 +13,8 @@
  * @param i1_storage Storage-grid x1 index, including ghost zones.
  * @param i2_storage Storage-grid x2 index, including ghost zones.
  * @param[out] point_index Serialized zero-based point-record index.
- * @return Interpolation status code.
+ * @param[in] spatial_mask Optional row-major spatial exclusion bytes.
+@return Interpolation status code.
  */
 int azimuthal_symmetry_spatial_lagrange_point_index_from_full_payload_indices(const params_struct *restrict params, const int i0_storage,
                                                                               const int i1_storage, const int i2_storage,
@@ -189,6 +190,116 @@ static void azimuthal_symmetry_spatial_lagrange_rotate_metric_and_derivatives_ab
 } // END FUNCTION: azimuthal_symmetry_spatial_lagrange_rotate_metric_and_derivatives_about_z
 
 /**
+ * Calculate nonuniform Lagrange values and derivatives, including exact nodes.
+ *
+ * @param count Number of distinct retained nodes, at least two.
+ * @param target Native interpolation coordinate.
+ * @param[in] nodes Retained native coordinates in ascending order.
+ * @param[out] values Lagrange basis values.
+ * @param[out] derivatives Native-coordinate basis derivatives.
+ */
+static void spatial_lagrange_masked_basis(const int count, const REAL target, const REAL nodes[count], REAL values[count], REAL derivatives[count]) {
+  const REAL scale = nodes[count - 1] - nodes[0];
+  REAL weights[count];
+  int exact_node = -1;
+  for (int i = 0; i < count; ++i) {
+    weights[i] = 1.0;
+    for (int j = 0; j < count; ++j)
+      if (i != j)
+        weights[i] /= (nodes[i] - nodes[j]) / scale;
+    values[i] = 0.0;
+    derivatives[i] = 0.0;
+    if (target == nodes[i])
+      exact_node = i;
+  } // END LOOP: form barycentric weights
+  if (exact_node >= 0) {
+    values[exact_node] = 1.0;
+    for (int i = 0; i < count; ++i) {
+      if (i == exact_node)
+        continue;
+      derivatives[i] = weights[i] / (weights[exact_node] * (nodes[exact_node] - nodes[i]));
+      derivatives[exact_node] -= derivatives[i];
+    } // END LOOP: differentiate at exact node
+    return;
+  } // END IF: target equals retained node
+  REAL denominator = 0.0;
+  for (int i = 0; i < count; ++i) {
+    const REAL delta = (target - nodes[i]) / scale;
+    values[i] = weights[i] / delta;
+    denominator += values[i];
+  } // END LOOP: accumulate barycentric denominator
+  for (int i = 0; i < count; ++i)
+    values[i] /= denominator;
+  // Pairwise differences avoid subtracting two nearly equal reciprocal
+  // distances when the target is very close to a retained node.
+  for (int i = 0; i < count; ++i) {
+    REAL slope = 0.0;
+    for (int j = 0; j < count; ++j)
+      if (i != j)
+        slope += values[j] * (nodes[j] - nodes[i]) / ((target - nodes[j]) * (target - nodes[i]));
+    derivatives[i] = values[i] * slope;
+  } // END LOOP: normalize basis and derivatives
+} // END FUNCTION: nonuniform Lagrange basis
+
+/**
+ * Form rho-then-z weights using the retained nodes of each spatial row.
+ *
+ * @param count Original number of nodes per spatial direction.
+ * @param target0 Native rho interpolation coordinate.
+ * @param target2 Native z interpolation coordinate.
+ * @param[in] nodes0 Original native rho nodes.
+ * @param[in] nodes2 Original native z nodes.
+ * @param[in] mask Row-major exclusion bytes, one for each original node.
+ * @param[out] value Two-dimensional interpolation weights.
+ * @param[out] derivative0 Native rho derivative weights.
+ * @param[out] derivative2 Native z derivative weights.
+ * @return SUCCESS or UNSUPPORTED_STENCIL when fewer than two rows remain.
+ */
+static int spatial_lagrange_masked_weights(const int count, const REAL target0, const REAL target2, const REAL nodes0[count],
+                                           const REAL nodes2[count], const unsigned char *restrict mask, REAL value[count][count],
+                                           REAL derivative0[count][count], REAL derivative2[count][count]) {
+  int usable_count = 0;
+  int usable_rows[count];
+  REAL usable_z[count];
+  for (int v = 0; v < count; ++v) {
+    int retained_count = 0;
+    int retained_indices[count];
+    REAL retained_nodes[count];
+    for (int u = 0; u < count; ++u) {
+      value[v][u] = derivative0[v][u] = derivative2[v][u] = 0.0;
+      if (mask[v * count + u] == 0) {
+        retained_indices[retained_count] = u;
+        retained_nodes[retained_count++] = nodes0[u];
+      } // END IF: retain rho node
+    } // END LOOP: gather retained rho nodes
+    if (retained_count < 2)
+      continue;
+    REAL row_values[retained_count], row_derivatives[retained_count];
+    spatial_lagrange_masked_basis(retained_count, target0, retained_nodes, row_values, row_derivatives);
+    for (int k = 0; k < retained_count; ++k) {
+      const int u = retained_indices[k];
+      value[v][u] = row_values[k];
+      derivative0[v][u] = row_derivatives[k];
+    } // END LOOP: scatter row basis weights
+    usable_rows[usable_count] = v;
+    usable_z[usable_count++] = nodes2[v];
+  } // END LOOP: interpolate retained rho rows
+  if (usable_count < 2)
+    return AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_INTERP_UNSUPPORTED_STENCIL;
+  REAL z_values[usable_count], z_derivatives[usable_count];
+  spatial_lagrange_masked_basis(usable_count, target2, usable_z, z_values, z_derivatives);
+  for (int j = 0; j < usable_count; ++j) {
+    const int v = usable_rows[j];
+    for (int u = 0; u < count; ++u) {
+      derivative2[v][u] = value[v][u] * z_derivatives[j];
+      derivative0[v][u] *= z_values[j];
+      value[v][u] *= z_values[j];
+    } // END LOOP: combine rho and z weights
+  } // END LOOP: combine usable z rows
+  return AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_INTERP_SUCCESS;
+} // END FUNCTION: masked spatial polynomial weights
+
+/**
  * Interpolate the selected Cartesian geometry bundle.
  *
  * The helper reads the ten metric values and the selected secondary payload from
@@ -220,13 +331,14 @@ static void azimuthal_symmetry_spatial_lagrange_rotate_metric_and_derivatives_ab
  * @param[in] slice_payloads Mapped ghost-zone-inclusive slice payload pointers.
  * @param[out] g4dd_out Flat metric output, ten values per slice.
  * @param[out] rhs_geometry_out Forty metric-derivative or Christoffel values per slice, as selected at generation time.
+ * @param[in] spatial_mask Optional row-major spatial exclusion bytes.
  * @return Interpolation status code.
  */
 int azimuthal_symmetry_spatial_lagrange_interpolation__rfm__SinhCylindricalv2n2(
     const azimuthal_symmetry_spatial_lagrange_context_struct *restrict context, const commondata_struct *restrict commondata,
     const params_struct *restrict params, const REAL x, const REAL y, const REAL z,
     const NumericalSpatialStencilCenter *restrict fixed_spatial_center, const int num_target_slices, const double *const *restrict slice_payloads,
-    REAL *restrict g4dd_out, REAL *restrict rhs_geometry_out) {
+    REAL *restrict g4dd_out, REAL *restrict rhs_geometry_out, const unsigned char *restrict spatial_mask) {
   // Step 1: Validate pointers, then convert the target Cartesian point to
   // native coordinates.
   if (context == NULL || commondata == NULL || params == NULL || slice_payloads == NULL || g4dd_out == NULL || rhs_geometry_out == NULL ||
@@ -244,7 +356,8 @@ int azimuthal_symmetry_spatial_lagrange_interpolation__rfm__SinhCylindricalv2n2(
   const REAL target_interp_0 = xx_target[0];
   const REAL target_interp_1 = xx_target[2];
   REAL target_phi = xx_target[1];
-  const REAL rho_sq = x * x + y * y;
+  const REAL x_local = x - params->Cart_originx, y_local = y - params->Cart_originy;
+  const REAL rho_sq = x_local * x_local + y_local * y_local;
   const REAL origin_epsilon = 1.0e-14;
   const REAL axis_rho_epsilon = 1.0e-14;
   const int n_interp_ghosts = commondata->numerical_spacetime_spatial_interp_half_width;
@@ -286,19 +399,9 @@ int azimuthal_symmetry_spatial_lagrange_interpolation__rfm__SinhCylindricalv2n2(
 
   REAL src_interp_0_stencil[interp_order];
   REAL src_interp_1_stencil[interp_order];
-
-  REAL inv_denom[interp_order];
-  REAL diffs_interp_0[interp_order];
-  REAL diffs_interp_1[interp_order];
-  REAL coeff_interp_0[interp_order];
-  REAL coeff_interp_1[interp_order];
-  REAL derivative_coeff_interp_0[interp_order];
-  REAL derivative_coeff_interp_1[interp_order];
   uint64_t mapped_point_index[interp_order][interp_order];
   int interp_0_storage_stencil[interp_order];
   int interp_1_storage_stencil[interp_order];
-
-  const REAL normalization_2d = pow((REAL)(params->dxx0 * params->dxx2), -(interp_order - 1));
 
   for (int u = 0; u < interp_order; u++) {
     const int interp_0_raw = selected_center_idx[0] + (u - n_interp_ghosts);
@@ -311,13 +414,36 @@ int azimuthal_symmetry_spatial_lagrange_interpolation__rfm__SinhCylindricalv2n2(
     src_interp_1_stencil[v] = (REAL)(params->xxmin2 + (((interp_1_raw - params->numerical_spacetime_nghosts) + 0.5) * params->dxx2));
   } // END LOOP: for v over second interpolation-dimension
 
-  compute_inv_denom(interp_order, inv_denom);
-  compute_diffs_xi(interp_order, target_interp_0, src_interp_0_stencil, diffs_interp_0);
-  compute_diffs_xi(interp_order, target_interp_1, src_interp_1_stencil, diffs_interp_1);
-  compute_lagrange_basis_coeffs_xi(interp_order, inv_denom, diffs_interp_0, coeff_interp_0);
-  compute_lagrange_basis_coeffs_xi(interp_order, inv_denom, diffs_interp_1, coeff_interp_1);
-  compute_lagrange_basis_derivative_coeffs_xi(interp_order, inv_denom, diffs_interp_0, derivative_coeff_interp_0);
-  compute_lagrange_basis_derivative_coeffs_xi(interp_order, inv_denom, diffs_interp_1, derivative_coeff_interp_1);
+  REAL value_weights[interp_order][interp_order];
+  REAL rho_weights[interp_order][interp_order];
+  REAL z_weights[interp_order][interp_order];
+  if (spatial_mask != NULL) {
+    const int status = spatial_lagrange_masked_weights(interp_order, target_interp_0, target_interp_1, src_interp_0_stencil, src_interp_1_stencil,
+                                                       spatial_mask, value_weights, rho_weights, z_weights);
+    if (status != AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_INTERP_SUCCESS)
+      return status;
+  } else {
+    REAL inv_denom[interp_order];
+    REAL diffs_interp_0[interp_order], diffs_interp_1[interp_order];
+    REAL coeff_interp_0[interp_order], coeff_interp_1[interp_order];
+    REAL derivative_coeff_interp_0[interp_order];
+    REAL derivative_coeff_interp_1[interp_order];
+    compute_inv_denom(interp_order, inv_denom);
+    compute_diffs_xi(interp_order, target_interp_0, src_interp_0_stencil, diffs_interp_0);
+    compute_diffs_xi(interp_order, target_interp_1, src_interp_1_stencil, diffs_interp_1);
+    compute_lagrange_basis_coeffs_xi(interp_order, inv_denom, diffs_interp_0, coeff_interp_0);
+    compute_lagrange_basis_coeffs_xi(interp_order, inv_denom, diffs_interp_1, coeff_interp_1);
+    compute_lagrange_basis_derivative_coeffs_xi(interp_order, inv_denom, diffs_interp_0, derivative_coeff_interp_0);
+    compute_lagrange_basis_derivative_coeffs_xi(interp_order, inv_denom, diffs_interp_1, derivative_coeff_interp_1);
+    const REAL normalization_2d = pow((REAL)(params->dxx0 * params->dxx2), -(interp_order - 1));
+    for (int v = 0; v < interp_order; v++) {
+      for (int u = 0; u < interp_order; u++) {
+        value_weights[v][u] = normalization_2d * coeff_interp_1[v] * coeff_interp_0[u];
+        rho_weights[v][u] = normalization_2d * coeff_interp_1[v] * derivative_coeff_interp_0[u];
+        z_weights[v][u] = normalization_2d * derivative_coeff_interp_1[v] * coeff_interp_0[u];
+      } // END LOOP: rho stencil
+    } // END LOOP: z stencil
+  } // END ELSE: ordinary Lagrange weights
 
   // Step 3: Convert each raw storage-grid stencil node to one payload index.
   for (int v = 0; v < interp_order; v++) {
@@ -355,11 +481,13 @@ int azimuthal_symmetry_spatial_lagrange_interpolation__rfm__SinhCylindricalv2n2(
 
     for (int v = 0; v < interp_order; v++) {
       for (int u = 0; u < interp_order; u++) {
+        if (spatial_mask != NULL && value_weights[v][u] == 0.0 && rho_weights[v][u] == 0.0 && z_weights[v][u] == 0.0)
+          continue;
         const double *restrict tensor_record =
             slice_payload + mapped_point_index[v][u] * (uint64_t)AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_RT_RECORD_COMPONENT_COUNT + 3ULL;
-        const REAL value_weight = normalization_2d * coeff_interp_1[v] * coeff_interp_0[u];
-        const REAL interp_0_derivative_weight = normalization_2d * coeff_interp_1[v] * derivative_coeff_interp_0[u];
-        const REAL interp_1_derivative_weight = normalization_2d * derivative_coeff_interp_1[v] * coeff_interp_0[u];
+        const REAL value_weight = value_weights[v][u];
+        const REAL interp_0_derivative_weight = rho_weights[v][u];
+        const REAL interp_1_derivative_weight = z_weights[v][u];
 
         azimuthal_symmetry_spatial_lagrange_accumulate_metric_record_direct(value_weight, interp_0_derivative_weight, interp_1_derivative_weight,
                                                                             tensor_record, g4dd_ref, g4dd_interp_0_ref, g4dd_interp_1_ref);

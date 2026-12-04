@@ -21,8 +21,18 @@ Author: Dalton J. Moone
 import nrpy.c_function as cfc
 import nrpy.params as par
 from nrpy.infrastructures.BHaH import BHaH_defines_h
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.geodesic_codegen import (
+    register_geodesic_escape_radius,
+)
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.handle_terminal_plane_intersection import (
+    register_photon_plane_validation,
+)
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.rkf45_stage_update import (
+    RKF45_STAGE_TIME_FRACTIONS,
+)
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.set_initial_conditions_kernel import (
     register_photon_batch_structs,
+    register_photon_tile_counts,
 )
 
 
@@ -75,6 +85,10 @@ def single_integrator_analytical(
     ...  "# lambda t x y z u Pi_1 Pi_2 Pi_3 L_normal" in generated)
     True
     >>> source = "".join(generated.split())
+    >>> assert "constdoublepoint[4]={time,state[1],state[2],state[3]};" in source
+    >>> assert ("evaluate_normalized_photon_geometry(&commondata,f_temp,"
+    ...         "*integration_param+rkf45_stage_time_fractions[stage-1]**h,metric,connection);") in source
+    >>> assert "evaluate_normalized_photon_geometry(&commondata,f,*integration_param,metric,NULL);" in source
     >>> limit_check = source.index("if(commondata.rkf45_max_consecutive_min_steps>0&&")
     >>> assert source.rfind("event_detection_manager_kernel(", 0, limit_check) != -1
     >>> assert source.rfind("log_energy_measure>commondata.evolution_measure_max", 0, limit_check) != -1
@@ -83,6 +97,7 @@ def single_integrator_analytical(
     >>> cache_dir.cleanup()
     """
     register_photon_batch_structs()
+    register_photon_plane_validation()
 
     macro_defs = r"""
     #undef BUNDLE_CAPACITY
@@ -93,24 +108,8 @@ def single_integrator_analytical(
     # The shared initializer expects the batch tile-sampling parameters. This
     # standalone path is fixed to one tile containing one ray; the active
     # indices and scan density are registered by set_initial_conditions_kernel.
-    par.register_CodeParameters(
-        "int",
-        __name__,
-        ["tiles_width", "tiles_height"],
-        [1, 1],
-        commondata=True,
-        add_to_parfile=False,
-    )
-    par.register_CodeParameters(
-        "REAL",
-        __name__,
-        [
-            "r_escape",
-        ],
-        [150.0],
-        commondata=True,
-        add_to_parfile=True,
-    )
+    register_photon_tile_counts(add_to_parfile=False)
+    register_geodesic_escape_radius()
 
     includes = [
         "math.h",
@@ -167,7 +166,7 @@ connection, and right-hand-side stages of each trial in execution order.
         initial_normalization_check = r"""
     normalization_constraint_t norm_initial;
     normalization_constraint_photon_normalized(
-      f, metric, &norm_initial, chunk_size, stream_idx
+      f, metric, &norm_initial, chunk_size, BUNDLE_CAPACITY, stream_idx
     );
     if (!isfinite(norm_initial.C) || fabs(norm_initial.C - 1.0) > 1.0e-9) {
       fprintf(stderr, "ERROR: initial normalized photon constraint is invalid.\n");
@@ -200,7 +199,7 @@ connection, and right-hand-side stages of each trial in execution order.
         rhs_integration_arguments = ""
         log_energy_evaluation = r"""
         normal_observer_log_energy(
-          f, metric, log_energy_bundle, chunk_size, stream_idx
+          f, metric, log_energy_bundle, chunk_size, BUNDLE_CAPACITY, stream_idx
         );
         const double log_energy_measure = log_energy_bundle[0];
 """
@@ -234,8 +233,41 @@ connection, and right-hand-side stages of each trial in execution order.
     if normalized_eom:
         stage_time_expression = """*integration_param +
           rkf45_stage_time_fractions[stage - 1] * *h"""
+        prefunc = f"""
+static const double rkf45_stage_time_fractions[] = {RKF45_STAGE_TIME_FRACTIONS};
+
+/**
+ * Sample the analytical metric at the normalized photon's coordinate time.
+ *
+ * @param[in] commondata Analytical spacetime parameters.
+ * @param[in] state Normalized photon state with affine parameter in its first slot.
+ * @param time Coordinate time at the observer, RKF45 stage, or accepted state.
+ * @param[out] metric Covariant metric components.
+ * @param[out] connection Christoffel components if requested.
+ */
+static void evaluate_normalized_photon_geometry(
+    const commondata_struct *commondata, const double state[9], const double time,
+    double metric[10], double *connection) {{
+    const double point[4] = {{time, state[1], state[2], state[3]}};
+    g4DD_metric_{spacetime}(commondata, point, metric);
+    if (connection != NULL)
+        connections_{spacetime}(commondata, point, connection);
+}} // END FUNCTION: evaluate_normalized_photon_geometry
+"""
+        initial_geometry = "evaluate_normalized_photon_geometry(&commondata, f, commondata.t_start, metric, NULL);"
+        stage_geometry = f"""evaluate_normalized_photon_geometry(
+          &commondata, f_temp, {stage_time_expression}, metric, connection
+        );"""
+        endpoint_geometry = "evaluate_normalized_photon_geometry(&commondata, f, *integration_param, metric, NULL);"
     else:
         stage_time_expression = "f_temp[0]"
+        prefunc = ""
+        initial_geometry = endpoint_geometry = (
+            f"interpolation_kernel_{spacetime}(&commondata, f, metric, NULL, chunk_size, stream_idx);"
+        )
+        stage_geometry = f"""interpolation_kernel_{spacetime}(
+          &commondata, f_temp, metric, connection, chunk_size, stream_idx
+        );"""
 
     if enable_rkf45_trial_debug:
         trial_component_names = (
@@ -270,17 +302,7 @@ connection, and right-hand-side stages of each trial in execution order.
 {trial_component_names}
     };
 """.replace("{trial_component_names}", trial_component_names)
-        stage_debug_declarations = (
-            r"""
-    FILE *stage_debug_file = NULL;
-    const double rkf45_stage_time_fractions[] = {
-      0.0, 1.0 / 4.0, 3.0 / 8.0, 12.0 / 13.0, 1.0, 1.0 / 2.0};
-"""
-            if normalized_eom
-            else r"""
-    FILE *stage_debug_file = NULL;
-"""
-        )
+        stage_debug_declarations = "    FILE *stage_debug_file = NULL;"
         stage_debug_header = (
             """# accepted_step trial_number retry_number stage h_trial t_start stage_time lambda x y z r_stage stage_norm_error u Pi_1 Pi_1_derivative
 """
@@ -331,7 +353,7 @@ connection, and right-hand-side stages of each trial in execution order.
         stage_debug_record = rf"""
         normalization_constraint_t stage_normalization;
         {normalization_kernel_name}(
-          f_temp, metric, &stage_normalization, chunk_size, stream_idx
+          f_temp, metric, &stage_normalization, chunk_size, BUNDLE_CAPACITY, stream_idx
         );
         const double stage_norm_error =
           {stage_normalization_diagnostic_expression};
@@ -443,7 +465,7 @@ connection, and right-hand-side stages of each trial in execution order.
 
     normalized_momentum_conversion = (
         """    photon_momentum_to_normalized_kernel(
-      f, metric, chunk_size
+      f, metric, chunk_size, BUNDLE_CAPACITY
     );"""
         if normalized_eom
         else ""
@@ -482,48 +504,7 @@ connection, and right-hand-side stages of each trial in execution order.
     }} // END IF: invalid minimum-step limit
 
 
-    const bool plane_enabled[2] = {{
-        commondata.non_terminal_plane_enabled, commondata.terminal_plane_enabled
-    }};
-    const char *plane_name[2] = {{"nonterminal", "terminal"}};
-    const double plane_normal[2][3] = {{
-        {{commondata.non_terminal_plane_normal_x, commondata.non_terminal_plane_normal_y,
-          commondata.non_terminal_plane_normal_z}},
-        {{commondata.terminal_plane_normal_x, commondata.terminal_plane_normal_y,
-          commondata.terminal_plane_normal_z}}
-    }};
-    const double plane_up[2][3] = {{
-        {{commondata.non_terminal_plane_up_x, commondata.non_terminal_plane_up_y,
-          commondata.non_terminal_plane_up_z}},
-        {{commondata.terminal_plane_up_x, commondata.terminal_plane_up_y,
-          commondata.terminal_plane_up_z}}
-    }};
-    for (int plane = 0; plane < 2; ++plane) {{
-        if (!plane_enabled[plane]) continue;
-        const double nx = plane_normal[plane][0];
-        const double ny = plane_normal[plane][1];
-        const double nz = plane_normal[plane][2];
-        const double ux = plane_up[plane][0];
-        const double uy = plane_up[plane][1];
-        const double uz = plane_up[plane][2];
-        const double normal_mag = sqrt(nx * nx + ny * ny + nz * nz);
-        const double up_mag = sqrt(ux * ux + uy * uy + uz * uz);
-        if (!isfinite(normal_mag) || !isfinite(up_mag) ||
-            normal_mag < 1.0e-2 || up_mag < 1.0e-2) {{
-            fprintf(stderr,
-                "FATAL: %s plane requires finite normal and up magnitudes >= 1e-2; normal=(%.17g, %.17g, %.17g), up=(%.17g, %.17g, %.17g).\\n",
-                plane_name[plane], nx, ny, nz, ux, uy, uz);
-            return 1;
-        }} // END IF: invalid plane vector magnitude
-        const double alignment = fabs((nx * ux + ny * uy + nz * uz) /
-                                      (normal_mag * up_mag));
-        if (!isfinite(alignment) || alignment > 0.25) {{
-            fprintf(stderr,
-                "FATAL: %s plane requires |normal dot up|/(|normal||up|) <= 0.25; value=%.17g, normal=(%.17g, %.17g, %.17g), up=(%.17g, %.17g, %.17g).\\n",
-                plane_name[plane], alignment, nx, ny, nz, ux, uy, uz);
-            return 1;
-        }} // END IF: plane vectors insufficiently perpendicular
-    }} // END LOOP: enabled plane validation
+    if (!validate_photon_event_planes(&commondata, false)) return 1;
 
     const long int num_rays = 1;
     const long int chunk_size = 1;
@@ -638,9 +619,7 @@ connection, and right-hand-side stages of each trial in execution order.
     // ==========================================
     // INITIAL ANALYTIC METRIC EVALUATION
     // ==========================================
-    interpolation_kernel_{spacetime}(
-      &commondata, f, metric, NULL, chunk_size, stream_idx
-    );
+    {initial_geometry}
     double observer_tetrad[4][4];
     set_initial_conditions_kernel(
       &commondata, num_rays, 1, &all_photons, metric, observer_tetrad
@@ -695,18 +674,16 @@ connection, and right-hand-side stages of each trial in execution order.
 
       for (int stage = 1; stage <= 6; stage++) {{
         // Evaluate the analytic metric and connection at the stage state.
-        interpolation_kernel_{spacetime}(
-          &commondata, f_temp, metric, connection, chunk_size, stream_idx
-        );
+        {stage_geometry}
         calculate_ode_rhs_kernel(
           f_temp, metric, connection, {rhs_integration_arguments}
-          k_bundle, stage, chunk_size, stream_idx
+          k_bundle, stage, chunk_size, BUNDLE_CAPACITY, stream_idx
         );
 {stage_debug_record}
 
         if (stage < 6)
           rkf45_stage_update(
-            f, k_bundle, h, stage, chunk_size, f_temp, stream_idx
+            f, k_bundle, h, stage, chunk_size, f_temp, BUNDLE_CAPACITY, stream_idx
           );
       }} // END LOOP: for stage over RKF45 stages
 
@@ -720,16 +697,14 @@ connection, and right-hand-side stages of each trial in execution order.
         integration_param,
         rejection_retries,
         consecutive_min_steps,
-        {trial_debug_call_argument}chunk_size,
+        {trial_debug_call_argument}chunk_size, BUNDLE_CAPACITY,
         stream_idx
       );
 {trial_debug_attempt_increment}
 {trial_debug_record}
 
       if (*rejection_retries == 0) {{
-        interpolation_kernel_{spacetime}(
-          &commondata, f, metric, NULL, chunk_size, stream_idx
-        );
+        {endpoint_geometry}
 {log_energy_evaluation}
         if (!isfinite(log_energy_measure)) {{
           fprintf(stderr, "ERROR: accepted-state log-energy measure was not finite.\n");
@@ -750,7 +725,7 @@ connection, and right-hand-side stages of each trial in execution order.
             &on_positive_side_of_terminal_plane_prev,
             &plane_candidates,
             event_chunk_index,
-            chunk_size,
+            chunk_size, BUNDLE_CAPACITY,
             stream_idx);
         }} // END IF: a physical plane is enabled
 
@@ -887,11 +862,9 @@ connection, and right-hand-side stages of each trial in execution order.
 {conserved_quantity_finalization}
 
     normalization_constraint_t norm_final;
-    interpolation_kernel_{spacetime}(
-      &commondata, f, metric, NULL, chunk_size, stream_idx
-    );
+    {endpoint_geometry}
     {normalization_kernel_name}(
-      f, metric, &norm_final, chunk_size, stream_idx
+      f, metric, &norm_final, chunk_size, BUNDLE_CAPACITY, stream_idx
     );
 
     printf("\nFinal normalization constraint error = %.4e\n",
@@ -923,6 +896,7 @@ connection, and right-hand-side stages of each trial in execution order.
     """
 
     cfc.register_CFunction(
+        prefunc=prefunc,
         includes=includes,
         desc=desc,
         cfunc_type=cfunc_type,

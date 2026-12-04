@@ -28,97 +28,76 @@ __host__ __device__ void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__SinhSp
     xx[2] = atan2(Carty, Cartx);
 
     // Next perform safeguarded Newton-Raphson iterations as needed:
-    const REAL F_OF_XX_TOLERANCE = 1e-12; // Tolerance of function for which we're finding the root.
-    const int ITER_MAX = 100;
-    int iter;
+    const int ITER_MAX = 128;
 
     {
       int tolerance_has_been_met = 0;
-      iter = 0;
       REAL xx0_lo = params->xxmin0;
       REAL xx0_hi = params->xxmax0;
       REAL xx0 = xx0_lo;
-      REAL f_of_xx0, fprime_of_xx0;
+      REAL f_of_xx0_lo = 0.0, f_of_xx0_hi = 0.0;
+      // Evaluate both bracket endpoints before the Newton iterations.
+      for (int iter = -2; iter < ITER_MAX; ++iter) {
+        REAL f_of_xx0, fprime_of_xx0;
 
-      {
-        const REAL tmp0 = (1.0 / (params->SINHW));
-        const REAL tmp6 = params->AMPL - params->r_slope;
-        const REAL tmp5 = (1.0 / (exp(tmp0) - exp(-tmp0)));
-        const REAL tmp2 = exp(tmp0 * xx0);
-        const REAL tmp3 = exp(-tmp0 * xx0);
-        const REAL tmp7 = tmp5 * tmp6 * ((xx0) * (xx0));
-        const REAL tmp4 = tmp2 - tmp3;
-        f_of_xx0 = params->r_slope * xx0 + tmp4 * tmp7 - sqrt(((Cartx) * (Cartx)) + ((Carty) * (Carty)) + ((Cartz) * (Cartz)));
-        fprime_of_xx0 = params->r_slope + 2 * tmp4 * tmp5 * tmp6 * xx0 + tmp7 * (tmp0 * tmp2 + tmp0 * tmp3);
+        {
+          const REAL tmp0 = (1.0 / (params->SINHW));
+          const REAL tmp6 = params->AMPL - params->r_slope;
+          const REAL tmp5 = (1.0 / (exp(tmp0) - exp(-tmp0)));
+          const REAL tmp2 = exp(tmp0 * xx0);
+          const REAL tmp3 = exp(-tmp0 * xx0);
+          const REAL tmp7 = tmp5 * tmp6 * ((xx0) * (xx0));
+          const REAL tmp4 = tmp2 - tmp3;
+          f_of_xx0 = params->r_slope * xx0 + tmp4 * tmp7 - sqrt(((Cartx) * (Cartx)) + ((Carty) * (Carty)) + ((Cartz) * (Cartz)));
+          fprime_of_xx0 = params->r_slope + 2 * tmp4 * tmp5 * tmp6 * xx0 + tmp7 * (tmp0 * tmp2 + tmp0 * tmp3);
 
-      } // END BLOCK: lower endpoint residual
-      REAL f_of_xx0_lo = f_of_xx0;
+        } // END BLOCK: coordinate map residual and derivative
+        if (!isfinite(f_of_xx0))
+          break;
+        if (f_of_xx0 == (REAL)0.0) {
+          tolerance_has_been_met = 1;
+          break;
+        } // END IF: exact root
+        if (iter == -2) {
+          f_of_xx0_lo = f_of_xx0;
+          xx0 = xx0_hi;
+          continue;
+        } // END IF: lower endpoint evaluated
+        if (iter == -1) {
+          f_of_xx0_hi = f_of_xx0;
+          if ((f_of_xx0_lo < 0.0) == (f_of_xx0_hi < 0.0))
+            break;
+        } // END IF: upper endpoint evaluated
+        else if ((f_of_xx0_lo < 0.0) == (f_of_xx0 < 0.0)) {
+          xx0_lo = xx0;
+          f_of_xx0_lo = f_of_xx0;
+        } // END ELSE IF: replace lower endpoint
+        else {
+          xx0_hi = xx0;
+          f_of_xx0_hi = f_of_xx0;
+        } // END ELSE: replace upper endpoint
 
-      xx0 = xx0_hi;
-
-      {
-        const REAL tmp0 = (1.0 / (params->SINHW));
-        const REAL tmp6 = params->AMPL - params->r_slope;
-        const REAL tmp5 = (1.0 / (exp(tmp0) - exp(-tmp0)));
-        const REAL tmp2 = exp(tmp0 * xx0);
-        const REAL tmp3 = exp(-tmp0 * xx0);
-        const REAL tmp7 = tmp5 * tmp6 * ((xx0) * (xx0));
-        const REAL tmp4 = tmp2 - tmp3;
-        f_of_xx0 = params->r_slope * xx0 + tmp4 * tmp7 - sqrt(((Cartx) * (Cartx)) + ((Carty) * (Carty)) + ((Cartz) * (Cartz)));
-        fprime_of_xx0 = params->r_slope + 2 * tmp4 * tmp5 * tmp6 * xx0 + tmp7 * (tmp0 * tmp2 + tmp0 * tmp3);
-
-      } // END BLOCK: upper endpoint residual
-      REAL f_of_xx0_hi = f_of_xx0;
-
-      if (fabs(f_of_xx0_lo) <= F_OF_XX_TOLERANCE) {
-        xx0 = xx0_lo;
-        tolerance_has_been_met = 1;
-      } // END IF: lower coordinate is inverse root
-      else if (fabs(f_of_xx0_hi) <= F_OF_XX_TOLERANCE) {
-        xx0 = xx0_hi;
-        tolerance_has_been_met = 1;
-      } // END ELSE IF: upper coordinate is inverse root
-      else {
-        xx0 = (REAL)0.5 * (xx0_lo + xx0_hi);
-        while (iter < ITER_MAX && !tolerance_has_been_met) {
-
-          {
-            const REAL tmp0 = (1.0 / (params->SINHW));
-            const REAL tmp6 = params->AMPL - params->r_slope;
-            const REAL tmp5 = (1.0 / (exp(tmp0) - exp(-tmp0)));
-            const REAL tmp2 = exp(tmp0 * xx0);
-            const REAL tmp3 = exp(-tmp0 * xx0);
-            const REAL tmp7 = tmp5 * tmp6 * ((xx0) * (xx0));
-            const REAL tmp4 = tmp2 - tmp3;
-            f_of_xx0 = params->r_slope * xx0 + tmp4 * tmp7 - sqrt(((Cartx) * (Cartx)) + ((Carty) * (Carty)) + ((Cartz) * (Cartz)));
-            fprime_of_xx0 = params->r_slope + 2 * tmp4 * tmp5 * tmp6 * xx0 + tmp7 * (tmp0 * tmp2 + tmp0 * tmp3);
-
-          } // END BLOCK: Newton residual
-          if (fabs(f_of_xx0) <= F_OF_XX_TOLERANCE) {
+        const REAL midpoint = xx0_lo + (REAL)0.5 * (xx0_hi - xx0_lo);
+        if (midpoint == xx0_lo || midpoint == xx0_hi) {
+          // The sign change lies between adjacent logical coordinates.
+          xx0 = fabs(f_of_xx0_lo) <= fabs(f_of_xx0_hi) ? xx0_lo : xx0_hi;
+          tolerance_has_been_met = 1;
+          break;
+        } // END IF: bracket resolved to the precision of REAL
+        if (iter >= 0 && isfinite(fprime_of_xx0) && fprime_of_xx0 != (REAL)0.0) {
+          const REAL newton = xx0 - f_of_xx0 / fprime_of_xx0;
+          if (newton == xx0) {
+            // The Newton correction is below the precision of the logical coordinate.
             tolerance_has_been_met = 1;
-          } // END IF: Newton iterate is inverse root
-          else {
-            if ((f_of_xx0_lo < (REAL)0.0 && f_of_xx0 < (REAL)0.0) || (f_of_xx0_lo > (REAL)0.0 && f_of_xx0 > (REAL)0.0)) {
-              xx0_lo = xx0;
-              f_of_xx0_lo = f_of_xx0;
-            } // END IF: root lies above current iterate
-            else {
-              xx0_hi = xx0;
-              f_of_xx0_hi = f_of_xx0;
-            } // END ELSE: root lies below current iterate
-
-            REAL xx0_trial = (REAL)0.5 * (xx0_lo + xx0_hi);
-            if (fprime_of_xx0 != (REAL)0.0) {
-              const REAL xx0_newton = xx0 - f_of_xx0 / fprime_of_xx0;
-              if (xx0_newton > xx0_lo && xx0_newton < xx0_hi)
-                xx0_trial = xx0_newton;
-            } // END IF: Newton proposal has derivative
-
-            xx0 = xx0_trial;
-          } // END ELSE: update bracket and select trial
-          iter++;
-        } // END WHILE: safeguarded Newton iterations for xx0
-      } // END ELSE: safeguarded Newton-Raphson with bisection fallback
+            break;
+          } // END IF: converged in logical coordinates
+          if (newton > xx0_lo && newton < xx0_hi) {
+            xx0 = newton;
+            continue;
+          } // END IF: Newton step stays inside the bracket
+        } // END IF: attempt a Newton step
+        xx0 = midpoint;
+      } // END LOOP: safeguarded Newton iterations for xx0
       if (!tolerance_has_been_met) {
 #ifdef __CUDA_ARCH__
         printf("ERROR: safeguarded Newton-Raphson failed for SinhSphericalv2n2: xx0=%.15e, x,y,z = %.15e %.15e %.15e\n", (double)xx0, (double)Cartx,

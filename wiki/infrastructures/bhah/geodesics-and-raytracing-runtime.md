@@ -5,7 +5,7 @@
 
 ## Summary
 
-BHaH generates standalone massive and photon geodesic integrators. Massive particles use GSL. The photon integrators use split RKF45 kernels with analytic or numerical metrics. Numerical evolution reads combined spacetime slices and reuses a fixed interpolation stencil and spatial mask through each RKF45 attempt.
+BHaH generates standalone massive and photon geodesic integrators. Massive particles use GSL. The photon integrators use split RKF45 kernels with analytic or numerical metrics. Numerical photon builds select Lagrange or Hermite interpolation of combined spacetime slices at generation time.
 
 ## Detail
 
@@ -13,11 +13,15 @@ BHaH generates standalone massive and photon geodesic integrators. Massive parti
 
 The shared photon initializer constructs a metric-orthonormal observer tetrad and sets the initial camera-frame energy magnitude to one. It converts the resulting direct four-momentum to normalized variables when requested. The [geodesic equations](../../equations/general-relativity/geodesics.md) define both state vectors and null constraints.
 
-Numerical batches group active photons into coordinate-time slots and process chunks with separate arrays for each state component. The RKF45 controller accepts or rejects each photon individually. On acceptance, the direct EOM refreshes the metric with the attempt's interpolation selection and evaluates `ln|alpha p^0|`. The normalized EOM reads the same quantity from `u`. The evolution-measure stop uses an upper bound on this quantity. A separate `rkf45_max_consecutive_min_steps` limit counts attempts at the configured minimum step, including accepted attempts. The retry limit counts consecutive rejections.
+Numerical batches group active photons into coordinate-time slots. OpenMP uses one RKF45 workspace sized to the smaller of the tile's photon count and `BUNDLE_CAPACITY`, with one array segment per state component. The RKF45 controller accepts or rejects each photon individually. On acceptance, the direct EOM refreshes the metric with the attempt's interpolation selection and evaluates `ln|alpha p^0|`. The normalized EOM reads the same quantity from `u`. The evolution-measure stop uses an upper bound on this quantity. A separate `rkf45_max_consecutive_min_steps` limit counts attempts at the configured minimum step, including accepted attempts. The retry limit counts consecutive rejections.
 
-The optional batch norm files express the residual on the direct momentum scale. They store `|C_direct|` for direct evolution or `|exp(2u)(C_normalized - 1)|` for normalized evolution. Interpolation failures during delayed diagnostics skip the affected measurement. The terminal progress display counts retryable rejections by RKF45 error, spatial interpolation failure, and temporal interpolation failure for the latest chunk.
+The optional batch norm files express the residual on the direct momentum scale. They store `|C_direct|` for direct evolution or `|exp(2u)(C_normalized - 1)|` for normalized evolution. Interpolation failures during delayed diagnostics skip the affected measurement.
 
 Evidence (descriptive behavior): `set_initial_conditions_kernel.py::set_initial_conditions_kernel`, `batch_integrator_numerical.py::batch_integrator_numerical`, and `rkf45_finalize_and_control_kernel.py::rkf45_finalize_and_control_kernel`.
+
+The analytical and numerical batch dashboards report a smoothed wall-clock rate of RKF45 attempts on OpenMP and CUDA. Each update counts retryable rejections in the completed chunk and divides by the number of attempts in that chunk. Numerical runs distinguish spatial and temporal interpolation failures from RKF45 error-control rejections. Analytical runs report RKF45 error-control rejections.
+
+Evidence (descriptive behavior): `batch_integrator_analytical.py::batch_integrator_analytical` and `batch_integrator_numerical.py::batch_integrator_numerical`.
 
 The generated massive-particle GSL wrapper evaluates the metric and Christoffels at the current state before calling the eight-component RHS.
 
@@ -27,23 +31,35 @@ Evidence (descriptive behavior): `ode_gsl_wrapper_massive.py`; corroboration: `c
 
 The time-window manager maps combined spacetime slices for the current scheduling slot, including the interpolation halo and backward lookahead. Stored times specify the actual temporal nodes. The nominal spacing contributes to the spacing of synthetic endpoint nodes. See [Raytracing Export](diagnostics-output-and-checkpointing.md#raytracing-export-and-progress-indicator) for the three stored data formats.
 
-The reader uses the numerical file's ghost-zone count to index the stored grid. Startup rejects a spatial half-width that exceeds that count. The batch startup checks that the observer and escape-radius probes support the requested stencil.
+With `--cuda --interpolation-family hermite`, each of the two CUDA streams processes a photon chunk and reads the same device copy of the retained spacetime slices. When the mapped window changes, the host finishes both streams, keeps the overlapping slices in device memory, and uploads the entering slices before launching the next chunks. Fast light reuses the window that contains `t_start`. The device evaluates Hermite geometry and the RKF45 stages. The host applies the RKF45 error controller, checks accepted-step events, and refines saved plane crossings.
+
+Evidence (descriptive behavior): `photon_batch_geodesic_integrator_numerical.py`, `batch_integrator_numerical.py::batch_integrator_numerical`, and `time_window_manager_numerical.py::time_window_manager_numerical`.
+
+The reader uses the numerical file's ghost-zone count to index the stored grid. Startup checks that the grid supports the requested interpolation. The batch startup also checks the observer and escape-radius probes against the stored grid.
 
 On each selected slice, spatial Lagrange interpolation uses the nonazimuthal native coordinates of a `SinhCylindricalv2n2` grid with two stored azimuthal planes separated by pi. The stencil reads the full stored grid, including ghost records. It accumulates the Cartesian components stored at those nodes, then rotates the reconstructed tensors from the selected reference plane to the target azimuth. Metric interpolation differentiates the same spatial polynomial and azimuthal rotation and converts the native derivatives to Cartesian derivatives using the inverse reference-metric Jacobian.
 
 Evidence (descriptive behavior): `azimuthal_symmetry_spatial_lagrange_interpolation.py::register_CFunction_azimuthal_symmetry_spatial_lagrange_interpolation`; corroboration: `time_window_manager_numerical.py::time_window_manager_numerical`.
 
-The wrapper then interpolates in time. For `g4DD`, it differentiates the temporal metric polynomial. For `g4DD_d0`, it interpolates the stored coordinate-time derivatives. For `GammaUDD`, it interpolates the stored Christoffels. Outside the retained time range it samples the nearest endpoint. The `g4DD_d0` path sets the coordinate-time derivative slots to zero for frozen endpoint evaluations and synthetic endpoint nodes. The `GammaUDD` path reuses the stored endpoint Christoffels.
+Lagrange then interpolates in time. For `g4DD`, it differentiates the temporal metric polynomial. For `g4DD_d0`, it interpolates the stored coordinate-time derivatives. For `GammaUDD`, it interpolates the stored Christoffels. Outside the retained time range it samples the nearest endpoint. The `g4DD_d0` path sets the coordinate-time derivative slots to zero for frozen endpoint evaluations and synthetic endpoint nodes. The `GammaUDD` path reuses the stored endpoint Christoffels.
 
-Evidence (descriptive behavior): `numerical_interpolation.py::register_CFunction_numerical_interpolation`; corroboration: `temporal_lagrange_interpolation.py::register_CFunction_temporal_lagrange_interpolation`.
+Evidence (descriptive behavior): `temporal_lagrange_interpolation.py::register_CFunction_temporal_lagrange_interpolation` and `photon_single_geodesic_integrator_numerical.py`.
 
-With `perform_synthetic_slice_check` enabled, the numerical integrators record the first RKF45 geometry request using a synthetic node on either time boundary. The batch output is `light_blueprint_synthetic_slice_usage_XX_YY.bin`.
+With `perform_synthetic_slice_check` enabled, the numerical integrators record the first RKF45 geometry request that uses a synthetic Lagrange node or queries Hermite geometry beyond the first or last retained slice. The batch output is `light_blueprint_synthetic_slice_usage_XX_YY.bin`.
 
-Evidence (descriptive behavior): `numerical_interpolation.py::register_CFunction_numerical_interpolation` and `main_batch.py::main`.
+Evidence (descriptive behavior): `photon_batch_geodesic_integrator_numerical.py` and `main_batch.py::main`.
+
+### Piecewise Hermite Interpolation
+
+Hermite selects a spatial cell and time interval at each geometry query. It estimates shared knot derivatives from neighboring samples. Spatial interpolation uses the two nonazimuthal coordinates on the first stored azimuthal plane and rotates the result to the query azimuth. Temporal interpolation uses the exact retained `.bin` times, including uneven gaps and any selected stride. Near the file limits, derivative stencils use the available real slices. At the first and last retained knots, the matched derivatives of the ADM factors are zero for the join to constant geometry.
+
+The wrapper interpolates the log lapse, orthonormal shift, and spatial-metric Cholesky factors, then reconstructs the Cartesian metric. In `g4DD` mode it differentiates that metric. In `g4DD_d0` and `GammaUDD` modes it interpolates the supplied time derivatives or Christoffels separately. Hermite skips the spatial mask. Its runtime spatial and temporal polynomial degrees are selected independently.
+
+Evidence (descriptive behavior): `time_window_manager_numerical.py::time_window_manager_numerical` and `photon_single_geodesic_integrator_numerical.py`. See the [Hermite wrapper](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/interpolation/numerical_interpolation_hermite.py) and [Hermite weights](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/interpolation/temporal_hermite_interpolation.py).
 
 ### Fixed Stencils And The Temporal Step Limit
 
-The numerical integrators choose the native spatial center at the start of an attempt. They choose the retained temporal node nearest the predicted midpoint, `t + h/2` in normalized evolution or `t + h*p^0/2` in direct evolution. The stages evaluate geometry at their own coordinates using those centers. A retry chooses the centers again after changing the step size.
+Lagrange chooses the native spatial center at the start of an attempt. It chooses the retained temporal node nearest the predicted midpoint, `t + h/2` in normalized evolution or `t + h*p^0/2` in direct evolution. The stages evaluate geometry at their own coordinates using those centers. A retry chooses the centers again after changing the step size. Hermite keeps the mapped-window step limit and chooses each stage's interpolation interval independently.
 
 For temporal half-width `n > 0`, the runtime coordinate-time cap `H_t` is just below `(2*n-1)*delta_safe`, where `delta_safe` is the minimum spacing used by the retained and synthetic nodes. Normalized evolution caps `|h|` by `H_t`. Direct evolution caps it by `0.9*H_t/|p^0|` using the accepted start momentum. This predicts the time span when `p^0` varies. The initial and subsequent steps also obey `rkf45_h_max` and the mapped-window limit. A required cap below `rkf45_h_min` is reported as a failure. Temporal half-width zero uses one node and disables the temporal travel cap.
 
@@ -57,7 +73,7 @@ Evidence (descriptive behavior): `time_window_manager_numerical.py::time_window_
 
 With any exclusions, the spatial interpolator forms Lagrange weights along rho within each retained row, then along z across rows. Each row needs at least two retained nodes, and the z interpolation needs at least two usable rows. The derivatives come from that same reconstruction. An empty mask selects ordinary spatial interpolation. The temporal interpolation method stays the same for either reconstruction.
 
-Evidence (descriptive behavior): `azimuthal_symmetry_spatial_lagrange_interpolation_masked.py::spatial_lagrange_masked_weights`.
+Evidence (descriptive behavior): `azimuthal_symmetry_spatial_lagrange_interpolation.py::spatial_lagrange_masked_weights`.
 
 For positive spatial half-width, the numerical batch integrator prepares outlier flags for selected time slices as it maps them and reuses flags for slices shared by consecutive mappings. Each node on the two stored azimuthal planes has a flag for each possible stencil position at that node, such as a corner, an edge, or the interior. During an attempt, the mask reads the flag for each node's stencil position and combines the exclusions across the selected slices. The single-photon integrator computes the norms and medians directly on its selected stencil.
 
@@ -71,7 +87,7 @@ Evidence (descriptive behavior): `single_integrator_numerical.py::single_integra
 
 With fast light, the numerical integrators map geometry at `t_start` while coordinate time and the integration parameter continue to evolve. Interior metric derivatives or Christoffels are evaluated at that sampling time. The same sampling time is used for refinement and diagnostics. The temporal travel cap is disabled.
 
-Evidence (descriptive behavior): `numerical_interpolation.py::register_CFunction_numerical_interpolation`, `batch_integrator_numerical.py::batch_integrator_numerical`, and `single_integrator_numerical.py::single_integrator_numerical`.
+Evidence (descriptive behavior): `batch_integrator_numerical.py::batch_integrator_numerical` and `single_integrator_numerical.py::single_integrator_numerical`.
 
 ### Metric-Gradient Tolerances
 
@@ -85,7 +101,7 @@ Plane side changes on accepted steps save the starting state and integration-par
 
 Evidence (descriptive behavior): `event_detection_manager_kernel.py::event_detection_manager_kernel` and `find_plane_crossings_brent.py::find_plane_crossings_brent`.
 
-If an apparent-horizon `.bin` is supplied, the numerical program validates its slice table against the spacetime data. It checks the observer state and accepted photon states using the photon coordinate time or `t_start` in fast light. A nonfinite lookup time returns `HORIZON_NOT_CHECKED`. A finite negative lookup time is set to zero before comparison with the retained slice times. A lookup before the first retained slice or after the last returns `HORIZON_NOT_CHECKED`.
+If an apparent-horizon `.bin` is supplied, the numerical program validates its slice table against the spacetime data. It checks the observer state and accepted photon states using the photon coordinate time or `t_start` in fast light. A nonfinite lookup time returns `HORIZON_NOT_CHECKED`. Finite lookup times outside the retained slice times use the matching frozen geometry endpoint. At the upper endpoint, if the active horizon has no surface on that slice, the check uses its last saved surface at or before the endpoint.
 
 Evidence (descriptive behavior): `puncture_diagnostics.py::apparent_horizons_open`, `puncture_diagnostics.py::apparent_horizons_classify`, and `event_detection_manager_kernel.py::event_detection_manager_kernel`.
 
@@ -93,13 +109,9 @@ The lookup checks the individual horizons before common-horizon detection and th
 
 Evidence (descriptive behavior): `puncture_diagnostics.py::apparent_horizons_classify` and `event_detection_manager_kernel.py::event_detection_manager_kernel`.
 
-The text horizon diagnostics classify the final accepted state in single-photon runs and evolution-measure stops in batch runs when binary horizon stopping is disabled.
+With a combined apparent-horizon input file, the numerical integrators write the saved horizon checks from integration. The single integrator writes `horizon_diagnostics.txt`. The batch integrator writes a puncture ID byte, a horizon status byte, and a double-precision radial gap for each photon.
 
-Evidence (descriptive behavior): `puncture_diagnostics.py::puncture_diagnostics` and `single_integrator_numerical.py::single_integrator_numerical`.
-
-When either horizon input is enabled, the numerical batch integrator writes a puncture ID byte, a horizon status byte, and a double-precision radial gap for each photon. With a combined apparent-horizon input file, it writes the saved horizon check and prints the record count. For directory diagnostics alone, it prints the fraction inside a horizon among evolution-measure stops with a containment result.
-
-Evidence (descriptive behavior): `puncture_diagnostics.py::write_puncture_diagnostics` and `batch_integrator_numerical.py::batch_integrator_numerical`.
+Evidence (descriptive behavior): `puncture_diagnostics.py::write_puncture_diagnostics`, `single_integrator_numerical.py::single_integrator_numerical`, and `batch_integrator_numerical.py::batch_integrator_numerical`.
 
 ## Sources
 
@@ -108,8 +120,9 @@ Evidence (descriptive behavior): `puncture_diagnostics.py::write_puncture_diagno
 - [calculate_ode_rhs_massive.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/massive/calculate_ode_rhs_massive.py) - calculate_ode_rhs_massive
 - [time_window_manager_numerical.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/interpolation/time_window_manager_numerical.py) - time_window_manager_numerical and its temporal cap and mask helpers
 - [azimuthal_symmetry_spatial_lagrange_interpolation.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/interpolation/azimuthal_symmetry_spatial_lagrange_interpolation.py) - spatial Lagrange interpolation
-- [azimuthal_symmetry_spatial_lagrange_interpolation_masked.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/interpolation/azimuthal_symmetry_spatial_lagrange_interpolation_masked.py) - spatial_lagrange_masked_weights
-- [numerical_interpolation.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/interpolation/numerical_interpolation.py) - register_CFunction_numerical_interpolation
+- [numerical_interpolation_lagrange.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/interpolation/numerical_interpolation_lagrange.py) - Lagrange metric and geometry wrapper
+- [numerical_interpolation_hermite.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/interpolation/numerical_interpolation_hermite.py) - Hermite metric and geometry wrapper
+- [numerical_rkf45_cuda.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/photon/numerical_rkf45_cuda.py) - shared CUDA slice window and RKF45 stages
 - [temporal_lagrange_interpolation.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/interpolation/temporal_lagrange_interpolation.py) - register_CFunction_temporal_lagrange_interpolation
 - [set_initial_conditions_kernel.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/photon/set_initial_conditions_kernel.py) - set_initial_conditions_kernel
 - [main_batch.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/photon/main_batch.py) - `main`, optional batch output files

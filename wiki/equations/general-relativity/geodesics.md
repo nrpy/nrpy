@@ -27,8 +27,7 @@ branch defines a static four-metric for controlled tests.
 `Minkowski_TimeDependentAxisymmetric_Cartesian` defines inertial coordinates
 `T=t`, `(X,Y)=a(t) Rot(Omega(t)+kappa(t)z)(x,y)`, and `Z=b(t)z`. It registers
 the four amplitudes, four frequencies, and twist length `flat_L` as CodeParameters.
-The metric is formed from the Cartesian coordinate Jacobian. This branch also
-stores the inverse coordinate map for exact photon positions.
+The metric is formed from the Cartesian coordinate Jacobian.
 `GeodesicEquations` differentiates `g4DD` to form `g4DD_dD`. For the
 time-dependent flat metric it forms `Gamma4UDD` from the Cartesian coordinate
 map's inverse Jacobian and second derivatives; the generic Christoffel formula
@@ -62,6 +61,9 @@ For photon evolution, the module provides four explicit RHS forms: ordinary
 `geodesic_eom_rhs_photon_normalized_christoffel`. The first member of each pair
 consumes metric derivatives; the second consumes Christoffels. EOM-family
 selection and selection of metric derivatives or Christoffels are separate generation choices.
+In normalized analytical single-photon evolution, geometry uses coordinate
+time at each RKF45 stage and accepted state. The first evolved state component
+stores the affine parameter.
 
 The photon normalization helpers make the direct and normalized state
 conventions explicit. They define `u = ln|alpha p^0|` and

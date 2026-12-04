@@ -1,6 +1,6 @@
 /**
  * @file differentiate_interpolation_lagrange_uniform.h
- * @brief Analytic derivatives of uniform-grid Lagrange basis coefficients.
+ * Analytic derivatives of uniform-grid Lagrange basis coefficients.
  */
 
 #ifndef DIFFERENTIATE_INTERPOLATION_LAGRANGE_UNIFORM_H_
@@ -32,10 +32,9 @@ static inline void compute_lagrange_basis_derivative_coeffs_xi(
       if (omitted == i)
         continue;
       REAL product = 1.0;
-      for (int j = 0; j < interp_order; j++) {
+      for (int j = 0; j < interp_order; j++)
         if (j != i && j != omitted)
           product *= diffs[j];
-      } // END LOOP: for j over retained factors
       derivative_sum += product;
     } // END LOOP: for omitted over derivative factors
     derivative_coeffs[i] = inv_denom[i] * derivative_sum;

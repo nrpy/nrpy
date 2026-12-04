@@ -1,4 +1,5 @@
 from . import (
+    axial_angular_momentum,
     batch_integrator_analytical,
     batch_integrator_numerical,
     calculate_and_fill_blueprint_data_universal,
@@ -10,8 +11,9 @@ from . import (
     interpolation_kernel,
     main_batch,
     normal_observer_log_energy,
-    normalization_constraint_photon_normalized,
+    numerical_rkf45_cuda,
     photon_momentum_to_normalized_kernel,
+    puncture_diagnostics,
     rkf45_finalize_and_control_kernel,
     rkf45_stage_update,
     set_initial_conditions_kernel,

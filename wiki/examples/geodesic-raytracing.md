@@ -5,7 +5,7 @@
 
 ## Summary
 
-The standalone examples evolve one massive particle, one photon, or a tiled camera grid of photons. The numerical photon generators read combined spacetime slices on a `SinhCylindricalv2n2` grid and generate CPU/OpenMP projects. See [Geodesics And Raytracing Runtime](../infrastructures/bhah/geodesics-and-raytracing-runtime.md) for interpolation, RKF45 control, and endpoint selection.
+The standalone examples evolve one massive particle, one photon, or a tiled camera grid of photons. The numerical photon generators read combined spacetime slices on a `SinhCylindricalv2n2` grid. The numerical batch generator supports OpenMP and CUDA execution of Hermite RKF45 stages. See [Geodesics And Raytracing Runtime](../infrastructures/bhah/geodesics-and-raytracing-runtime.md) for interpolation, RKF45 control, and endpoint selection.
 
 ## Detail
 
@@ -48,7 +48,7 @@ python -m nrpy.examples.photon_single_geodesic_integrator_numerical \
   --t-numerical-end 30.0 --dt-spacetime-data 0.4 --t-start 10.0 \
   --observer-position 0.0 -10.0 0.0 --observer-look-forward 0.0 1.0 0.0 \
   --observer-up 0.0 0.0 1.0 --observer-fov 1.0 1.0 --escape-radius 25.0 \
-  --eom normalized --interpolation-method g4DD
+  --eom normalized --interpolation-family hermite --interpolation-method g4DD
 cd project/photon_single_geodesic_integrator_numerical_g4DD
 make
 ./photon_single_geodesic_integrator_numerical_g4DD
@@ -59,24 +59,40 @@ module and generated project names and add `--scan-density N`. The batch
 option `--spacetime-project blackhole_spectroscopy` selects the source project
 in the printed slice-combining command. The executable reads the dataset
 selected by `--bin-name`. Set `--eom geodesic` for direct affine-parameter
-evolution or `--eom normalized` for coordinate-time evolution. Match
+evolution or `--eom normalized` for coordinate-time evolution. Both generators
+require `--interpolation-family lagrange` or `--interpolation-family hermite`. Match
 `--interpolation-method` to the stored file type, `g4DD`, `g4DD_d0`, or
-`GammaUDD`. The first stored time is read from the file. The nominal
-`--dt-spacetime-data` may differ from individual gaps in the slice table.
+`GammaUDD`. Both families read the exact stored times from the spacetime `.bin`.
+For Lagrange, `--dt-spacetime-data` provides the nominal spacing for synthetic
+endpoint nodes.
+
+Add `--cuda` to the numerical batch generator with `--interpolation-family hermite`
+to compile the RKF45 stages with `nvcc`. Both streams read the same retained
+spacetime slices. The host handles time-slot scheduling, rejections, and
+accepted-step diagnostics.
 
 Evidence (descriptive behavior): `photon_single_geodesic_integrator_numerical.py` and `photon_batch_geodesic_integrator_numerical.py`.
 
 ### Numerical Interpolation And RKF45 Options
 
-Both numerical generators accept `--spatial-mask-threshold FACTOR`.
+Lagrange accepts `--spatial-mask-threshold FACTOR`.
 It sets `numerical_spacetime_spatial_mask_threshold` in the generated
 `.par`, defaults to 10, and requires a finite value greater than one.
 A sufficiently large finite value suppresses exclusions. The
 [spatial mask calculation](../infrastructures/bhah/geodesics-and-raytracing-runtime.md#spatial-node-exclusion-for-numerical-photons)
 describes how each attempt selects and reuses the mask.
 
-`--interpolation-half-widths SPATIAL TEMPORAL` sets the two stencil half
-widths. `--time-slice-stride N` selects the retained slices. Use
+`--interpolation-half-widths SPATIAL TEMPORAL` sets the two Lagrange stencil
+half widths. Hermite skips the spatial mask. With `--interpolation-family hermite`,
+use `--hermite-spatial-degree` and `--hermite-temporal-degree` to set the
+degrees independently in the generated `.par` file. Each accepts 3, 5, or 7
+and defaults to 3. You can also edit `hermite_spatial_degree` and
+`hermite_temporal_degree` in the `.par` file and rerun the executable. Use separate
+`--outdir` values to keep both generated projects when comparing the families.
+
+`--time-slice-stride N` selects the retained slices. Increasing stride changes
+the time gaps used to estimate the Hermite derivatives and reduces the number
+of available slices. Use
 `--fast-light` at generation time to sample the geometry at `t_start`
 throughout evolution. To compare this calculation with the dynamical one,
 generate separate projects with `--outdir` and keep the dataset, observer
@@ -100,9 +116,10 @@ initial direct four-momentum before any normalized conversion. Both
 single-photon generators enable `rkf45_trials.txt` and `rkf45_stages.txt`
 by default. Use `--disable-rkf45-trial-debug` to omit them. Numerical stage
 rows describe successful geometry evaluations. The numerical debug files
-include the selected temporal center and stencil times, the step before
-and after the temporal cap, and the mask flag, excluded-node count, plane,
-and spatial centers. With metric-gradient diagnostics, the trial file also
+include the selected time range and the step before and after the temporal
+cap. Lagrange adds the mask flag, excluded-node count, reference plane,
+and fixed spatial centers. Hermite reports the bounds of the spatial and
+temporal stencils used at each stage. With metric-gradient diagnostics, the trial file also
 records `trial_gradient_max`, `q`, `tol_scale`, and the effective absolute
 and relative tolerances.
 
@@ -132,6 +149,8 @@ rows, where `alpha_w` and `alpha_h` are the full camera fields of view.
 Samples are at cell centers. A single-photon run selects the center of the
 requested rectangle. To match a batch ray, choose ranges centered at that
 ray's sample coordinates and use the same camera and spacetime.
+Increasing `a` follows the observer's right, oriented by forward crossed
+with up. Increasing `b` follows the observer's up direction.
 
 Evidence (descriptive behavior): `main_batch.py::main` and `set_initial_conditions_kernel.py::set_initial_conditions_kernel`.
 
@@ -169,11 +188,9 @@ python -m nrpy.infrastructures.BHaH.general_relativity.geodesics.combine_apparen
 
 Pass the resulting `*_apparent_horizons.bin` path to either numerical
 photon generator with `--apparent-horizon-bin-path FILE`. This enables
-containment checks during integration. The alternative
-`--puncture-diagnostics-dir DIR` uses the saved BHaHAHA text files to
-classify the single photon's final accepted state or batch rays that stop
-at the evolution-measure cutoff. The single-photon executable
-writes `horizon_diagnostics.txt`. The batch executable writes
+containment checks at launch and after accepted integration steps. A check
+inside a horizon stops the photon. The single-photon executable writes the
+latest check to `horizon_diagnostics.txt`. The batch executable writes
 `light_blueprint_puncture_XX_YY.bin` with horizon classification and
 signed radial gap. With `visualize_lensed_image.py --color-by-puncture`, the
 renderer takes horizon-stop IDs directly from the main blueprint and takes
@@ -195,7 +212,7 @@ Evidence (descriptive behavior): `render_lensed_image.py::generate_static_lensed
 - [single_integrator_analytical.py](../../nrpy/infrastructures/BHaH/general_relativity/geodesics/photon/single_integrator_analytical.py) - single_integrator_analytical
 - [single_integrator_numerical.py](../../nrpy/infrastructures/BHaH/general_relativity/geodesics/photon/single_integrator_numerical.py) - single_integrator_numerical
 - [batch_integrator_numerical.py](../../nrpy/infrastructures/BHaH/general_relativity/geodesics/photon/batch_integrator_numerical.py) - batch_integrator_numerical
-- [main_batch.py](../../nrpy/infrastructures/BHaH/general_relativity/geodesics/photon/main_batch.py) - main_batch
+- [main_batch.py](../../nrpy/infrastructures/BHaH/general_relativity/geodesics/photon/main_batch.py) - main
 - [set_initial_conditions_kernel.py](../../nrpy/infrastructures/BHaH/general_relativity/geodesics/photon/set_initial_conditions_kernel.py) - set_initial_conditions_kernel
 - [visualize_trajectory.py](../../nrpy/examples/geodesic_visualizations/visualize_trajectory.py) - trajectory plotting
 - [blueprint_config_and_schema.py](../../nrpy/examples/geodesic_visualizations/blueprint_config_and_schema.py) - blueprint headers and fields

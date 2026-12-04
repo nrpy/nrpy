@@ -17,7 +17,7 @@ import argparse
 import os
 import shutil
 import subprocess
-from typing import Optional
+from typing import Dict, Optional
 
 import nrpy.helpers.parallel_codegen as pcg
 import nrpy.params as par
@@ -41,14 +41,6 @@ parser.add_argument(
     help="Floating point precision (e.g. float, double).",
     default="double",
 )
-parser.add_argument(
-    "--raytracing-outputs",
-    action="store_true",
-    help=(
-        "Write selected raytracing spacetime data at diagnostic output times. "
-        "Requires OpenMP and double precision."
-    ),
-)
 raytracing_example_helper.add_raytracing_cli(parser, "two_blackholes_collide")
 args = parser.parse_args()
 raytracing_options = raytracing_example_helper.check_raytracing_cli(
@@ -59,16 +51,6 @@ raytracing_options = raytracing_example_helper.check_raytracing_cli(
 fp_type = args.floating_point_precision.lower()
 # Default to openmp; override with cuda if --cuda is set
 parallelization = "cuda" if args.cuda else "openmp"
-if parallelization not in ["openmp", "cuda"]:
-    raise ValueError(
-        f"Invalid parallelization strategy: {parallelization}. "
-        "Choose 'openmp' or 'cuda'."
-    )
-if args.cuda and args.raytracing_outputs:
-    raise ValueError(
-        "--raytracing-outputs is currently supported only for OpenMP builds."
-    )
-
 par.set_parval_from_str("Infrastructure", "BHaH")
 par.set_parval_from_str("parallelization", parallelization)
 par.set_parval_from_str("fp_type", fp_type)
@@ -112,7 +94,7 @@ if args.raytracing_bhs is not None:
     default_BH1_mass, default_BH2_mass = raytracing_options.bh_masses
     default_BH1_z_posn, default_BH2_z_posn = raytracing_options.bh_positions
 # Fisheye parameters
-fisheye_param_defaults: dict[str, float] = {}
+fisheye_param_defaults: Dict[str, float] = {}
 if num_fisheye_transitions == 1:
     fisheye_param_defaults = {
         "fisheye_phys_a0": 1.0,
@@ -309,6 +291,7 @@ BHaH.diagnostics.diagnostics.register_all_diagnostics(
     enable_psi4_diagnostics=False,
     enable_bhahaha=enable_bhahaha,
     enable_raytracing_data_output=enable_raytracing_data_output,
+    enable_RbarDD_gridfunctions=separate_Ricci_and_BSSN_RHS,
     raytracing_data_mode=raytracing_options.data_mode,
     enable_static_christoffels=raytracing_options.static_christoffels,
 )

@@ -62,16 +62,6 @@ class RaytracingOptions:
     formulation: str = "BSSN"
 
 
-@dataclass(frozen=True)
-class RunFiles:
-    """Paths written for one generated raytracing project."""
-
-    combiner_path: Path
-    metadata_path: Path
-    shell_path: Path
-    combined_paths: Mapping[str, Path]
-
-
 EXAMPLE_DEFAULTS = {
     "blackhole_spectroscopy": RaytracingDefaults(
         normal_coord_system="SinhCylindrical",
@@ -123,6 +113,77 @@ def _defaults_for(example_name: str) -> RaytracingDefaults:
     if example_name not in EXAMPLE_DEFAULTS:
         raise ValueError(f"Unsupported raytracing example: {example_name}.")
     return EXAMPLE_DEFAULTS[example_name]
+
+
+def add_numerical_photon_interpolation_cli(parser: argparse.ArgumentParser) -> None:
+    """
+    Add numerical photon interpolation and time-window options.
+
+    :param parser: Argument parser for a numerical photon generator.
+    """
+    parser.add_argument(
+        "--interpolation-family",
+        choices=("lagrange", "hermite"),
+        required=True,
+        help="Interpolation family to generate for the numerical spacetime.",
+    )
+    parser.add_argument(
+        "--interpolation-method",
+        choices=RAYTRACING_MODES,
+        required=True,
+        help="Numerical spacetime data format stored in the .bin file.",
+    )
+    parser.add_argument(
+        "--hermite-spatial-degree",
+        type=int,
+        choices=(3, 5, 7),
+        help="Spatial polynomial degree for Hermite interpolation. Defaults to 3.",
+    )
+    parser.add_argument(
+        "--hermite-temporal-degree",
+        type=int,
+        choices=(3, 5, 7),
+        help="Temporal polynomial degree for Hermite interpolation. Defaults to 3.",
+    )
+    parser.add_argument(
+        "--spatial-mask-threshold",
+        type=float,
+        default=10.0,
+        metavar="FACTOR",
+        help=(
+            "Lagrange only. Exclude nodes whose spatial-metric norm exceeds FACTOR times "
+            "the median neighboring norm; must be finite and greater than 1; default: 10."
+        ),
+    )
+    parser.add_argument(
+        "--interpolation-half-widths",
+        nargs=2,
+        type=int,
+        metavar=("SPATIAL", "TEMPORAL"),
+        help="Spatial and temporal interpolation half widths for Lagrange.",
+    )
+    parser.add_argument(
+        "--time-window-slot-parameters",
+        nargs=2,
+        type=float,
+        metavar=("T_MIN", "DELTA_T"),
+        help="Numerical time-window slot-manager lower time and slot width.",
+    )
+    parser.add_argument(
+        "--time-window-max-delta-t",
+        type=float,
+        metavar="DELTA_T",
+        help=(
+            "Backward coordinate-time lookahead below the current time-slot "
+            "boundary; use --rkf45-step-range to bound step magnitudes."
+        ),
+    )
+    parser.add_argument(
+        "--time-slice-stride",
+        type=int,
+        metavar="N",
+        help="Retained numerical-spacetime time-slice stride.",
+    )
 
 
 def add_raytracing_cli(parser: argparse.ArgumentParser, example_name: str) -> None:
@@ -215,12 +276,7 @@ def check_raytracing_cli(
     fp_type = args.floating_point_precision.lower()
     if fp_type not in ("float", "double"):
         raise ValueError("--floating_point_precision must be float or double.")
-    if parallelization not in ("openmp", "cuda"):
-        raise ValueError("parallelization must be openmp or cuda.")
-
-    enabled = args.raytracing_time is not None or getattr(
-        args, "raytracing_outputs", False
-    )
+    enabled = args.raytracing_time is not None
     if not enabled:
         dependent_options = (
             ("--raytracing-data-mode", args.raytracing_data_mode != "g4DD"),
@@ -450,14 +506,6 @@ def shell_generator(options: RaytracingOptions, project_dir: Union[str, Path]) -
         raise FileNotFoundError(
             f"Generated project directory is missing: {project_path}."
         )
-    for file_name in (project_name, executable_name):
-        _name_token(file_name)
-    if Path(generator_script).name != generator_script:
-        raise ValueError("generator_script must be a Python filename, not a path.")
-    if not generator_script.endswith(".py"):
-        raise ValueError("generator_script must end in .py.")
-    _name_token(generator_script[:-3])
-
     modes = RAYTRACING_MODES if options.data_mode == "all" else (options.data_mode,)
     stem_parts = [project_name]
     for name, value in name_values:
@@ -517,7 +565,6 @@ def shell_generator(options: RaytracingOptions, project_dir: Union[str, Path]) -
         project_dir=str(project_path),
         subdirectory="",
     )
-    combiner_path = project_path / "combine_raytracing_time_slices.py"
     metadata_path = project_path / "raytracing_run_metadata.json"
     metadata_path.write_text(
         json.dumps(metadata, sort_keys=True, indent=2) + "\n", encoding="utf-8"
@@ -549,13 +596,11 @@ def shell_generator(options: RaytracingOptions, project_dir: Union[str, Path]) -
     shell_path = project_path / "run_raytracing_data_pipeline.sh"
     shell_path.write_text("\n".join(shell_lines) + "\n", encoding="utf-8")
     shell_path.chmod(0o755)
-    run_files = RunFiles(combiner_path, metadata_path, shell_path, combined_paths)
     output_lines = [
-        f"Finished! Go to {run_files.shell_path.parent} and run ./run_raytracing_data_pipeline.sh."
+        f"Finished! Go to {shell_path.parent} and run ./run_raytracing_data_pipeline.sh."
     ]
     output_lines.extend(
-        f"    Combined {mode} data: {path}"
-        for mode, path in run_files.combined_paths.items()
+        f"    Combined {mode} data: {path}" for mode, path in combined_paths.items()
     )
     output_lines.append(
         f"    Combined apparent horizons: {project_path.parent / 'raytracing_data' / horizon_filename}"

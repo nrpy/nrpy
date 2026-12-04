@@ -205,12 +205,24 @@ fabs(round(time / diagnostics_output_every) * diagnostics_output_every - time)
         raytracing_static_selection = ""
         raytracing_static_argument = ""
         if enable_static_christoffels:
-            raytracing_static_selection = (
-                "    const int final_output_index = "
-                "(int)floor(commondata->t_final / outevery);\n"
-                "    const int use_static_christoffels = "
-                "raytracing_output_index == final_output_index;\n"
-            )
+            raytracing_static_selection = """
+    // Use the MoL time formula and the same output window as diagnostics.
+    int use_static_christoffels = 1;
+    const REAL first_future_step = (REAL)(commondata->nn - commondata->nn_0) + 1.0;
+    for (int output_index = raytracing_output_index + 1;
+         output_index * outevery - 0.5 * currdt < commondata->t_final;
+         ++output_index) {
+      const REAL output_time = output_index * outevery;
+      const REAL step = fmax(first_future_step, round((output_time - commondata->t_0) / currdt));
+      const REAL time = commondata->t_0 + step * currdt;
+      if (time >= commondata->t_final)
+        break;
+      if (round(time / outevery) == output_index && fabs(output_time - time) < 0.5 * currdt) {
+        use_static_christoffels = 0;
+        break;
+      } // END IF: a later step writes a slice
+    } // END LOOP: check the remaining output times
+"""
             raytracing_static_argument = ", use_static_christoffels"
         raytracing_output_code += (
             f"{raytracing_static_selection}"
@@ -313,6 +325,7 @@ def register_all_diagnostics(
     enable_raytracing_data_output: bool = False,
     raytracing_data_mode: str = "g4DD",
     enable_static_christoffels: bool = False,
+    enable_RbarDD_gridfunctions: bool = False,
 ) -> None:
     """
     Register and stage diagnostics-related C code and helper headers.
@@ -352,6 +365,8 @@ def register_all_diagnostics(
     :param enable_raytracing_data_output: If True, register and call the
         mode-selected raytracing slice-data exporter during the evolution.
     :param raytracing_data_mode: Raytracing storage mode to generate.
+    :param enable_RbarDD_gridfunctions: Whether the evolution registers the
+        separate Ricci evaluation and its gridfunctions.
     :param enable_static_christoffels: If True, use static Christoffels for the
         last scheduled output not beyond the final evolution time. The option
         is disabled by default.
@@ -406,7 +421,7 @@ def register_all_diagnostics(
             CoordSystem=raytracing_coord_system,
             enable_rfm_precompute=enable_rfm_precompute,
             raytracing_data_mode=raytracing_data_mode,
-            enable_RbarDD_gridfunctions=True,
+            enable_RbarDD_gridfunctions=enable_RbarDD_gridfunctions,
             enable_static_christoffels=enable_static_christoffels,
         )
     if enable_nearest_diagnostics:

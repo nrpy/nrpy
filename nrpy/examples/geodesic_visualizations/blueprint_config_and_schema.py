@@ -1,4 +1,4 @@
-# examples/geodesic_visualizations/blueprint_config_and_schema.py
+# nrpy/examples/geodesic_visualizations/blueprint_config_and_schema.py
 """
 Field definitions and configuration for geodesic-visualization post-processing.
 

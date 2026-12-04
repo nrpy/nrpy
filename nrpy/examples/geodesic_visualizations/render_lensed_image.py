@@ -1,4 +1,4 @@
-# examples/geodesic_visualizations/render_lensed_image.py
+# nrpy/examples/geodesic_visualizations/render_lensed_image.py
 """
 Defines the static image rendering engine.
 

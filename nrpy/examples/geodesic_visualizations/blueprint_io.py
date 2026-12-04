@@ -1,8 +1,8 @@
 r"""
 Read and validate native geodesic blueprint binary files.
 
-The reader is shared by the renderer and diagnostics so the native record layout,
-tile identity, record counts, and terminal-status rules have one owner.
+The renderer and diagnostics use this reader for the binary record layout,
+tile indices, record counts, and photon termination status.
 
 Author: Dalton J. Moone
         daltonmoone **at** gmail **dot** com
@@ -106,7 +106,7 @@ def read_blueprint_header(
     filename: str, expected_tile: Optional[Tuple[int, int]] = None
 ) -> BlueprintHeader:
     """
-    Read and validate a blueprint header and exact payload length.
+    Read a blueprint header and validate the record byte count.
 
     :param filename: Native blueprint binary-file path.
     :param expected_tile: Optional expected ``(tile_x, tile_y)`` pair.
@@ -194,13 +194,13 @@ def read_puncture_records(
     except FileNotFoundError as exc:
         raise FileNotFoundError(
             f"Missing puncture blueprint '{puncture_path}'. Generate photon labels "
-            "using --puncture-diagnostics-dir before requesting puncture coloring."
+            "using --apparent-horizon-bin-path before requesting puncture coloring."
         ) from exc
     if actual_size != expected_size:
         raise ValueError(
             f"Puncture blueprint '{puncture_path}' has size {actual_size}; "
             f"expected {expected_size} bytes, ten bytes per main blueprint record. "
-            "Regenerate older puncture blueprints using --puncture-diagnostics-dir."
+            "Regenerate older puncture blueprints using --apparent-horizon-bin-path."
         )
     records: npt.NDArray[np.void] = np.memmap(
         puncture_path, dtype=cfg.PUNCTURE_RECORD_DTYPE, mode="r"
@@ -273,7 +273,7 @@ def iter_blueprint_chunks(
             expected_bytes = records_to_read * header.record_size
             raw_records = blueprint_file.read(expected_bytes)
             if len(raw_records) != expected_bytes:
-                raise ValueError(f"Blueprint '{filename}' has a truncated payload")
+                raise ValueError(f"Blueprint '{filename}' has truncated photon records")
             records = np.frombuffer(raw_records, dtype=cfg.BLUEPRINT_DTYPE)
             width_fraction = records["image_width_fraction"]
             height_fraction = records["image_height_fraction"]

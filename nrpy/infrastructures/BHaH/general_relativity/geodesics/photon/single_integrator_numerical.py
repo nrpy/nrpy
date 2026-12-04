@@ -30,40 +30,22 @@ Author: Dalton J. Moone
 
 # pylint: disable=too-many-lines
 
-import os
-import shutil
-
 import nrpy.c_function as cfc
-import nrpy.params as par
-from nrpy.equations.general_relativity.geodesics.geodesics import Geodesic_Equations
-from nrpy.helpers.generic import copy_files
 from nrpy.infrastructures.BHaH import BHaH_defines_h
-from nrpy.infrastructures.BHaH import CodeParameters as CPs
-from nrpy.infrastructures.BHaH import Makefile_helpers as Makefile
-from nrpy.infrastructures.BHaH import cmdline_input_and_parfiles
-from nrpy.infrastructures.BHaH.general_relativity.geodesics import (
-    main_single,
-    normalization_constraint,
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.geodesic_codegen import (
+    register_geodesic_escape_radius,
 )
-from nrpy.infrastructures.BHaH.general_relativity.geodesics.interpolation import (
-    numerical_interpolation,
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.interpolation.time_window_manager_numerical import (
+    register_numerical_photon_parameters,
 )
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon import (
-    calculate_ode_rhs_kernel,
-    event_detection_manager_kernel,
     find_plane_crossings_brent,
     handle_non_terminal_plane_intersection,
     handle_terminal_plane_intersection,
-    normal_observer_log_energy,
-    photon_momentum_to_normalized_kernel,
-    rkf45_finalize_and_control_kernel,
-    rkf45_stage_update,
-)
-from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.puncture_diagnostics import (
-    puncture_diagnostics,
 )
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.set_initial_conditions_kernel import (
     register_photon_batch_structs,
+    register_photon_tile_counts,
     set_initial_conditions_kernel,
 )
 
@@ -111,6 +93,7 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
     initialization selects the nonterminal plane during Brent refinement.
 
     Doctests:
+    >>> import nrpy.params as par
     >>> import os
     >>> import tempfile
     >>> from unittest.mock import patch
@@ -181,7 +164,7 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
     ...         "Numerical", "SinhCylindricalv2n2", track_synthetic_slice_usage=True
     ...     )
     ...     generated = cfc.CFunction_dict["single_integrator_numerical"].full_function
-    >>> "Synthetic temporal-stencil nodes outside [0, t_numerical_end]:" in generated
+    >>> "Synthetic temporal-stencil nodes outside the retained slice times:" in generated
     True
     >>> "used_lower_endpoint: %s, photon_request_time: %.15e" in generated
     True
@@ -228,6 +211,7 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
 
     # Register the shared batch state definitions and metric-tetrad initializer.
     register_photon_batch_structs()
+    handle_terminal_plane_intersection.register_photon_plane_validation()
     find_plane_crossings_brent.register_plane_crossing_candidates()
     find_plane_crossings_brent.register_plane_crossing_root()
     handle_non_terminal_plane_intersection.register_non_terminal_plane_crossing_result()
@@ -249,62 +233,13 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
     # counts and active tile indices so one single-ray process can reproduce
     # any batch-camera sample exactly. The defaults remain the center ray of
     # one tile. The shared initializer registers the tile indices.
-    par.register_CodeParameters(
-        "int",
-        __name__,
-        [
-            "tiles_width",
-            "tiles_height",
-        ],
-        [1, 1],
-        commondata=True,
-        add_to_parfile=True,
-    )
+    register_photon_tile_counts(add_to_parfile=True)
 
     # Step 1: Register single-photon escape and numerical-dataset parameters.
-    par.register_CodeParameters(
-        "REAL",
-        __name__,
-        ["r_escape"],
-        [150.0],
-        commondata=True,
-        add_to_parfile=True,
-    )
-    par.register_CodeParameter(
-        "char[4096]",
-        __name__,
-        "numerical_spacetime_bin_path",
-        "",
-        commondata=True,
-        add_to_parfile=True,
-        description=(
-            "Path to the validated combined numerical raytracing .bin file used by "
-            "the numerical single-photon integrator."
-        ),
-    )
-    par.register_CodeParameter(
-        "bool",
-        __name__,
-        "perform_normalization_check",
-        False,
-        commondata=True,
-        add_to_parfile=True,
-    )
-    if track_synthetic_slice_usage:
-        par.register_CodeParameter(
-            "bool",
-            __name__,
-            "perform_synthetic_slice_check",
-            False,
-            commondata=True,
-            add_to_parfile=True,
-            description=(
-                "Record first RKF45 photon request times that use synthetic "
-                "temporal-stencil nodes below t=0 or above t_numerical_end, "
-                "then print the two flags and request times after integration."
-            ),
-        )
+    register_geodesic_escape_radius()
+    register_numerical_photon_parameters(track_synthetic_slice_usage)
     trial_spatial_center_setup = r"""
+#if !NUMERICAL_INTERPOLATION_HERMITE
     NumericalSpatialStencilCenter trial_spatial_center;
     const REAL trial_cartesian[3] = {
         (REAL)f_start[1], (REAL)f_start[2], (REAL)f_start[3]};
@@ -351,9 +286,7 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
             "NULL, NULL, NULL, NULL, NULL, integration_param, h, 1,"
         )
         rhs_integration_arguments = "integration_param, h,"
-        momentum_conversion_call = (
-            "photon_momentum_to_normalized_kernel(f, metric, chunk_size);"
-        )
+        momentum_conversion_call = "photon_momentum_to_normalized_kernel(f, metric, chunk_size, BUNDLE_CAPACITY);"
         normalization_kernel_name = "normalization_constraint_photon_normalized"
         normalization_diagnostic_expression = "normalization.C - 1.0"
     else:
@@ -406,6 +339,22 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
       for (size_t node = 0; node < spatial_mask_node_count; ++node)
         trial_excluded_nodes += spatial_mask[node] != 0;
 """
+        trial_spatial_center_setup += r"""
+#else
+    const NumericalSpatialStencilCenter trial_spatial_center = {-1, -1};
+    const int trial_has_excluded_nodes = 0, trial_excluded_nodes = 0, trial_mask_phi_plane = -1;
+    const uint64_t trial_temporal_center = time_window_manager_numerical_nearest_selected_slice_for_time(
+        &numerical_window, @SAMPLING_TIME@);
+    NumericalHermiteWeights trial_time_weights;
+    uint64_t trial_first_slice = trial_temporal_center;
+    const bool trial_time_valid = temporal_hermite_interpolation_weights(
+        &numerical_window, commondata.hermite_temporal_degree, @SAMPLING_TIME@,
+        &trial_first_slice, &trial_time_weights);
+    const double trial_first_time = trial_time_valid ? numerical_window.slice_times[trial_first_slice] : NAN;
+    const double trial_last_time = trial_time_valid ? numerical_window.slice_times[
+        trial_first_slice + (trial_time_weights.count-1) * numerical_window.time_slice_stride] : NAN;
+""".replace("@SAMPLING_TIME@", mask_sampling_time)
+    trial_spatial_center_setup += "\n#endif\n"
     temporal_cap_disable = (
         "commondata.numerical_spacetime_temporal_max_delta_t = 0.0;"
         if fast_light
@@ -433,8 +382,7 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
   axial_angular_momentum_z(
       f,
       {axial_angular_momentum_metric_argument}&initial_angular_momentum,
-      chunk_size,
-      stream_idx);
+      chunk_size, BUNDLE_CAPACITY);
   const double initial_Lz = initial_angular_momentum.Lz;
   if (!isfinite(initial_Lz)) {{
     fprintf(stderr, "ERROR: initial axial angular momentum was not finite.\\n");
@@ -448,8 +396,7 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
       axial_angular_momentum_z(
           f,
           {axial_angular_momentum_metric_argument}&accepted_angular_momentum,
-          chunk_size,
-          stream_idx);
+          chunk_size, BUNDLE_CAPACITY);
       const double accepted_Lz = accepted_angular_momentum.Lz;
       if (!isfinite(accepted_Lz)) {{
         fprintf(
@@ -493,7 +440,7 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
         "accepted_mask_selection_available ? &accepted_temporal_center : NULL, "
         "accepted_mask_selection_available ? spatial_mask : NULL, "
         "accepted_mask_selection_available ? &terminal_has_excluded_nodes : NULL, "
-        + ("integration_param, h, 1," if normalized_eom else "")
+        + ("&terminal_coordinate_time, h, 1," if normalized_eom else "")
     )
     initial_temporal_cap_diagnostic = (
         "next_h_before_temporal_cap = *h;" if enable_rkf45_trial_debug else ""
@@ -525,7 +472,11 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
   if (commondata.perform_synthetic_slice_check) {
     const synthetic_slice_usage_t *usage =
         &synthetic_slice_usage_by_photon[0];
-    printf("Synthetic temporal-stencil nodes outside [0, t_numerical_end]:\n");
+#if NUMERICAL_INTERPOLATION_HERMITE
+    printf("Hermite queries beyond the retained slice times:\n");
+#else
+    printf("Synthetic temporal-stencil nodes outside the retained slice times:\n");
+#endif
     printf(
         "  used_lower_endpoint: %s, photon_request_time: %.15e\n",
         usage->used_lower_endpoint ? "true" : "false",
@@ -544,7 +495,7 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
         if normalized_eom
         else "double log_energy_bundle[1];\n"
         "      normal_observer_log_energy(\n"
-        "          f, metric, log_energy_bundle, chunk_size, stream_idx);\n"
+        "          f, metric, log_energy_bundle, chunk_size, BUNDLE_CAPACITY, stream_idx);\n"
         "      const double log_energy_measure = log_energy_bundle[0];"
     )
 
@@ -744,7 +695,7 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
           f_temp,
           metric,
           &stage_normalization,
-          chunk_size,
+          chunk_size, BUNDLE_CAPACITY,
           stream_idx);
       const double stage_norm_error =
           {stage_normalization_diagnostic_expression};
@@ -772,6 +723,24 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
           f_temp[3] * f_temp[3]);
       const double stage_time = {stage_time_expression};
       const double sample_time = {"commondata.t_start" if fast_light else "stage_time"};
+#if NUMERICAL_INTERPOLATION_HERMITE
+      uint64_t stage_first_slice;
+      NumericalHermiteWeights stage_time_weights;
+      const bool stage_time_valid = temporal_hermite_interpolation_weights(
+          &numerical_window, commondata.hermite_temporal_degree, sample_time, &stage_first_slice, &stage_time_weights);
+      const double sample_first_time = stage_time_valid ? numerical_window.slice_times[stage_first_slice] : NAN;
+      const double sample_last_time = stage_time_valid ? numerical_window.slice_times[
+          stage_first_slice + (stage_time_weights.count-1) * numerical_window.time_slice_stride] : NAN;
+      NumericalHermiteSpatialStencil stage_stencil;
+      const bool stage_stencil_valid = spatial_hermite_stencil(
+          &numerical_params, stage_cartesian, commondata.hermite_spatial_degree, &stage_stencil);
+      const int stage_rho_lower = stage_stencil_valid ? (int)(stage_stencil.first_point % numerical_params.Nxx_plus_2NGHOSTS0) : -1;
+      const int stage_z_lower = stage_stencil_valid ? (int)(stage_stencil.first_point / stage_stencil.z_stride) : -1;
+      const int stage_rho_upper = stage_stencil_valid ? stage_rho_lower + stage_stencil.rho.count - 1 : -1;
+      const int stage_z_upper = stage_stencil_valid ? stage_z_lower + stage_stencil.z.count - 1 : -1;
+      const uint64_t stage_time_center = time_window_manager_numerical_nearest_selected_slice_for_time(&numerical_window, sample_time);
+#else
+      const uint64_t stage_time_center = trial_temporal_center;
       const double first_slice_time = numerical_window.slice_times[0];
       const double final_slice_time = numerical_window.slice_times[
           time_window_manager_numerical_final_selected_slice(&numerical_window)];
@@ -785,6 +754,11 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
           time_window_manager_numerical_temporal_node_time(
               &numerical_window, trial_temporal_center,
               commondata.numerical_spacetime_temporal_interp_half_width);
+      const int stage_rho_lower = stage_indices[0] - commondata.numerical_spacetime_spatial_interp_half_width;
+      const int stage_rho_upper = stage_indices[0] + commondata.numerical_spacetime_spatial_interp_half_width;
+      const int stage_z_lower = stage_indices[2] - commondata.numerical_spacetime_spatial_interp_half_width;
+      const int stage_z_upper = stage_indices[2] + commondata.numerical_spacetime_spatial_interp_half_width;
+#endif
       const double stage_pi1_derivative =
           k_bundle[(stage - 1) * 9 + 5];
       fprintf(
@@ -811,16 +785,13 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
           stage_indices[0],
           stage_indices[1],
           stage_indices[2],
-          stage_indices[0] - commondata.numerical_spacetime_spatial_interp_half_width,
-          stage_indices[0] + commondata.numerical_spacetime_spatial_interp_half_width,
-          stage_indices[2] - commondata.numerical_spacetime_spatial_interp_half_width,
-          stage_indices[2] + commondata.numerical_spacetime_spatial_interp_half_width,
+          stage_rho_lower, stage_rho_upper, stage_z_lower, stage_z_upper,
           stage_norm_error,
           f_temp[4],
           f_temp[5],
           stage_pi1_derivative{gradient_stage_arguments},
-          (unsigned long long)trial_temporal_center,
-          numerical_window.slice_times[trial_temporal_center],
+          (unsigned long long)stage_time_center,
+          numerical_window.slice_times[stage_time_center],
           sample_first_time,
           sample_last_time,
           (double)commondata.numerical_spacetime_temporal_max_delta_t,
@@ -918,12 +889,16 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
         r_start@GRADIENT_ARGUMENTS@,
           (unsigned long long)trial_temporal_center,
           numerical_window.slice_times[trial_temporal_center],
+#if NUMERICAL_INTERPOLATION_HERMITE
+          trial_first_time, trial_last_time,
+#else
           time_window_manager_numerical_temporal_node_time(
               &numerical_window, trial_temporal_center,
               -commondata.numerical_spacetime_temporal_interp_half_width),
           time_window_manager_numerical_temporal_node_time(
               &numerical_window, trial_temporal_center,
               commondata.numerical_spacetime_temporal_interp_half_width),
+#endif
           (double)commondata.numerical_spacetime_temporal_max_delta_t,
           h_trial_before_temporal_cap, h_trial,
           (int)trial_has_excluded_nodes, trial_excluded_nodes,
@@ -1027,48 +1002,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
     }} // END IF: invalid minimum-step limit
 
 
-  const bool plane_enabled[2] = {{
-      commondata.non_terminal_plane_enabled, commondata.terminal_plane_enabled
-  }};
-  const char *plane_name[2] = {{"nonterminal", "terminal"}};
-  const double plane_normal[2][3] = {{
-      {{commondata.non_terminal_plane_normal_x, commondata.non_terminal_plane_normal_y,
-        commondata.non_terminal_plane_normal_z}},
-      {{commondata.terminal_plane_normal_x, commondata.terminal_plane_normal_y,
-        commondata.terminal_plane_normal_z}}
-  }};
-  const double plane_up[2][3] = {{
-      {{commondata.non_terminal_plane_up_x, commondata.non_terminal_plane_up_y,
-        commondata.non_terminal_plane_up_z}},
-      {{commondata.terminal_plane_up_x, commondata.terminal_plane_up_y,
-        commondata.terminal_plane_up_z}}
-  }};
-  for (int plane = 0; plane < 2; ++plane) {{
-      if (!plane_enabled[plane]) continue;
-      const double nx = plane_normal[plane][0];
-      const double ny = plane_normal[plane][1];
-      const double nz = plane_normal[plane][2];
-      const double ux = plane_up[plane][0];
-      const double uy = plane_up[plane][1];
-      const double uz = plane_up[plane][2];
-      const double normal_mag = sqrt(nx * nx + ny * ny + nz * nz);
-      const double up_mag = sqrt(ux * ux + uy * uy + uz * uz);
-      if (!isfinite(normal_mag) || !isfinite(up_mag) ||
-          normal_mag < 1.0e-2 || up_mag < 1.0e-2) {{
-          fprintf(stderr,
-              "FATAL: %s plane requires finite normal and up magnitudes >= 1e-2; normal=(%.17g, %.17g, %.17g), up=(%.17g, %.17g, %.17g).\\n",
-              plane_name[plane], nx, ny, nz, ux, uy, uz);
-          return 1;
-      }} // END IF: invalid plane vector magnitude
-      const double alignment = fabs((nx * ux + ny * uy + nz * uz) /
-                                    (normal_mag * up_mag));
-      if (!isfinite(alignment) || alignment > 0.25) {{
-          fprintf(stderr,
-              "FATAL: %s plane requires |normal dot up|/(|normal||up|) <= 0.25; value=%.17g, normal=(%.17g, %.17g, %.17g), up=(%.17g, %.17g, %.17g).\\n",
-              plane_name[plane], alignment, nx, ny, nz, ux, uy, uz);
-          return 1;
-      }} // END IF: plane vectors insufficiently perpendicular
-  }} // END LOOP: enabled plane validation
+  if (!validate_photon_event_planes(&commondata, false)) return 1;
 
   const long int num_rays = 1;
   const long int chunk_size = 1;
@@ -1103,15 +1037,15 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
   bool numerical_window_initialized = false;
   apparent_horizon_file_t horizons = {{0}};
   puncture_result_t photon_horizon = {{0, HORIZON_OUTSIDE, NAN, NAN}};
-  puncture_diagnostics_t puncture_data = puncture_load_diagnostics(
-      commondata.apparent_horizon_bin_path[0] ? "" : commondata.puncture_diagnostics_dir);
 
+#if !NUMERICAL_INTERPOLATION_HERMITE
   unsigned char *spatial_mask = NULL;
   NumericalSpatialStencilCenter accepted_spatial_center = {{0, 0}};
   uint64_t accepted_temporal_center = 0ULL;
   int accepted_mask_phi_plane = 0;
   double accepted_mask_sampling_time = commondata.t_start;
   bool accepted_mask_selection_available = false;
+#endif
   double *f = NULL;
   double *f_start = NULL;
   double *f_temp = NULL;
@@ -1203,7 +1137,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
           &numerical_window,
           commondata.numerical_spacetime_bin_path,
           &commondata,
-          commondata.numerical_spacetime_temporal_interp_half_width,
+          NUMERICAL_LAGRANGE_ARGUMENTS(commondata.numerical_spacetime_temporal_interp_half_width)
           &numerical_params) != TIME_WINDOW_MANAGER_NUMERICAL_SUCCESS) {{
     fprintf(
         stderr,
@@ -1320,6 +1254,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
   }} // END IF: initial numerical time-window mapping failed
   mapped_slot_index = initial_slot_index;
 
+#if !NUMERICAL_INTERPOLATION_HERMITE
   const size_t spatial_mask_width =
       2 * (size_t)commondata.numerical_spacetime_spatial_interp_half_width + 1;
   const size_t spatial_mask_node_count = spatial_mask_width * spatial_mask_width;
@@ -1329,11 +1264,12 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
     exit_status = EXIT_FAILURE;
     goto cleanup;
   }} // END IF: spatial mask allocation failed
+#endif
 
   // Observer interpolation uses a temporary status because failure here means
   // no photon can be initialized; it is therefore a project-level error.
   termination_type_t observer_interpolation_status = ACTIVE;
-  numerical_interpolation(
+  NUMERICAL_INTERPOLATION_CALL(NUMERICAL_INTERPOLATOR,
       &commondata,
       &numerical_params,
       &spatial_context,
@@ -1345,7 +1281,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
       metric,
       NULL,
       chunk_size,
-      stream_idx);
+      BUNDLE_CAPACITY);
 
   if (observer_interpolation_status == FAILURE_SPATIAL_INTERPOLATION ||
       observer_interpolation_status == FAILURE_TEMPORAL_INTERPOLATION) {{
@@ -1379,7 +1315,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
 
   normalization_constraint_t initial_normalization;
   {normalization_kernel_name}(
-      f, metric, &initial_normalization, chunk_size, stream_idx);
+      f, metric, &initial_normalization, chunk_size, BUNDLE_CAPACITY, stream_idx);
   const double initial_constraint_error =
       fabs(initial_normalization.C - {"1.0" if normalized_eom else "0.0"});
   if (!isfinite(initial_constraint_error) ||
@@ -1513,7 +1449,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
 
     for (int stage = 1; stage <= 6; ++stage) {{
 {gradient_stage_setup}
-      numerical_interpolation(
+      NUMERICAL_INTERPOLATION_CALL(NUMERICAL_INTERPOLATOR,
           &commondata,
           &numerical_params,
           &spatial_context,
@@ -1525,7 +1461,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
           metric,
           rhs_geometry,
           chunk_size,
-          stream_idx);
+          BUNDLE_CAPACITY);
 
 {gradient_stage_update}
       calculate_ode_rhs_kernel(
@@ -1535,7 +1471,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
           {rhs_integration_arguments}
           k_bundle,
           stage,
-          chunk_size,
+          chunk_size, BUNDLE_CAPACITY,
           stream_idx);
 {stage_debug_record}
       if (stage < 6) {{
@@ -1545,7 +1481,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
             h,
             stage,
             chunk_size,
-            f_temp,
+            f_temp, BUNDLE_CAPACITY,
             stream_idx);
       }} // END IF: skip stage-6 intermediate state update
     }} // END LOOP: for stage over RKF45 stages
@@ -1561,7 +1497,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
         integration_param,
         rejection_retries,
         consecutive_min_steps,
-        {trial_debug_call_argument}{gradient_call_argument}chunk_size,
+        {trial_debug_call_argument}{gradient_call_argument}chunk_size, BUNDLE_CAPACITY,
         stream_idx);
     rkf45_attempts++;
 {trial_debug_record}
@@ -1581,12 +1517,14 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
       }} // END LOOP: for component over accepted state
 
 {accepted_Lz_before_interpolation}
+#if !NUMERICAL_INTERPOLATION_HERMITE
       accepted_spatial_center = trial_spatial_center;
       accepted_temporal_center = trial_temporal_center;
       accepted_mask_phi_plane = trial_mask_phi_plane;
       accepted_mask_sampling_time = trial_mask_sampling_time;
       accepted_mask_selection_available = true;
-      numerical_interpolation(
+#endif
+      NUMERICAL_INTERPOLATION_CALL(NUMERICAL_INTERPOLATOR,
           &commondata,
           &numerical_params,
           &spatial_context,
@@ -1598,7 +1536,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
           metric,
           NULL,
           chunk_size,
-          stream_idx);
+          BUNDLE_CAPACITY);
 
       if (*status == FAILURE_SPATIAL_INTERPOLATION ||
           *status == FAILURE_TEMPORAL_INTERPOLATION) {{
@@ -1640,12 +1578,12 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
           &integration_param_before_step, integration_param, status,
           &on_positive_side_of_non_terminal_plane_prev,
           &on_positive_side_of_terminal_plane_prev, &plane_candidates,
-          event_chunk_index, chunk_size, stream_idx,
+          event_chunk_index, chunk_size, BUNDLE_CAPACITY, stream_idx,
           &horizons, &numerical_window, &photon_horizon, {str(fast_light).lower()});
 
       normalization_constraint_t normalization;
       {normalization_kernel_name}(
-          f, metric, &normalization, chunk_size, stream_idx);
+          f, metric, &normalization, chunk_size, BUNDLE_CAPACITY, stream_idx);
       const double trajectory_norm = {normalization_diagnostic_expression};
       if (!isfinite(trajectory_norm)) {{
         fprintf(stderr, "ERROR: accepted-state norm was not finite.\n");
@@ -1729,16 +1667,9 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
     printf("Integration stopped at the RKF45-attempt safety limit.\n");
   }} // END ELSE IF: integration reached the RKF45-attempt safety
 
-  if (horizons.bytes != NULL || puncture_data.directory[0] != '\0') {{
+  if (horizons.bytes != NULL) {{
     const double photon_time = {coordinate_time_expression};
-    const double lookup_time = fmax({horizon_lookup_time}, 0.0);
-    const double point[3] = {{f[1], f[2], f[3]}};
-    puncture_result_t horizon_result = {{PUNCTURE_UNCLASSIFIED, HORIZON_NOT_CHECKED, NAN, NAN}};
-    if (horizons.bytes != NULL) {{
-      horizon_result = photon_horizon;
-    }} else if (accepted_steps > 0) {{
-      horizon_result = puncture_classify_endpoint(&puncture_data, lookup_time, point);
-    }} // END IF: accepted endpoint available
+    const double lookup_time = {horizon_lookup_time};
     FILE *horizon_file = fopen("horizon_diagnostics.txt", "w");
     if (horizon_file == NULL) {{
       fprintf(stderr, "ERROR: cannot write horizon_diagnostics.txt.\n");
@@ -1749,8 +1680,8 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
             "# trajectory_stop_status photon_time lookup_time puncture_id horizon_status horizon_time radial_gap\n");
     fprintf(horizon_file, "%d %.17e %.17e %u %u %.17e %.17e\n",
             (int)*status, photon_time, lookup_time,
-            (unsigned)horizon_result.puncture_id, (unsigned)horizon_result.horizon_status,
-            horizon_result.horizon_time, horizon_result.radial_gap);
+            (unsigned)photon_horizon.puncture_id, (unsigned)photon_horizon.horizon_status,
+            photon_horizon.horizon_time, photon_horizon.radial_gap);
     const int horizon_write_failed = ferror(horizon_file);
     const int horizon_close_failed = fclose(horizon_file);
     if (horizon_write_failed || horizon_close_failed != 0) {{
@@ -1767,8 +1698,8 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
     printf("  Stop: %s (%d); photon t=%.15e; lookup t=%.15e\n",
            trajectory_stop_name, (int)*status, photon_time, lookup_time);
     printf("  Association: %s; horizon: %s; horizon t=%.15e; radial gap=%.15e (coordinate distance)\n",
-           horizon_names[horizon_result.puncture_id], horizon_status_names[horizon_result.horizon_status],
-           horizon_result.horizon_time, horizon_result.radial_gap);
+           horizon_names[photon_horizon.puncture_id], horizon_status_names[photon_horizon.horizon_status],
+           photon_horizon.horizon_time, photon_horizon.radial_gap);
     printf("  Wrote one final-state record to horizon_diagnostics.txt.\n");
   }} // END IF: final horizon diagnostic enabled
 
@@ -1782,7 +1713,6 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
     mapped_slot_index = -1;
     printf("Plane crossing refinement complete.\n");
     if (terminal_result.found) {{
-      terminal_result.trajectory_stop_reason = *status;
       *status = STOP_CONDITION_TERMINAL_PLANE;
     }}
 
@@ -1812,7 +1742,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
             non_terminal_result.physical_lambda,
             non_terminal_result.y_local,
             non_terminal_result.z_local);
-      }}
+      }} // END IF: write nonterminal crossing
       if (terminal_result.found) {{
         fprintf(
             plane_crossings_file,
@@ -1832,14 +1762,14 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
             terminal_result.physical_lambda,
             terminal_result.y_local,
             terminal_result.z_local);
-      }}
+      }} // END IF: write terminal crossing
       if (fclose(plane_crossings_file) != 0) {{
         fprintf(stderr, "ERROR: failed to close plane_crossings.txt.\n");
         exit_status = EXIT_FAILURE;
-      }}
+      }} // END IF: crossing file close failed
       plane_crossings_file = NULL;
-    }}
-  }}
+    }} // END ELSE: crossing file opened
+  }} // END IF: plane output requested
 
   const int final_status_index = (int)*status;
   const char *final_status_name =
@@ -1861,14 +1791,23 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
   // 6. OPTIONAL TERMINAL NORMALIZATION CHECK
   //==========================================
   if (commondata.perform_normalization_check) {{
+#if NUMERICAL_INTERPOLATION_HERMITE
+    const double *terminal_state = terminal_result.found ? terminal_result.state : f;
+    const double terminal_coordinate_time = terminal_result.found
+        ? terminal_result.coordinate_time : {coordinate_time_expression};
+    const int terminal_slot_index = {"initial_slot_index" if fast_light else "slot_get_index(&tsm, fmax(terminal_coordinate_time, commondata.slot_manager_t_min))"};
+#else
+    const double *terminal_state = f;
     const double terminal_coordinate_time = {coordinate_time_expression};
     const int terminal_slot_index = {terminal_geometry_slot_index};
+#endif
     if (terminal_slot_index < 0) {{
       printf(
           "Terminal normalization skipped: t=%.15e is outside the numerical "
           "slot range.\n",
           terminal_coordinate_time);
-    }} else {{
+    }} // END IF: terminal slot unavailable
+    else {{
       bool terminal_normalization_ready = true;
       if (terminal_slot_index != mapped_slot_index) {{
         if (time_window_manager_numerical_mmap_for_slot(
@@ -1884,6 +1823,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
       }} // END IF: terminal state changed slot
 
       if (terminal_normalization_ready) {{
+#if !NUMERICAL_INTERPOLATION_HERMITE
         bool terminal_has_excluded_nodes = false;
         if (accepted_mask_selection_available &&
             time_window_manager_numerical_build_spatial_mask(
@@ -1895,23 +1835,24 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
           printf("Terminal normalization skipped: cannot reconstruct the accepted spatial mask.\n");
           terminal_normalization_ready = false;
         }} // END IF: accepted mask reconstruction failed
+#endif
         if (terminal_normalization_ready) {{
         // A separate status prevents this optional diagnostic from replacing
         // the physical termination status established by the evolution.
         termination_type_t terminal_interpolation_status = ACTIVE;
-        numerical_interpolation(
+        NUMERICAL_INTERPOLATION_CALL(NUMERICAL_INTERPOLATOR,
             &commondata,
             &numerical_params,
             &spatial_context,
             &numerical_window,
-            f,
+            terminal_state,
             &terminal_interpolation_status,
             {terminal_metric_interpolation_arguments}
             {synthetic_slice_usage_null_arguments}
             metric,
             NULL,
             chunk_size,
-            stream_idx);
+            BUNDLE_CAPACITY);
 
         if (terminal_interpolation_status == FAILURE_SPATIAL_INTERPOLATION ||
             terminal_interpolation_status == FAILURE_TEMPORAL_INTERPOLATION) {{
@@ -1919,16 +1860,18 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
               "Terminal normalization skipped: interpolation failed with "
               "status %d.\n",
               (int)terminal_interpolation_status);
-        }} else {{
+        }} // END IF: terminal metric interpolation failed
+        else {{
           normalization_constraint_t normalization;
           {normalization_kernel_name}(
-              f, metric, &normalization, chunk_size, stream_idx);
+              terminal_state, metric, &normalization, chunk_size, BUNDLE_CAPACITY, stream_idx);
           const double normalization_deviation =
               {normalization_diagnostic_expression};
           if (!isfinite(normalization_deviation)) {{
             printf(
                 "Terminal normalization skipped: deviation was not finite.\n");
-          }} else {{
+          }} // END IF: deviation nonfinite
+          else {{
             printf(
               "Trajectory-stop signed normalization deviation: %.15e\n",
                 normalization_deviation);
@@ -1941,7 +1884,6 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
 
   cleanup:
   apparent_horizons_close(&horizons);
-  puncture_free_diagnostics(&puncture_data);
 {synthetic_slice_usage_report}
 {trial_debug_cleanup}
 {stage_debug_cleanup}
@@ -1955,7 +1897,9 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
     slot_manager_free(&tsm);
 
   BHAH_FREE(f);
+#if !NUMERICAL_INTERPOLATION_HERMITE
   BHAH_FREE(spatial_mask);
+#endif
   BHAH_FREE(f_start);
   BHAH_FREE(f_temp);
   BHAH_FREE(metric);
@@ -1972,7 +1916,6 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
 
     cfc.register_CFunction(
         includes=includes,
-        prefunc=puncture_diagnostics(include_batch_writer=False),
         desc=desc,
         cfunc_type=cfunc_type,
         name=name,
@@ -1982,172 +1925,10 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
 
 
 if __name__ == "__main__":
-    # Step 1: Select the CPU/OpenMP BHaH backend.
-    par.set_parval_from_str("Infrastructure", "BHaH")
-    par.set_parval_from_str("parallelization", "openmp")
+    import doctest
+    import sys
 
-    # Step 2: Select the project, numerical dataset, and equation convention.
-    PROJECT_NAME = "single_integrator_numerical"
-    project_dir = os.path.abspath(os.path.join("project", PROJECT_NAME))
-    parfile_path = os.path.join(project_dir, f"{PROJECT_NAME}.par")
-
-    SPACETIME = "KerrSchild_Cartesian"
-    PARTICLE = "photon"
-    DATASET_COORD_SYSTEM = "SinhCylindricalv2n2"
-    INTERPOLATION_METHOD = "g4DD"
-    NORMALIZED_EOM = False
-    rhs_uses_metric_derivatives = INTERPOLATION_METHOD != "GammaUDD"
-    GEO_KEY = f"{SPACETIME}_{PARTICLE}"
-
-    # Step 3: Recreate the generated project directory.
-    shutil.rmtree(project_dir, ignore_errors=True)
-    os.makedirs(project_dir, exist_ok=True)
-
-    # Step 4: Acquire the photon equations used by the shared RKF45 RHS kernel.
-    print(f"Acquiring symbolic data for {GEO_KEY}...")
-    geodesic_data = Geodesic_Equations[GEO_KEY]
-
-    # Step 5: Register the numerical interpolation and shared RKF45 pipeline.
-    print("Registering numerical single-photon kernels...")
-    if rhs_uses_metric_derivatives:
-        geodesic_rhs = (
-            geodesic_data.geodesic_eom_rhs_photon_normalized()
-            if NORMALIZED_EOM
-            else geodesic_data.geodesic_eom_rhs_photon()
-        )
-    else:
-        geodesic_rhs = (
-            geodesic_data.geodesic_eom_rhs_photon_normalized_christoffel()
-            if NORMALIZED_EOM
-            else geodesic_data.geodesic_eom_rhs_photon_christoffel()
-        )
-
-    u_expr, PiD_exprs = geodesic_data.photon_momentum_to_normalized_quantities()
-    if NORMALIZED_EOM:
-        photon_momentum_to_normalized_kernel.photon_momentum_to_normalized_kernel(
-            u_expr, PiD_exprs
-        )
-    else:
-        normal_observer_log_energy.normal_observer_log_energy(u_expr)
-
-    normalization_constraint.normalization_constraint(
-        geodesic_data.norm_constraint_expr, PARTICLE
-    )
-    numerical_interpolation.register_CFunction_numerical_interpolation(
-        DATASET_COORD_SYSTEM,
-        interpolation_method=INTERPOLATION_METHOD,
-        enable_simd=False,
-        project_dir=project_dir,
-        normalized_eom=NORMALIZED_EOM,
-        skip_non_active_status=True,
-    )
-    calculate_ode_rhs_kernel.calculate_ode_rhs_kernel(
-        geodesic_rhs,
-        geodesic_data.xx,
-        rhs_uses_metric_derivatives=rhs_uses_metric_derivatives,
-        normalized_eom=NORMALIZED_EOM,
-    )
-    rkf45_stage_update.rkf45_stage_update()
-    find_plane_crossings_brent.plane_crossing_brent_refine_candidate(
-        normalized_eom=NORMALIZED_EOM
-    )
-    handle_terminal_plane_intersection.handle_terminal_plane_intersection(
-        normalized_eom=NORMALIZED_EOM
-    )
-    handle_non_terminal_plane_intersection.handle_non_terminal_plane_intersection(
-        normalized_eom=NORMALIZED_EOM
-    )
-    event_detection_manager_kernel.event_detection_manager_kernel(
-        normalized_eom=NORMALIZED_EOM,
-    )
-    find_plane_crossings_brent.find_plane_crossings_brent(normalized_eom=NORMALIZED_EOM)
-    rkf45_finalize_and_control_kernel.rkf45_finalize_and_control_kernel(
-        enable_numerical_time_window_step_cap=True,
-        normalized_eom=NORMALIZED_EOM,
-        retry_interpolation_failures=True,
-    )
-    single_integrator_numerical(
-        SPACETIME,
-        DATASET_COORD_SYSTEM,
-        interpolation_method=INTERPOLATION_METHOD,
-        normalized_eom=NORMALIZED_EOM,
-    )
-    main_single.main_single("single_integrator_numerical")
-
-    # Step 7: Generate parameter headers, the default parfile, and CPU definitions.
-    print("Generating headers, parameter handling, and Makefile...")
-    CPs.write_CodeParameters_h_files(set_commondata_only=True, project_dir=project_dir)
-    CPs.register_CFunctions_params_commondata_struct_set_to_default()
-    cmdline_input_and_parfiles.generate_default_parfile(
-        project_dir=project_dir, project_name=PROJECT_NAME
-    )
-    cmdline_input_and_parfiles.register_CFunction_cmdline_input_and_parfile_parser(
-        project_name=PROJECT_NAME,
-        cmdline_inputs=[
-            "tiles_width",
-            "tiles_height",
-            "tile_index_width",
-            "tile_index_height",
-        ],
-    )
-
-    # Shared RKF45 kernels retain architecture-neutral intrinsic names. These
-    # scalar definitions execute entirely on the CPU and require no GPU runtime.
-    cpu_scalar_intrinsics = {
-        "ReadCUDA(ptr)": "#define ReadCUDA(ptr) (*(ptr))\n",
-        "WriteCUDA(ptr, val)": "#define WriteCUDA(ptr, val) (*(ptr) = (val))\n",
-        "MulCUDA(a, b)": "#define MulCUDA(a, b) ((a) * (b))\n",
-        "DivCUDA(a, b)": "#define DivCUDA(a, b) ((a) / (b))\n",
-        "AddCUDA(a, b)": "#define AddCUDA(a, b) ((a) + (b))\n",
-        "FusedMulAddCUDA(a, b, c)": (
-            "#define FusedMulAddCUDA(a, b, c) ((a) * (b) + (c))\n"
-        ),
-        "AbsCUDA(val)": "#define AbsCUDA(val) fabs(val)\n",
-        "SqrtCUDA(val)": "#define SqrtCUDA(val) sqrt(val)\n",
-        "PowCUDA(a, b)": "#define PowCUDA(a, b) pow(a, b)\n",
-        "BHAH_HD_FUNC": "#define BHAH_HD_FUNC\n",
-        "BHAH_HD_INLINE": "#define BHAH_HD_INLINE static inline\n",
-        "BHAH_WARP_ATOMIC_ADD(ptr, val)": (
-            "#define BHAH_WARP_ATOMIC_ADD(ptr, val) "
-            '_Pragma("omp atomic") *(ptr) += (val)\n'
-        ),
-        "GLOBAL_COMMONDATA_EXTERN": (
-            "// CPU execution passes commondata explicitly.\n"
-        ),
-        "BHAH_DEVICE_SYNC()": "#define BHAH_DEVICE_SYNC() do {} while (0)\n",
-    }
-    BHaH_defines_h.output_BHaH_defines_h(
-        project_dir=project_dir,
-        enable_rfm_precompute=False,
-        supplemental_defines_dict=cpu_scalar_intrinsics,
-    )
-
-    Makefile.output_CFunctions_function_prototypes_and_construct_Makefile(
-        project_dir=project_dir,
-        project_name=PROJECT_NAME,
-        exec_or_library_name=PROJECT_NAME,
-        compiler_opt_option="fast",
-        addl_CFLAGS=[
-            "-fopenmp",
-            "-O3",
-            "-DDEBUG",
-            "-Wno-stringop-truncation",
-        ],
-        addl_libraries=["-lm"],
-        CC="gcc",
-        src_code_file_ext="c",
-    )
-
-    # Step 8: Copy the packaged trajectory visualizer.
-    copy_files(
-        package="nrpy.examples.geodesic_visualizations",
-        filenames_list=["visualize_trajectory.py"],
-        project_dir=project_dir,
-        subdirectory="",
-    )
-
-    print(f"Finished generating {project_dir}.")
-    print(f"Set numerical_spacetime_bin_path in {parfile_path} before running.")
-    print(f"Build with: cd {project_dir} && make")
-    print(f"Run with: ./{PROJECT_NAME} {PROJECT_NAME}.par")
-    print("Accepted trajectory samples will be written to trajectory.txt.")
+    results = doctest.testmod()
+    if results.failed:
+        print(f"Doctest failed: {results.failed} of {results.attempted} test(s)")
+        sys.exit(1)

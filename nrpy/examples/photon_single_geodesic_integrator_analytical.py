@@ -20,7 +20,6 @@ import math
 import os
 import shutil
 
-import nrpy.c_function as cfc
 import nrpy.params as par
 from nrpy.equations.general_relativity.geodesics.analytic_spacetimes import (
     Analytic_Spacetimes,
@@ -39,6 +38,9 @@ from nrpy.infrastructures.BHaH.general_relativity.geodesics import (
     main_single,
     normalization_constraint,
 )
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.geodesic_codegen import (
+    geodesic_openmp_defines,
+)
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon import (
     calculate_ode_rhs_kernel,
     event_detection_manager_kernel,
@@ -47,7 +49,6 @@ from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon import (
     handle_terminal_plane_intersection,
     interpolation_kernel,
     normal_observer_log_energy,
-    normalization_constraint_photon_normalized,
     photon_momentum_to_normalized_kernel,
     rkf45_finalize_and_control_kernel,
     rkf45_stage_update,
@@ -366,8 +367,10 @@ if __name__ == "__main__":
     connections.connections(geodesic_data.Gamma4UDD, SPACETIME, PARTICLE)
     u_expr, PiD_exprs = geodesic_data.photon_momentum_to_normalized_quantities()
     if normalized_eom:
-        normalization_constraint_photon_normalized.normalization_constraint_photon_normalized(
-            geodesic_data.normalization_constraint_photon_normalized()
+        normalization_constraint.normalization_constraint(
+            geodesic_data.normalization_constraint_photon_normalized(),
+            PARTICLE,
+            normalized_eom=True,
         )
         photon_momentum_to_normalized_kernel.photon_momentum_to_normalized_kernel(
             u_expr, PiD_exprs
@@ -427,16 +430,6 @@ if __name__ == "__main__":
         enable_rkf45_trial_debug=args.enable_rkf45_trial_debug,
     )
     main_single.main_single("single_integrator_analytical")
-
-    # Step 5.b: Remove helper registrations emitted only through other kernels.
-    # The generated main() calls the metric and connection logic through shared
-    # kernels, so emitting standalone wrappers here would add redundant source
-    # files and prototypes.
-    for internal_func in [
-        f"g4DD_metric_{SPACETIME}",
-        f"connections_{SPACETIME}",
-    ]:
-        cfc.CFunction_dict.pop(internal_func, None)
 
     # Step 6: Set relevant CodeParameter defaults.
     par.adjust_CodeParam_default("rkf45_absolute_error_tolerance", 1e-17)
@@ -603,33 +596,7 @@ if __name__ == "__main__":
 
     # BHAH_MALLOC expects an assignable lvalue, so keep direct forwarding in
     # these CPU-only macro definitions.
-    cpu_macros = {
-        "ReadCUDA(ptr)": "#define ReadCUDA(ptr) (*(ptr))\n",
-        "WriteCUDA(ptr, val)": "#define WriteCUDA(ptr, val) (*(ptr) = (val))\n",
-        "BHAH_MALLOC_DEVICE(a, sz)": (
-            "#define BHAH_MALLOC_DEVICE(a, sz) BHAH_MALLOC(a, sz)\n"
-        ),
-        "BHAH_FREE_DEVICE(a)": "#define BHAH_FREE_DEVICE(a) BHAH_FREE(a)\n",
-        "MulCUDA(a, b)": "#define MulCUDA(a, b) ((a) * (b))\n",
-        "DivCUDA(a, b)": "#define DivCUDA(a, b) ((a) / (b))\n",
-        "AddCUDA(a, b)": "#define AddCUDA(a, b) ((a) + (b))\n",
-        "FusedMulAddCUDA(a, b, c)": (
-            "#define FusedMulAddCUDA(a, b, c) ((a) * (b) + (c))\n"
-        ),
-        "AbsCUDA(val)": "#define AbsCUDA(val) fabs(val)\n",
-        "SqrtCUDA(val)": "#define SqrtCUDA(val) sqrt(val)\n",
-        "PowCUDA(a, b)": "#define PowCUDA(a, b) pow(a, b)\n",
-        "BHAH_HD_FUNC": "#define BHAH_HD_FUNC\n",
-        "BHAH_HD_INLINE": "#define BHAH_HD_INLINE static inline\n",
-        "BHAH_WARP_ATOMIC_ADD(ptr, val)": (
-            "#define BHAH_WARP_ATOMIC_ADD(ptr, val) "
-            '_Pragma("omp atomic") *(ptr) += (val)\n'
-        ),
-        "GLOBAL_COMMONDATA_EXTERN": (
-            "// Commondata is passed by reference in this OpenMP example.\n"
-        ),
-        "BHAH_DEVICE_SYNC()": "#define BHAH_DEVICE_SYNC() do {} while(0)\n",
-    }
+    cpu_macros = geodesic_openmp_defines()
 
     BHaH_defines_h.output_BHaH_defines_h(
         project_dir=project_dir,

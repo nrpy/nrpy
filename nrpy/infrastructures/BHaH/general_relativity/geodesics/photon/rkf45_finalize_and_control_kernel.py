@@ -193,8 +193,9 @@ def rkf45_finalize_and_control_kernel(
     ...     "} "
     ...     "WriteCUDA(&d_consecutive_min_steps[i], min_steps);"
     ... )
-    >>> import re
-    >>> code_without_comments = re.sub(r"//[^\n]*", "", generated)
+    >>> code_without_comments = "\n".join(
+    ...     line.split("//", 1)[0] for line in generated.splitlines()
+    ... )
     >>> assert "".join(counter_update.split()) in "".join(code_without_comments.split())
     >>> assert generated.index("WriteCUDA(&d_consecutive_min_steps[i], min_steps)") < generated.index("const termination_type_t incoming_status")
     >>> limit = par.glb_code_params_dict["rkf45_max_consecutive_min_steps"]
@@ -211,7 +212,9 @@ def rkf45_finalize_and_control_kernel(
     ...                 normalized_eom=normalized, retry_interpolation_failures=True
     ...             )
     ...             code = cfc.CFunction_dict["rkf45_finalize_and_control"].full_function
-    ...             code = re.sub(r"//[^\n]*", "", code).replace("d_commondata.", "commondata->")
+    ...             code = "\n".join(
+    ...                 line.split("//", 1)[0] for line in code.splitlines()
+    ...             ).replace("d_commondata.", "commondata->")
     ...             assert "".join(counter_update.split()) in "".join(code.split())
     ...             assert code.index("WriteCUDA(&d_consecutive_min_steps[i], min_steps)") < code.index("const termination_type_t incoming_status")
     >>> par.set_parval_from_str("parallelization", saved_parallelization)
@@ -239,9 +242,12 @@ def rkf45_finalize_and_control_kernel(
     ...     rkf45_finalize_and_control_kernel(
     ...         enable_metric_gradient_tolerances=True, enable_rkf45_trial_debug=True
     ...     )
-    >>> diagnostic_fields = set(re.findall(
-    ...     r"double (\w+);", par.glb_extras_dict["BHaH_defines"]["rkf45_trial_debug"]
-    ... ))
+    >>> diagnostic_fields = {
+    ...     tokens[1][:-1]
+    ...     for line in par.glb_extras_dict["BHaH_defines"]["rkf45_trial_debug"].splitlines()
+    ...     for tokens in [line.split("//", 1)[0].split()]
+    ...     if len(tokens) == 2 and tokens[0] == "double" and tokens[1].endswith(";")
+    ... }
     >>> {"trial_gradient_max", "q", "tol_scale", "atol_effective", "rtol_effective"} <= diagnostic_fields
     True
     """
@@ -490,6 +496,8 @@ def rkf45_finalize_and_control_kernel(
         arg_dict_host["d_trial_gradient_max"] = "const double *restrict"
     arg_dict_cuda["chunk_size"] = "const long int"
     arg_dict_host["chunk_size"] = "const long int"
+    arg_dict_cuda["bundle_stride"] = "const long int"
+    arg_dict_host["bundle_stride"] = "const long int"
     # Pass commondata explicitly when not using CUDA's global memory
     if parallelization != "cuda":
         arg_dict_cuda["commondata"] = "const commondata_struct *restrict"
@@ -563,8 +571,7 @@ def rkf45_finalize_and_control_kernel(
 """
     else:
         interpolation_failure_handling = rf"""
-    // Interpolation failures terminate only their owning photon. Preserve the
-    // last accepted state and the owning interpolation-failure classification.
+    // Stop the affected photon at its last accepted state and record which interpolation failed.
     const termination_type_t incoming_status = d_status[i];
     if (incoming_status == FAILURE_SPATIAL_INTERPOLATION ||
         incoming_status == FAILURE_TEMPORAL_INTERPOLATION) {{
@@ -639,7 +646,7 @@ def rkf45_finalize_and_control_kernel(
         "@INTERPOLATION_TEMPORAL_CAP@",
         (
             """h_retry = rkf45_cap_numerical_step(
-            commondata, h_retry, ReadCUDA(&d_f_start[4 * BUNDLE_CAPACITY + i]),
+            commondata, h_retry, ReadCUDA(&d_f_start[4 * bundle_stride + i]),
             &d_status[i]);"""
             if enable_numerical_time_window_step_cap
             else ""
@@ -880,9 +887,9 @@ static inline int rkf45_checked_floor_to_long(
     // MACRO DEFINITIONS FOR BUNDLE ACCESS
     //==========================================
     // IDX_F maps a component to the flattened state bundle using SoA layout.
-    #define IDX_F(c, ray_id) ((c) * BUNDLE_CAPACITY + (ray_id))
+    #define IDX_F(c, ray_id) ((c) * bundle_stride + (ray_id))
     // IDX_K maps a component to the flattened derivative bundle.
-    #define IDX_K(s, c, ray_id) ((s) * 9 * BUNDLE_CAPACITY + (c) * BUNDLE_CAPACITY + (ray_id))
+    #define IDX_K(s, c, ray_id) ((s) * 9 * bundle_stride + (c) * bundle_stride + (ray_id))
 
     //==========================================
     // PARAMETER LOAD
@@ -1096,6 +1103,7 @@ static inline int rkf45_checked_floor_to_long(
     @param[in,out] d_consecutive_min_steps Consecutive minimum-size attempts; zero when disabled.
 {trial_debug_desc}{gradient_desc}
     @param chunk_size The number of rays in the current bundle.
+    @param bundle_stride Distance between successive bundle components.
     @param stream_idx CUDA stream identifier when CUDA is enabled.
 
     @note When numerical-spacetime support requests the optional accepted-step
@@ -1129,7 +1137,7 @@ static inline int rkf45_checked_floor_to_long(
         "int *restrict d_consecutive_min_steps, "
         + trial_debug_param
         + gradient_param
-        + "const long int chunk_size, "
+        + "const long int chunk_size, const long int bundle_stride, "
         + "const int stream_idx"
     )
 

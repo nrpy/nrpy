@@ -18,8 +18,8 @@ coordinates in ``plane_crossings.txt``.
 
 With ``--fast-light``, geometry is sampled at ``t_start`` throughout propagation,
 retaining dynamical temporal derivatives while photon times continue advancing.
-With ``--puncture-diagnostics-dir``, the final accepted state is compared
-with saved apparent horizons and reported in ``horizon_diagnostics.txt``.
+With ``--apparent-horizon-bin-path``, the photon stops inside a saved apparent
+horizon and the latest horizon check is written to ``horizon_diagnostics.txt``.
 
 Author: Dalton J. Moone
         daltonmoone **at** gmail **dot** com
@@ -30,6 +30,7 @@ import math
 import os
 import shutil
 import sys
+from pathlib import Path
 
 import sympy as sp
 
@@ -44,10 +45,12 @@ from nrpy.infrastructures.BHaH.general_relativity.geodesics import (
     main_single,
     normalization_constraint,
 )
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.geodesic_codegen import (
+    geodesic_openmp_defines,
+)
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.interpolation import (
-    azimuthal_symmetry_spatial_lagrange_interpolation,
-    numerical_interpolation,
-    temporal_lagrange_interpolation,
+    numerical_interpolation_hermite,
+    numerical_interpolation_lagrange,
     time_window_manager_numerical,
 )
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon import (
@@ -58,12 +61,14 @@ from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon import (
     handle_non_terminal_plane_intersection,
     handle_terminal_plane_intersection,
     normal_observer_log_energy,
-    normalization_constraint_photon_normalized,
     photon_momentum_to_normalized_kernel,
     rkf45_finalize_and_control_kernel,
     rkf45_stage_update,
     set_initial_conditions_kernel,
     single_integrator_numerical,
+)
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.raytracing_example_helper import (
+    add_numerical_photon_interpolation_cli,
 )
 
 
@@ -80,11 +85,10 @@ def _require(condition: bool, message: str) -> None:
 
 
 SUPPORTED_NUMERICAL_COORDINATE_SYSTEMS = ("SinhCylindricalv2n2",)
-SUPPORTED_INTERPOLATION_METHODS = ("g4DD", "g4DD_d0", "GammaUDD")
 
 
 if __name__ == "__main__":
-    # Step 1: Configure command-line arguments for the generation pipeline.
+    # Step 1: Configure command-line arguments for project generation.
     arg_parser = argparse.ArgumentParser(
         description=(
             "Generate a standalone numerical-spacetime photon geodesic "
@@ -96,15 +100,15 @@ if __name__ == "__main__":
             "--raytracing-data-mode g4DD --raytracing-coord-system "
             "SinhCylindricalv2n2 --raytracing-Nxx 72 2 12 "
             "--raytracing-domain 7.5 0.25 0.4 0.0625 0.0625\n\n"
-            "Then run the generated raytracing-data pipeline and invoke:\n"
+            "Then run the generated raytracing export script and invoke:\n"
             "python3 photon_single_geodesic_integrator_numerical.py "
-            "--bin-name two_blackholes_collide_7p5_7p5_0p25_z1_0p5_z2_neg0p5_"
-            "M1_0p5_M2_0p5_SinhCylindricalv2n2_sinhwrho_0p25_sinhwz_0p4_"
-            "rho-slope_0p0625_z-slope_0p0625_72_2_12_g4DD.bin "
+            "--bin-name two_blackholes_collide_z1_0p5_z2_neg0p5_M1_0p5_M2_0p5_"
+            "tf_7p5_dt_0p25_SinhCylindricalv2n2_domain_7p5_0p25_0p4_0p0625_"
+            "0p0625_72_2_12_g4DD.bin "
             "--coord-system-numerical SinhCylindricalv2n2 "
             "--domain 7.5 0.25 0.4 0.0625 0.0625 "
             "--t-numerical-end 7.5 --dt-spacetime-data 0.25 --t-start 6.0 "
-            "--eom normalized --interpolation-method g4DD "
+            "--eom normalized --interpolation-family lagrange --interpolation-method g4DD "
             "--observer-position 5 0 0 --observer-look-forward -1 0 0 "
             "--observer-up 0 0 1 --observer-fov 1 1 --escape-radius 7"
         ),
@@ -125,20 +129,10 @@ if __name__ == "__main__":
         default="project",
         help="Parent directory for the generated C project.",
     )
-    horizon_input = arg_parser.add_mutually_exclusive_group()
-    horizon_input.add_argument(
+    arg_parser.add_argument(
         "--apparent-horizon-bin-path",
         default="",
         help="Combined apparent-horizon file. Stops the photon at an accepted point inside a horizon.",
-    )
-    horizon_input.add_argument(
-        "--puncture-diagnostics-dir",
-        default="",
-        help=(
-            "Directory containing BHaHAHA_diagnostics.ah1.gp, .ah2.gp, .ah3.gp "
-            "and their h.tNNNNNNN.ahH.gp surfaces. Enables an apparent-horizon "
-            "check and radial-gap diagnostic for the final accepted state."
-        ),
     )
     arg_parser.add_argument(
         "--coord-system-numerical",
@@ -292,12 +286,7 @@ if __name__ == "__main__":
         required=True,
         help="""Photon equations of motion: direct affine-parameter geodesics or normalized coordinate-time evolution.""",
     )
-    arg_parser.add_argument(
-        "--interpolation-method",
-        choices=SUPPORTED_INTERPOLATION_METHODS,
-        required=True,
-        help="""Numerical spacetime payload and interpolation method.""",
-    )
+    add_numerical_photon_interpolation_cli(arg_parser)
     arg_parser.add_argument(
         "--fast-light",
         action="store_true",
@@ -380,45 +369,6 @@ if __name__ == "__main__":
         metavar="VALUE",
         help="Normalized-EOM RKF45 log-energy tolerance; invalid in direct mode.",
     )
-    arg_parser.add_argument(
-        "--spatial-mask-threshold",
-        type=float,
-        default=10.0,
-        metavar="FACTOR",
-        help=(
-            "Exclude spatial nodes whose spatial-metric norm exceeds FACTOR times "
-            "the median neighboring norm; must be finite and greater than 1; default: 10."
-        ),
-    )
-    arg_parser.add_argument(
-        "--interpolation-half-widths",
-        nargs=2,
-        type=int,
-        metavar=("SPATIAL", "TEMPORAL"),
-        help="Numerical spatial and temporal interpolation half widths.",
-    )
-    arg_parser.add_argument(
-        "--time-window-slot-parameters",
-        nargs=2,
-        type=float,
-        metavar=("T_MIN", "DELTA_T"),
-        help="Numerical time-window slot-manager lower time and slot width.",
-    )
-    arg_parser.add_argument(
-        "--time-window-max-delta-t",
-        type=float,
-        metavar="DELTA_T",
-        help=(
-            "Backward coordinate-time lookahead below the current time-slot "
-            "boundary; use --rkf45-step-range to bound step magnitudes."
-        ),
-    )
-    arg_parser.add_argument(
-        "--time-slice-stride",
-        type=int,
-        metavar="N",
-        help="Retained numerical-spacetime time-slice stride.",
-    )
     trial_debug_group = arg_parser.add_mutually_exclusive_group()
     trial_debug_group.add_argument(
         "--enable-rkf45-trial-debug",
@@ -454,20 +404,6 @@ if __name__ == "__main__":
                 f"Cannot read apparent-horizon file '{apparent_horizon_bin_path}'."
             )
 
-    puncture_diagnostics_dir = ""
-    if args.puncture_diagnostics_dir:
-        puncture_diagnostics_dir = os.path.abspath(args.puncture_diagnostics_dir)
-        for horizon in (1, 2, 3):
-            diagnostic_path = os.path.join(
-                puncture_diagnostics_dir, f"BHaHAHA_diagnostics.ah{horizon}.gp"
-            )
-            if not os.path.isfile(diagnostic_path) or not os.access(
-                diagnostic_path, os.R_OK
-            ):
-                arg_parser.error(
-                    f"Cannot read puncture diagnostic file '{diagnostic_path}'."
-                )
-
     image_plane_crop_enabled = args.a_range is not None or args.b_range is not None
     a_range = args.a_range if args.a_range is not None else [0.0, 1.0]
     b_range = args.b_range if args.b_range is not None else [0.0, 1.0]
@@ -481,13 +417,15 @@ if __name__ == "__main__":
     normalized_eom = args.eom == "normalized"
     axisymmetric_about_z = args.axisymmetric_about_z
     interpolation_method = args.interpolation_method
+    hermite = args.interpolation_family == "hermite"
     rhs_uses_metric_derivatives = interpolation_method != "GammaUDD"
 
-    _require(
-        math.isfinite(args.spatial_mask_threshold)
-        and args.spatial_mask_threshold > 1.0,
-        "--spatial-mask-threshold must be finite and greater than 1.",
-    )
+    if not hermite:
+        _require(
+            math.isfinite(args.spatial_mask_threshold)
+            and args.spatial_mask_threshold > 1.0,
+            "--spatial-mask-threshold must be finite and greater than 1.",
+        )
     for option, value in (
         ("--l-sense", args.l_sense),
         ("--tol-scale-min", args.tol_scale_min),
@@ -576,7 +514,7 @@ if __name__ == "__main__":
     temporal_margin = (
         (temporal_half_width + 1) * time_slice_stride * args.dt_spacetime_data
     )
-    if args.t_start + temporal_margin > args.t_numerical_end:
+    if not hermite and args.t_start + temporal_margin > args.t_numerical_end:
         print(
             "WARNING: t-start is most likely too close to the numerical "
             "spacetime t_final for centered temporal interpolation using only "
@@ -650,26 +588,23 @@ if __name__ == "__main__":
 
     # Step 4: Build generic symbolic photon data for numerical evolution.
     print(f" -> Assembling symbolic data for {GEO_KEY}...")
-    # Step 4.a: Bypass __init__ because these symbolic helper methods build
-    # placeholder-based expressions and do not require spacetime-specific state.
-    generic_geodesic_equations = geo.GeodesicEquations.__new__(geo.GeodesicEquations)
     coordinate_symbols = list(sp.symbols("t x y z", real=True))
     if rhs_uses_metric_derivatives:
         geodesic_rhs = (
-            generic_geodesic_equations.geodesic_eom_rhs_photon_normalized()
+            geo.GeodesicEquations.geodesic_eom_rhs_photon_normalized()
             if normalized_eom
-            else generic_geodesic_equations.geodesic_eom_rhs_photon()
+            else geo.GeodesicEquations.geodesic_eom_rhs_photon()
         )
     else:
         geodesic_rhs = (
-            generic_geodesic_equations.geodesic_eom_rhs_photon_normalized_christoffel()
+            geo.GeodesicEquations.geodesic_eom_rhs_photon_normalized_christoffel()
             if normalized_eom
-            else generic_geodesic_equations.geodesic_eom_rhs_photon_christoffel()
+            else geo.GeodesicEquations.geodesic_eom_rhs_photon_christoffel()
         )
     normalization_constraint_expr = (
-        generic_geodesic_equations.normalization_constraint_photon_normalized()
+        geo.GeodesicEquations.normalization_constraint_photon_normalized()
         if normalized_eom
-        else generic_geodesic_equations.normalization_constraint()
+        else geo.GeodesicEquations.normalization_constraint()
     )
     # Step 5: Register C functions in split-pipeline order.
     print(" -> Registering C functions and local CodeParameters...")
@@ -689,43 +624,35 @@ if __name__ == "__main__":
         normal_observer_log_energy.normal_observer_log_energy(u_expr)
 
     # Step 5.b: Register normalization diagnostics.
-    if normalized_eom:
-        normalization_constraint_photon_normalized.normalization_constraint_photon_normalized(
-            normalization_constraint_expr
-        )
-    else:
-        normalization_constraint.normalization_constraint(
-            normalization_constraint_expr, PARTICLE
-        )
+    normalization_constraint.normalization_constraint(
+        normalization_constraint_expr, PARTICLE, normalized_eom=normalized_eom
+    )
     if axisymmetric_about_z and args.enable_rkf45_trial_debug:
         axial_angular_momentum.axial_angular_momentum(normalized_eom=normalized_eom)
 
-    # Step 5.c: Register numerical interpolation helpers.
-    register_azimuthal_interp = (
-        azimuthal_symmetry_spatial_lagrange_interpolation.register_CFunction_azimuthal_symmetry_spatial_lagrange_interpolation
+    # Step 5.c: Generate the selected interpolation family.
+    time_window_manager_numerical.time_window_manager_numerical(
+        interpolation_method,
+        hermite=hermite,
     )
-    register_azimuthal_interp(
-        coord_system_numerical,
-        interpolation_method=interpolation_method,
-        enable_simd=enable_simd,
-        project_dir=project_dir,
-    )
-    temporal_lagrange_interpolation.register_CFunction_temporal_lagrange_interpolation(
-        interpolation_method=interpolation_method,
-        enable_simd=enable_simd,
-        project_dir=project_dir,
-    )
-    time_window_manager_numerical.time_window_manager_numerical(interpolation_method)
-    numerical_interpolation.register_CFunction_numerical_interpolation(
-        coord_system_numerical,
-        interpolation_method=interpolation_method,
-        enable_simd=enable_simd,
-        project_dir=project_dir,
-        normalized_eom=normalized_eom,
-        skip_non_active_status=True,
-        track_synthetic_slice_usage=True,
-        fast_light=args.fast_light,
-    )
+    if hermite:
+        numerical_interpolation_hermite.register_CFunction_numerical_interpolation_hermite(
+            project_dir=project_dir,
+            normalized_eom=normalized_eom,
+            track_synthetic_slice_usage=True,
+            fast_light=args.fast_light,
+        )
+    else:
+        numerical_interpolation_lagrange.register_CFunction_numerical_interpolation_lagrange(
+            coord_system_numerical,
+            interpolation_method=interpolation_method,
+            enable_simd=enable_simd,
+            project_dir=project_dir,
+            normalized_eom=normalized_eom,
+            active_rays_only=True,
+            track_synthetic_slice_usage=True,
+            fast_light=args.fast_light,
+        )
 
     # Step 5.e: Register RKF45 evolution kernels.
     calculate_ode_rhs_kernel.calculate_ode_rhs_kernel(
@@ -736,7 +663,10 @@ if __name__ == "__main__":
     )
     rkf45_stage_update.rkf45_stage_update()
     find_plane_crossings_brent.plane_crossing_brent_refine_candidate(
-        normalized_eom=normalized_eom, fast_light=args.fast_light
+        normalized_eom=normalized_eom,
+        fast_light=args.fast_light,
+        hermite=hermite,
+        track_synthetic_slice_usage=True,
     )
     rkf45_finalize_and_control_kernel.rkf45_finalize_and_control_kernel(
         enable_numerical_time_window_step_cap=True,
@@ -817,16 +747,25 @@ if __name__ == "__main__":
     par.adjust_CodeParam_default("rho_slope", rho_slope)
     par.adjust_CodeParam_default("z_slope", z_slope)
 
-    # Step 6.c: Set interpolation half widths and spatial-mask threshold.
-    par.adjust_CodeParam_default("numerical_spacetime_spatial_interp_half_width", 3)
-    par.adjust_CodeParam_default("numerical_spacetime_temporal_interp_half_width", 3)
-    par.adjust_CodeParam_default(
-        "numerical_spacetime_spatial_mask_threshold", args.spatial_mask_threshold
-    )
+    # Step 6.c: Set interpolation parameters for the selected family.
+    if hermite:
+        for name, degree in (
+            ("hermite_spatial_degree", args.hermite_spatial_degree),
+            ("hermite_temporal_degree", args.hermite_temporal_degree),
+        ):
+            if degree is not None:
+                par.adjust_CodeParam_default(name, degree)
+    else:
+        par.adjust_CodeParam_default("numerical_spacetime_spatial_interp_half_width", 3)
+        par.adjust_CodeParam_default(
+            "numerical_spacetime_temporal_interp_half_width", 3
+        )
+        par.adjust_CodeParam_default(
+            "numerical_spacetime_spatial_mask_threshold", args.spatial_mask_threshold
+        )
 
     # Step 6.d: Set observer-tetrad initial-condition defaults.
     par.adjust_CodeParam_default("t_start", args.t_start)
-    par.adjust_CodeParam_default("puncture_diagnostics_dir", puncture_diagnostics_dir)
     par.adjust_CodeParam_default("apparent_horizon_bin_path", apparent_horizon_bin_path)
     for name, value in zip(
         ["observer_x", "observer_y", "observer_z"], args.observer_position
@@ -1000,7 +939,7 @@ if __name__ == "__main__":
         par.adjust_CodeParam_default(
             "rkf45_log_energy_tolerance", args.rkf45_log_energy_tolerance
         )
-    if args.interpolation_half_widths is not None:
+    if not hermite and args.interpolation_half_widths is not None:
         spatial_width, temporal_width = args.interpolation_half_widths
         _require(
             spatial_width >= 1 and temporal_width >= 0,
@@ -1062,6 +1001,12 @@ if __name__ == "__main__":
     cmdline_input_and_parfiles.generate_default_parfile(
         project_dir=project_dir, project_name=project_name
     )
+    parfile_path = Path(project_dir) / f"{project_name}.par"
+    parfile_path.write_text(
+        f"# Numerical interpolation family = {args.interpolation_family}\n"
+        + parfile_path.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
     cmdline_input_and_parfiles.register_CFunction_cmdline_input_and_parfile_parser(
         project_name=project_name,
         cmdline_inputs=[
@@ -1076,33 +1021,7 @@ if __name__ == "__main__":
     print(" -> Assembling C project on disk...")
 
     # Step 7.a: Map the shared CUDA-style helpers onto OpenMP.
-    cpu_macros = {
-        "ReadCUDA(ptr)": "#define ReadCUDA(ptr) (*(ptr))\n",
-        "WriteCUDA(ptr, val)": "#define WriteCUDA(ptr, val) (*(ptr) = (val))\n",
-        "BHAH_MALLOC_DEVICE(a, sz)": (
-            "#define BHAH_MALLOC_DEVICE(a, sz) BHAH_MALLOC(a, sz)\n"
-        ),
-        "BHAH_FREE_DEVICE(a)": "#define BHAH_FREE_DEVICE(a) BHAH_FREE(a)\n",
-        "MulCUDA(a, b)": "#define MulCUDA(a, b) ((a) * (b))\n",
-        "DivCUDA(a, b)": "#define DivCUDA(a, b) ((a) / (b))\n",
-        "AddCUDA(a, b)": "#define AddCUDA(a, b) ((a) + (b))\n",
-        "FusedMulAddCUDA(a, b, c)": (
-            "#define FusedMulAddCUDA(a, b, c) ((a) * (b) + (c))\n"
-        ),
-        "AbsCUDA(val)": "#define AbsCUDA(val) fabs(val)\n",
-        "SqrtCUDA(val)": "#define SqrtCUDA(val) sqrt(val)\n",
-        "PowCUDA(a, b)": "#define PowCUDA(a, b) pow(a, b)\n",
-        "BHAH_HD_FUNC": "#define BHAH_HD_FUNC\n",
-        "BHAH_HD_INLINE": "#define BHAH_HD_INLINE static inline\n",
-        "BHAH_WARP_ATOMIC_ADD(ptr, val)": (
-            "#define BHAH_WARP_ATOMIC_ADD(ptr, val) "
-            '_Pragma("omp atomic") *(ptr) += (val)\n'
-        ),
-        "GLOBAL_COMMONDATA_EXTERN": (
-            "// CPU passes commondata by reference, no global needed.\n"
-        ),
-        "BHAH_DEVICE_SYNC()": "#define BHAH_DEVICE_SYNC() do {} while(0)\n",
-    }
+    cpu_macros = geodesic_openmp_defines()
 
     # Step 7.b: The numerical reader uses the .bin grid metadata for ghost-zone
     # offsets; the finite-difference NGHOSTS below does not set those offsets.
@@ -1152,8 +1071,6 @@ if __name__ == "__main__":
             "project was still generated."
         )
 
-    parfile_path = os.path.join(project_dir, f"{project_name}.par")
-
     print(f"Finished! Now go into {project_dir}.")
     print(f"    Parameter file can be found at {parfile_path}\n")
     print("    Build and run the photon executable:")
@@ -1162,9 +1079,8 @@ if __name__ == "__main__":
     print("    Accepted trajectory samples are written to trajectory.txt.")
     if apparent_horizon_bin_path:
         print(f"    Apparent-horizon stopping uses {apparent_horizon_bin_path}")
-    if apparent_horizon_bin_path or puncture_diagnostics_dir:
         print(
-            "    The final accepted-state horizon check is written to "
+            "    The latest horizon check is written to "
             "horizon_diagnostics.txt (positive radial gap outside, negative inside)."
         )
     print("    To generate the trajectory plot, install the required Python packages:")
