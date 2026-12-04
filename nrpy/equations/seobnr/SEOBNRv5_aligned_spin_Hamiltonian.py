@@ -12,7 +12,9 @@ This approach combines post-Newtonian (PN) theory with numerical relativity (NR)
 calibrations to model the inspiral phase of a binary black hole merger.
 
 The Hamiltonian is expressed in terms of the binary masses (m1, m2), spins (chi1, chi2), and
-canonical variable (r, phi, pr, pphi). This implementation is based on
+dimensionless canonical variables (r, prstar, pphi). The tortoise momentum satisfies
+prstar = xi * pr, as in Eq. (42) of https://arxiv.org/pdf/2303.18143v2.
+This implementation is based on
 the SEOBNRv5HM model (see Section II.C of https://arxiv.org/pdf/2303.18143 for the full list of terms)
 and is used in the SEBOB formalism described in Mahesh, McWilliams, and Etienne,
 "Spinning Effective-to-Backwards-One Body".
@@ -34,25 +36,46 @@ class SEOBNRv5_aligned_spin_Hamiltonian_quantities:
         """
         Compute the SEOBNRv5 aligned-spin Hamiltonian.
 
-        This constructor sets up the necessary symbolic variables and expressions
-        used in the computation of the aligned-spin SEOBNRv5 Hamiltonian. It
-        initializes class variables like mass parameters, spin parameters, and
-        various coefficients required for the Hamiltonian's effective potential
-        calculations.
+        ``Hreal`` is the physical EOB energy divided by total mass ``M``.
+        All ``dHreal_*`` expressions differentiate ``Hreal/nu``, including
+        both circular and noncircular second derivatives. Masses, aligned
+        spins, and calibration parameters ``a6`` and ``dSO`` are held fixed.
+        ``pr = prstar/xi`` follows Eq. (42), with ``xi`` from Eq. (44), of
+        https://arxiv.org/pdf/2303.18143v2.
 
-        The key outputs of the SEOBNRv5_aligned_spin_Hamiltonian_quantities class are:
-            - 'xi': The tortoise parameter
-                        (Equation 7 of https://arxiv.org/pdf/2303.18039).
-            - 'Hreal': The Hamiltonian
-                        (Equations 9, A1-A6 of https://arxiv.org/pdf/2303.18039).
-            - First derivatives of the Hamiltonian
-                        needed for ODE integration.
-            - First and second derivatives of the Hamiltonian
-                        needed for initial conditions.
-            - The instantaneous and circular frequency
-                        needed for waveform and flux calculations.
+        Restricting the noncircular Hessian to zero radial momentum must agree
+        with differentiating the independently restricted circular Hamiltonian:
 
+        >>> h = SEOBNRv5_aligned_spin_Hamiltonian_quantities()
+        >>> h.dHreal_dr_dr.subs(h.prstar, 0) == h.dHreal_dr_dr_circ
+        True
+        >>> h.dHreal_dr_dpphi.subs(h.prstar, 0) == h.dHreal_dr_dpphi_circ
+        True
 
+        Check the noncircular Hessian by finite differences at the nonspinning
+        point q=2, r=12, prstar=-0.02, pphi=sqrt(12), a6=dSO=0. Spin and
+        calibration arguments stay fixed while r and pphi vary independently:
+
+        >>> import mpmath as mp
+        >>> m1, m2 = sp.symbols("m1 m2", real=True)
+        >>> fixed = {s: 0 for s in h.Hreal.free_symbols - {h.r, h.pphi}}
+        >>> fixed.update({m1: sp.Rational(2, 3), m2: sp.Rational(1, 3),
+        ...               h.prstar: -sp.Rational(1, 50)})
+        >>> exprs = [h.Hreal / h.nu, h.dHreal_dr_dr, h.dHreal_dr_dpphi]
+        >>> evaluate = sp.lambdify((h.r, h.pphi),
+        ...     [expr.subs(fixed) for expr in exprs], "mpmath", cse=True)
+        >>> with mp.workdps(50):
+        ...     r0, p0, step = mp.mpf(12), mp.sqrt(12), mp.mpf("1e-5")
+        ...     energy, hrr, hrp = evaluate(r0, p0)
+        ...     rr_fd = (evaluate(r0 + step, p0)[0] - 2 * energy
+        ...              + evaluate(r0 - step, p0)[0]) / step**2
+        ...     rp_fd = (evaluate(r0 + step, p0 + step)[0]
+        ...              - evaluate(r0 + step, p0 - step)[0]
+        ...              - evaluate(r0 - step, p0 + step)[0]
+        ...              + evaluate(r0 - step, p0 - step)[0]) / (4 * step**2)
+        ...     assert all(abs(value - fd) < mp.mpf("1e-12")
+        ...                + mp.mpf("1e-10") * abs(fd)
+        ...                for value, fd in ((hrr, rr_fd), (hrp, rp_fd)))
         """
         m1, m2, self.r, self.prstar, self.pphi, chi1, chi2, a6, dSO = sp.symbols(
             "m1 m2 r prstar pphi chi1 chi2 a6 dSO", real=True
@@ -332,6 +355,7 @@ class SEOBNRv5_aligned_spin_Hamiltonian_quantities:
             )
         )
         self.xi = sp.sqrt(Dnons) * (Anons + ap**2 * u * u) / (1 + ap**2 * u * u)
+        # Eq. (42) of https://arxiv.org/pdf/2303.18143v2: prstar = xi * pr.
         pr = self.prstar / self.xi
         QalignSS = ((pr**4) / (self.r**3)) * (
             ap**2
@@ -421,16 +445,12 @@ class SEOBNRv5_aligned_spin_Hamiltonian_quantities:
         self.dQalign_dprstar = sp.diff(Qalign, self.prstar)
         Hbarodd = Hodd / self.pphi
         self.dHoddbar_dr = sp.diff(Hbarodd, self.r)
-        # Terms needed for dynamics
+        # Canonical derivatives of Hreal/nu = H_EOB/(M*nu), at fixed spins.
         self.dHreal_dr = sp.diff(self.Hreal, self.r) / self.nu
         self.dHreal_dprstar = sp.diff(self.Hreal, self.prstar) / self.nu
         self.dHreal_dpphi = sp.diff(self.Hreal, self.pphi) / self.nu
-        # dHreal_dr_dr and dHreal_dr_dpphi differentiate the nu-normalized
-        # dHreal_dr and divide by nu again, so they carry 1/nu^2, while the
-        # *_circ second derivatives below carry 1/nu. The radial-momentum
-        # initial condition uses only their ratio, where the factor cancels.
-        self.dHreal_dr_dr = sp.diff(self.dHreal_dr, self.r) / self.nu
-        self.dHreal_dr_dpphi = sp.diff(self.dHreal_dr, self.pphi) / self.nu
+        self.dHreal_dr_dr = sp.diff(self.dHreal_dr, self.r)
+        self.dHreal_dr_dpphi = sp.diff(self.dHreal_dr, self.pphi)
         Hreal_circ = self.Hreal.subs(self.prstar, 0)
         self.dHreal_dr_circ = sp.diff(Hreal_circ, self.r) / self.nu
         self.dHreal_dpphi_circ = sp.diff(Hreal_circ, self.pphi) / self.nu

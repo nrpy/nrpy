@@ -33,9 +33,12 @@ def register_CFunction_SEOBNRv5_projected_attachment_reference() -> (
     supplied initial frequency, in the original frame. EOB and PN time are not
     identified: the existing model evaluates PN spins at the EOB frequency.
 
-    This function owns reference-state parameters. Register the orbital and PN
-    right-hand sides, spin dynamics, and PA integration before generating the
-    complete executable. Call it after PA/ODE evolution and before projected
+    This function owns reference-state parameters. Register the orbital
+    right-hand sides, central spin dynamics, and PA integration before generating
+    the complete executable. The central spin-dynamics registrar supplies the PN
+    right-hand sides, ``SEOBNRv5_quasi_precessing_spin_sample``, and its
+    ``SEOBNRv5_spin_state`` type in ``BHaH_defines.h``. Call the generated
+    reference function after PA/ODE evolution and before projected
     special-amplitude coefficients. Solver failures terminate the calculation.
 
     :return: None during discovery, otherwise the updated NRPy environment.
@@ -270,17 +273,19 @@ commondata->omega_r10M = rates[1];
 // spin state. The requested forward evolution is never restarted or replaced.
 REAL spin[9];
 if (commondata->omega_r10M >= commondata->omega_spin_min && commondata->omega_r10M <= commondata->omega_spin_max) {
-  spin[0] = gsl_spline_eval(commondata->lnhat_x.spline, commondata->omega_r10M, commondata->lnhat_x.acc);
-  spin[1] = gsl_spline_eval(commondata->lnhat_y.spline, commondata->omega_r10M, commondata->lnhat_y.acc);
-  spin[2] = gsl_spline_eval(commondata->lnhat_z.spline, commondata->omega_r10M, commondata->lnhat_z.acc);
-  spin[3] = gsl_spline_eval(commondata->chi1_x_spline.spline, commondata->omega_r10M, commondata->chi1_x_spline.acc);
-  spin[4] = gsl_spline_eval(commondata->chi1_y_spline.spline, commondata->omega_r10M, commondata->chi1_y_spline.acc);
-  spin[5] = gsl_spline_eval(commondata->chi1_z_spline.spline, commondata->omega_r10M, commondata->chi1_z_spline.acc);
-  spin[6] = gsl_spline_eval(commondata->chi2_x_spline.spline, commondata->omega_r10M, commondata->chi2_x_spline.acc);
-  spin[7] = gsl_spline_eval(commondata->chi2_y_spline.spline, commondata->omega_r10M, commondata->chi2_y_spline.acc);
-  spin[8] = gsl_spline_eval(commondata->chi2_z_spline.spline, commondata->omega_r10M, commondata->chi2_z_spline.acc);
-  commondata->chi1_projected_r10 = gsl_spline_eval(commondata->chi1_lnhat.spline, commondata->omega_r10M, commondata->chi1_lnhat.acc);
-  commondata->chi2_projected_r10 = gsl_spline_eval(commondata->chi2_lnhat.spline, commondata->omega_r10M, commondata->chi2_lnhat.acc);
+  SEOBNRv5_spin_state spin_r10;
+  SEOBNRv5_quasi_precessing_spin_sample(commondata, commondata->omega_r10M, &spin_r10);
+  spin[0] = spin_r10.lnhat[0];
+  spin[1] = spin_r10.lnhat[1];
+  spin[2] = spin_r10.lnhat[2];
+  spin[3] = spin_r10.chi1[0];
+  spin[4] = spin_r10.chi1[1];
+  spin[5] = spin_r10.chi1[2];
+  spin[6] = spin_r10.chi2[0];
+  spin[7] = spin_r10.chi2[1];
+  spin[8] = spin_r10.chi2[2];
+  commondata->chi1_projected_r10 = spin_r10.chi1_lnhat;
+  commondata->chi2_projected_r10 = spin_r10.chi2_lnhat;
   commondata->min_reference_omega_dot = 0.0;
 } // END IF: forward spin splines cover reference
 else if (commondata->omega_r10M < commondata->omega_spin_min) {
@@ -333,7 +338,7 @@ The reference preserves the initialized orbital trajectory and spins at their
 supplied frequency, including a consistent earlier continuation for short starts.
 Times are measured from the requested waveform start in total-mass units.
 
-@param[in,out] commondata Initialized orbital/spin dynamics and prepared reference.
+@param[in,out] commondata Orbital dynamics, shared spin-sampler splines and accelerators, and prepared reference.
 """
     cfunc_type = "void"
     name = "SEOBNRv5_projected_attachment_reference"

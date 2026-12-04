@@ -32,8 +32,8 @@ Run `python -m nrpy.examples.<module> [flags]` from the repository root ([Build 
 | `nrpypn_quasicircular_momenta.py` | none | Ubuntu/macOS `make` build only | [Waveform JAX PN Generators](waveform-jax-pn-generators.md) |
 | `photon_geodesic_batch_integrator.py` | `[--cuda] [--outdir DIR]` | manual tiled batch route | [Geodesic Raytracing](geodesic-raytracing.md) |
 | `photon_geodesic_integrator.py` | none | manual single-ray route | [Geodesic Raytracing](geodesic-raytracing.md) |
-| `sebobv1_jax.py` | none | Ubuntu/macOS `pip install .` + 1 scalar call ([`sebobv1_jax` step](../validation/generated-project-ci.md#sebobv1_jax-install-and-call-step)) | [Waveform JAX PN Generators](waveform-jax-pn-generators.md) |
-| `sebobv2.py` | `[--projected-attachment-diagnostics]` (GSL; `use_projected_attachment` in `.par`) | Ubuntu/macOS build + `sebobv2` & projected-attachment CI | [Waveform JAX PN Generators](waveform-jax-pn-generators.md) |
+| `sebobv1_jax.py` | none | `pip install .` + scalar call ([JAX CI](../validation/generated-project-ci.md#sebobv1_jax-install-and-call-step)) | [Waveform JAX PN](waveform-jax-pn-generators.md) |
+| `sebobv2.py` | `[--waveform-configuration {aligned,projected-attachment}]` (GSL) | Ubuntu/macOS build; scoped attachment/frame/PN CI | [Waveform JAX PN](waveform-jax-pn-generators.md) |
 | `seobnrv5_aligned_spin_inspiral.py` | `[-seobnrv5_{bob,nrnqc_bob,nrpy}] [-{calibration_no_spin,calibration_spin,nrpy_calibrated}]` | Ubuntu/macOS; `sebob-consistency-test` | [Waveform JAX PN](waveform-jax-pn-generators.md) |
 | `spinning_blackhole.py` | `[--cuda] [--floating_point_precision TYPE]` | Ubuntu/macOS OpenMP `make` build (`--cuda` in local script only) | [Standalone GR/BHaH](standalone-gr-bhah.md) |
 | `superB_blackhole_spectroscopy.py` | `[--paper]` | `charmpp-validation` Charm++ build only | [superB Charm++ Workflows](superb-charm-workflows.md) |
@@ -53,7 +53,7 @@ Evidence (CI behavior): `.github/workflows/main.yml`; `.github/workflows/dendrol
 | --- | --- | --- | --- |
 | `nrpy/examples/et_WaveToyfiles/**` | `ThornList`, `WaveToyNRPy*.par`, `test.ccl`, `uuGF.x.asc` | Checked-in ET inputs; `project/**` disposable | [ET Thorn Generators](einstein-toolkit-thorn-generators.md) |
 | `nrpy/examples/geodesic_visualizations/*.py` | `visualize_{trajectory,lensed_image}.py`, `render_lensed_image.py`, `blueprint_*.py` | PNGs, `trajectory.txt`, ZIPs disposable | [Geodesic Raytracing](geodesic-raytracing.md) |
-| `nrpy/examples/tests/*.py` | `sebob*.py`, `dendro_application_check*.py`, `spheroidal_fisheye_roundtrip_check.py` | Temp outputs disposable | [Generated Project CI](../validation/generated-project-ci.md) |
+| `nrpy/examples/tests/*.py` | `sebob*.py`, `seobnr_*_check.py`, `dendro_application_check*.py`, `spheroidal_fisheye_roundtrip_check.py` | Temporary outputs | [Generated Project CI](../validation/generated-project-ci.md) |
 | `nrpy/examples/superb_paper2/*.py` | `superB_blackhole_spectroscopy_{8Mseparation,last_orbit}.py` | Generated Charm++ `project/**` disposable | [superB Charm++ Workflows](superb-charm-workflows.md) |
 | `nrpy/examples/q1.par.lowres.toml` | Checked-in low-res Dendro BSSN/fCCZ4 TOML parameter file | Copied into generated `pars/` alongside `<stem>.toml` | [Dendro Parameters](../infrastructures/dendro/runtime-parameters.md) |
 
@@ -115,6 +115,8 @@ See [SEBOBv1 JAX Workflow](../infrastructures/jax/sebobv1-jax-workflow.md) for `
 - [sebob_consistency_check.py](../../nrpy/examples/tests/sebob_consistency_check.py) - `__main__`
 - [sebobv2_consistency_check.py](../../nrpy/examples/tests/sebobv2_consistency_check.py) - `__main__`
 - [sebobv2_projected_attachment_check.py](../../nrpy/examples/tests/sebobv2_projected_attachment_check.py) - `main`
+- [seobnr_precessing_frame_check.py](../../nrpy/examples/tests/seobnr_precessing_frame_check.py) - `main`
+- [seobnr_spin_sampling_check.py](../../nrpy/examples/tests/seobnr_spin_sampling_check.py) - `main`
 - [dendro_application_check.py](../../nrpy/examples/tests/dendro_application_check.py) - `Leg.run`
 - [dendro_application_check_reference.py](../../nrpy/examples/tests/dendro_application_check_reference.py) - `trusted_dict`
 - [spheroidal_fisheye_roundtrip_check.py](../../nrpy/examples/tests/spheroidal_fisheye_roundtrip_check.py) - N1/N8 inverse checks

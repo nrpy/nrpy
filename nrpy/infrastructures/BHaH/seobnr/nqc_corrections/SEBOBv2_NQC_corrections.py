@@ -21,8 +21,9 @@ def register_CFunction_SEBOBv2_NQC_corrections() -> Union[None, pcg.NRPyEnv_type
     """
     Register CFunction for evaluating the Non Quasi-Circular (NQC) corrections for the SEBOBv2 waveform.
 
-    The generated function consumes ``projected_attachment_active`` to select
-    the established projected attachment time or the aligned-spin fallback.
+    The internal ``projected_attachment_active`` state is set by special-amplitude
+    evaluation. It selects the established projected attachment time or the
+    aligned-spin fallback and is not a parameter-file model selector.
 
     :return: None if in registration phase, else the updated NRPy environment.
     """
@@ -37,9 +38,9 @@ Solves and applies SEBOBv2 (2,2) Non Quasi-Circular (NQC) corrections.
 The NQC coefficients match inspiral amplitude and waveform-frequency data at
 the attachment time to BOBv2-informed targets, then correct the low- and
 fine-sampled inspiral waveform.
-An established projected attachment time is used when
-projected_attachment_active is set; otherwise the aligned-spin attachment is
-located from r_ISCO.
+An established projected attachment time is used when the internal
+projected_attachment_active state is set; otherwise the aligned-spin attachment
+is located from r_ISCO.
 
 @param[in,out] commondata Common data structure containing the model parameters.
 """
