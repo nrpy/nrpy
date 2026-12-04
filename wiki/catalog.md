@@ -34,7 +34,7 @@ Search this table with `rg -n -i -F '<term>' wiki/catalog.md` when router titles
 | [Fishbone-Moncrief](equations/general-relativity/fishbone-moncrief.md) | Equilibrium relativistic torus initial data and B-field seed. | FishboneMoncriefID, Boyer-Lindquist, BmagU, hm1 |
 | [Geodesics](equations/general-relativity/geodesics.md) | Analytic Kerr/Schwarzschild metrics, geodesic RHSs, invariants. | AnalyticSpacetimes, GeodesicEquations, geodesic_eom_rhs_photon, geodesic_eom_rhs_massive |
 | [Horizon Diagnostics](equations/general-relativity/horizon-diagnostics.md) | Apparent-horizon expansion Theta, area, centroid, and spin. | ExpansionFunctionThetaClass, SpECTRESpinEstimateClass, spin_NewtonRaphson |
-| [Initial Data](equations/general-relativity/initial-data.md) | Analytic Cartesian and spherical ADM initial-data builders. | InitialData_Cartesian, InitialData_Spherical, BrillLindquist, UIUCBlackHole |
+| [Initial Data](equations/general-relativity/initial-data.md) | Analytic Cartesian and spherical ADM initial-data builders. | InitialData_Cartesian, InitialData_Spherical, BrillLindquist, UIUCBlackHole, TeukolskyWave |
 | [Metric Conversions And Matter](equations/general-relativity/metric-conversions-and-matter.md) | ADM/BSSN/4-metric conversions, T4munu projections, and boosts. | ADM_to_BSSN, BSSN_to_ADM, g4DD, LorentzBoost |
 | [Psi4 And Tetrads](equations/general-relativity/psi4-and-tetrads.md) | Weyl scalar Psi4 evaluation and BCL or symbolic tetrads. | Psi4Tetrads, psi4_re, psi4_im, leave_symbolic |
 | [YBS Gamma-Constraint Adjustment](equations/general-relativity/ybs-gamma-constraint-adjustment.md) | Opt-in YBS_chi Gamma-constraint term in BSSN LambdaBar RHS. | enable_YBS_Gamma_constraint_adjustment, xi, BSSN_RHSs |
