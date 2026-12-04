@@ -49,6 +49,7 @@ class SEOBNRv5_Coprecessing_Rotations:
         :return: Matrix whose columns are e1, e2, e3 in the inertial basis.
 
         Doctests:
+        >>> import nrpy.validate_expressions.validate_expressions as ve
         >>> rotations = SEOBNRv5_Coprecessing_Rotations
         >>> x = sp.Rational(999945, 1000000)
         >>> directions = [(0, 0, 1), (0, 0, -1), (1, 0, 0), (-1, 0, 0),
@@ -60,15 +61,16 @@ class SEOBNRv5_Coprecessing_Rotations:
         ...     n = sp.Matrix(J) / sp.sqrt(sum(v*v for v in J))
         ...     seed = sp.Matrix([1, 0, 0] if abs(n[0]) < sp.Rational(9, 10) else [0, 1, 0])
         ...     projected = seed - n * (n.dot(seed))
-        ...     assert sp.simplify(B.T * B) == sp.eye(3)
-        ...     assert sp.simplify(B.det()) == 1
-        ...     assert sp.simplify(B[:, 2] - n) == sp.zeros(3, 1)
-        ...     assert sp.simplify(B[:, 0] - projected/projected.norm()) == sp.zeros(3, 1)
-        >>> sp.Matrix(rotations.j_frame(list(map(sp.sympify, (3, 0, 4)))))
-        Matrix([
-        [ 4/5, 0, 3/5],
-        [   0, 1,   0],
-        [-3/5, 0, 4/5]])
+        ...     assert all(ve.check_zero(value, fixed_mpfs_for_free_symbols=True)
+        ...                for value in B.T * B - sp.eye(3))
+        ...     ve.assert_equal(B.det(), 1, suppress_message=True)
+        ...     assert all(ve.check_zero(value, fixed_mpfs_for_free_symbols=True)
+        ...                for value in B[:, 2] - n)
+        ...     assert all(ve.check_zero(value, fixed_mpfs_for_free_symbols=True)
+        ...                for value in B[:, 0] - projected/projected.norm())
+        >>> B = rotations.j_frame(list(map(sp.sympify, (3, 0, 4))))
+        >>> expected = sp.Matrix([[4, 0, 3], [0, 5, 0], [-3, 0, 4]]) / 5
+        >>> ve.assert_equal({"basis": B}, {"basis": expected.tolist()}, suppress_message=True)
         """
         e3, _ = SO3Expressions.normalize_axis(J)
         use_x = sp.Abs(e3[0]) < SEOBNRv5_Coprecessing_Rotations._J_SEED_SWITCH
@@ -99,13 +101,15 @@ class SEOBNRv5_Coprecessing_Rotations:
         :return: Unit quaternion q_IJ representing B, up to its irrelevant sign.
 
         Doctests:
+        >>> import nrpy.validate_expressions.validate_expressions as ve
         >>> rotations = SEOBNRv5_Coprecessing_Rotations
         >>> for direction in [(0, 0, 1), (0, 0, -1), (1, 0, 0), (-1, 0, 0),
         ...                   (3, 4, 5), (10, 1, -2), (-10, 1, 2)]:
         ...     B = rotations.j_frame(list(map(sp.sympify, direction)))
         ...     q = sp.Quaternion(*rotations.j_frame_quaternion(B))
-        ...     assert sp.simplify(q.norm()) == 1
-        ...     assert sp.simplify(q.to_rotation_matrix() - sp.Matrix(B)) == sp.zeros(3)
+        ...     ve.assert_equal(q.norm(), 1, suppress_message=True)
+        ...     assert all(ve.check_zero(value, fixed_mpfs_for_free_symbols=True)
+        ...                for value in q.to_rotation_matrix() - sp.Matrix(B))
         """
         ax = sp.atan2(B[2][1], B[1][1])
         bx = sp.atan2(B[0][2], B[0][0])
@@ -218,6 +222,7 @@ class SEOBNRv5_Coprecessing_Rotations:
         :return: D^l_m1,m2(q), identical for q and -q at integer l.
 
         Doctests:
+        >>> import nrpy.validate_expressions.validate_expressions as ve
         >>> rotations = SEOBNRv5_Coprecessing_Rotations
         >>> q = [sp.Rational(v, 5) for v in (1, 2, 2, 4)]
         >>> for ell in (1, 2, 3):
@@ -226,33 +231,37 @@ class SEOBNRv5_Coprecessing_Rotations:
         ...                     for k in indices] for m in indices])
         ...     inverse = sp.Matrix([[rotations.wigner_D_quaternion(ell, m, k, [q[0]] + [-v for v in q[1:]])
         ...                           for k in indices] for m in indices])
-        ...     assert sp.simplify(D.H * D) == sp.eye(2*ell+1)
-        ...     assert sp.simplify(inverse - D.H) == sp.zeros(2*ell+1)
-        ...     assert all(sp.expand(rotations.wigner_D_quaternion(ell, m, k, [-v for v in q]) - D[m+ell, k+ell]) == 0
+        ...     assert all(ve.check_zero(value, fixed_mpfs_for_free_symbols=True)
+        ...                for value in D.H * D - sp.eye(2*ell+1))
+        ...     assert all(ve.check_zero(value, fixed_mpfs_for_free_symbols=True)
+        ...                for value in inverse - D.H)
+        ...     assert all(ve.check_zero(rotations.wigner_D_quaternion(ell, m, k, [-v for v in q])
+        ...                - D[m+ell, k+ell], fixed_mpfs_for_free_symbols=True)
         ...                for m in indices for k in indices)
         >>> for beta in (sp.S.Zero, sp.pi/3, sp.pi):
         ...     qy = [sp.cos(beta/2), sp.S.Zero, sp.sin(beta/2), sp.S.Zero]
         ...     for ell in (2, 3):
         ...         for m in range(-ell, ell+1):
         ...             for k in range(-ell, ell+1):
-        ...                 assert sp.simplify(rotations.wigner_D_quaternion(ell, m, k, qy)
-        ...                                    - rotations.wigner_d_small(ell, m, k, beta)) == 0
+        ...                 assert ve.check_zero(rotations.wigner_D_quaternion(ell, m, k, qy)
+        ...                     - rotations.wigner_d_small(ell, m, k, beta), fixed_mpfs_for_free_symbols=True)
         >>> for ell in range(2, 6):
         ...     for m in range(-ell, ell+1):
         ...         for k in range(-ell, ell+1):
-        ...             assert rotations.wigner_D_quaternion(ell, m, k, list(map(sp.sympify, (1,0,0,0)))) == int(m == k)
-        ...             assert rotations.wigner_D_quaternion(ell, m, k, list(map(sp.sympify, (0,0,1,0)))) == ((-1)**(ell-m) if m == -k else 0)
+        ...             ve.assert_equal(rotations.wigner_D_quaternion(ell, m, k, list(map(sp.sympify, (1,0,0,0)))),
+        ...                             int(m == k), suppress_message=True)
+        ...             ve.assert_equal(rotations.wigner_D_quaternion(ell, m, k, list(map(sp.sympify, (0,0,1,0)))),
+        ...                             (-1)**(ell-m) if m == -k else 0, suppress_message=True)
         >>> w, x, y, z = sp.symbols("w x y z", real=True)
-        >>> sp.expand(rotations.wigner_D_quaternion(2, 2, 2, [w,x,y,z]) - (w-sp.I*z)**4)
-        0
-        >>> sp.expand(rotations.wigner_D_quaternion(2, 2, 1, [w,x,y,z]) + 2*(w-sp.I*z)**3*(y+sp.I*x))
-        0
+        >>> assert ve.check_zero(rotations.wigner_D_quaternion(2, 2, 2, [w,x,y,z])
+        ...     - (w-sp.I*z)**4, fixed_mpfs_for_free_symbols=True)
+        >>> assert ve.check_zero(rotations.wigner_D_quaternion(2, 2, 1, [w,x,y,z])
+        ...     + 2*(w-sp.I*z)**3*(y+sp.I*x), fixed_mpfs_for_free_symbols=True)
         >>> alpha = sp.symbols("alpha", real=True)
         >>> qz = [sp.cos(alpha/2), sp.S.Zero, sp.S.Zero, sp.sin(alpha/2)]
-        >>> all(sp.simplify(sp.expand(rotations.wigner_D_quaternion(2, m, k, qz).rewrite(sp.exp)
-        ...         - (sp.exp(-sp.I*m*alpha) if m == k else 0))) == 0
+        >>> assert all(ve.check_zero(rotations.wigner_D_quaternion(2, m, k, qz)
+        ...     - (sp.exp(-sp.I*m*alpha) if m == k else 0), fixed_mpfs_for_free_symbols=True)
         ...     for m in range(-2, 3) for k in range(-2, 3))
-        True
         """
         w, x, y, z = q
         return cls._wigner_sum(
@@ -274,14 +283,15 @@ class SEOBNRv5_Coprecessing_Rotations:
         :return: Spin-weight -2 spherical harmonic.
 
         Doctests:
+        >>> import nrpy.validate_expressions.validate_expressions as ve
         >>> rotations = SEOBNRv5_Coprecessing_Rotations
         >>> for ell in range(2, 6):
         ...     for m in range(-ell, ell+1):
         ...         norm = sp.sqrt((2*ell+1)/(4*sp.pi))
-        ...         assert sp.simplify(rotations.observer_harmonic(ell, m, sp.S.Zero, sp.pi/7)
-        ...                 - (norm*sp.exp(2*sp.I*sp.pi/7) if m == 2 else 0)) == 0
-        ...         assert sp.simplify(rotations.observer_harmonic(ell, m, sp.pi, sp.pi/7)
-        ...                 - ((-1)**ell*norm*sp.exp(-2*sp.I*sp.pi/7) if m == -2 else 0)) == 0
+        ...         assert ve.check_zero(rotations.observer_harmonic(ell, m, sp.S.Zero, sp.pi/7)
+        ...             - (norm*sp.exp(2*sp.I*sp.pi/7) if m == 2 else 0), fixed_mpfs_for_free_symbols=True)
+        ...         assert ve.check_zero(rotations.observer_harmonic(ell, m, sp.pi, sp.pi/7)
+        ...             - ((-1)**ell*norm*sp.exp(-2*sp.I*sp.pi/7) if m == -2 else 0), fixed_mpfs_for_free_symbols=True)
         """
         return cast(
             sp.Expr,
@@ -314,6 +324,7 @@ class SEOBNRv5_Coprecessing_Rotations:
         nonzero azimuth and both real and imaginary amplitudes.
 
         Doctests:
+        >>> import nrpy.validate_expressions.validate_expressions as ve
         >>> theta, phi = sp.pi / 3, sp.pi / 4
         >>> c, s = sp.cos(theta), sp.sin(theta)
         >>> harmonic_pairs = (
@@ -329,7 +340,6 @@ class SEOBNRv5_Coprecessing_Rotations:
         ... )
         >>> q_symbols = sp.symbols("qI_w qI_x qI_y qI_z", real=True)
         >>> observer = dict(zip(sp.symbols("iota varphi_0", real=True), (theta, phi)))
-        >>> residuals = []
         >>> for ell, m, y_positive, y_negative in harmonic_pairs:
         ...     rotations = SEOBNRv5_Coprecessing_Rotations(modes=[(ell, m)])
         ...     state = dict(zip(q_symbols, (1, 0, 0, 0)))
@@ -339,9 +349,7 @@ class SEOBNRv5_Coprecessing_Rotations:
         ...     for amplitude in (sp.S.One, sp.I):
         ...         computed = strain.subs({hR: sp.re(amplitude), hIm: sp.im(amplitude)})
         ...         expected = amplitude*y_positive + (-1)**ell*sp.conjugate(amplitude)*y_negative
-        ...         residuals.append(sp.simplify(sp.expand_complex(computed - expected)))
-        >>> residuals
-        [0, 0, 0, 0, 0, 0]
+        ...         assert ve.check_zero(computed - expected, fixed_mpfs_for_free_symbols=True)
 
         The physical BQ=I example and a noncommuting composition check the
         multiplication side as well as the complete signed output ordering.
@@ -354,19 +362,19 @@ class SEOBNRv5_Coprecessing_Rotations:
         >>> qQ = sp.Quaternion(3/sp.sqrt(10), 0, -1/sp.sqrt(10), 0)
         >>> replacements = dict(zip(sp.symbols("qB_w qB_x qB_y qB_z qQ_w qQ_x qQ_y qQ_z", real=True), qB.args + qQ.args))
         >>> cancelled = sp.Quaternion(*[v.subs(replacements) for v in rotations.quat_IP])
-        >>> sp.simplify(cancelled.to_rotation_matrix()) == sp.eye(3)
-        True
+        >>> assert all(ve.check_zero(value, fixed_mpfs_for_free_symbols=True)
+        ...            for value in cancelled.to_rotation_matrix() - sp.eye(3))
         >>> qB = sp.Quaternion(3/sp.sqrt(10), 0, 0, 1/sp.sqrt(10))
         >>> qQ = sp.Quaternion(2/sp.sqrt(5), 0, 1/sp.sqrt(5), 0)
         >>> replacements = dict(zip(sp.symbols("qB_w qB_x qB_y qB_z qQ_w qQ_x qQ_y qQ_z", real=True), qB.args + qQ.args))
         >>> product = sp.Quaternion(*[v.subs(replacements) for v in rotations.quat_IP])
-        >>> sp.simplify(product.to_rotation_matrix() - qB.to_rotation_matrix()*qQ.to_rotation_matrix()) == sp.zeros(3)
-        True
-        >>> product.to_rotation_matrix() == (qQ*qB).to_rotation_matrix()
-        False
+        >>> assert all(ve.check_zero(value, fixed_mpfs_for_free_symbols=True)
+        ...            for value in product.to_rotation_matrix() - qB.to_rotation_matrix()*qQ.to_rotation_matrix())
+        >>> assert any(not ve.check_zero(value, fixed_mpfs_for_free_symbols=True)
+        ...            for value in product.to_rotation_matrix() - (qQ*qB).to_rotation_matrix())
         >>> D = lambda q: sp.Matrix([[rotations.wigner_D_quaternion(2, m, k, list(q.args)) for k in range(-2, 3)] for m in range(-2, 3)])
-        >>> sp.simplify(D(product) - D(qB)*D(qQ)) == sp.zeros(5)
-        True
+        >>> assert all(ve.check_zero(value, fixed_mpfs_for_free_symbols=True)
+        ...            for value in D(product) - D(qB)*D(qQ))
 
         A selected m=0 coefficient is included once, including its imaginary part.
         Input ordering does not change the sorted full inertial output ordering.
@@ -375,10 +383,10 @@ class SEOBNRv5_Coprecessing_Rotations:
         >>> rotations.inertial_modes == [(2,m) for m in range(-2,3)] + [(3,m) for m in range(-3,4)]
         True
         >>> state = dict(zip(q_symbols, (1, 0, 0, 0)))
-        >>> sp.expand(rotations.hI[(2, 0)].subs(state))
-        I*hP_l2m0_Im + hP_l2m0_Re
-        >>> all(rotations.hI[(2, m)].subs(state) == 0 for m in (-2, -1, 1, 2))
-        True
+        >>> hR, hIm = sp.symbols("hP_l2m0_Re hP_l2m0_Im", real=True)
+        >>> ve.assert_equal(rotations.hI[(2, 0)].subs(state), hR + sp.I*hIm, suppress_message=True)
+        >>> assert all(ve.check_zero(rotations.hI[(2, m)].subs(state), fixed_mpfs_for_free_symbols=True)
+        ...            for m in (-2, -1, 1, 2))
         """
         if modes is None:
             modes = [(2, 2), (2, 1), (3, 3), (3, 2), (4, 4), (4, 3), (5, 5)]
@@ -395,7 +403,9 @@ class SEOBNRv5_Coprecessing_Rotations:
 
         # Step 1: Evaluate B once; use its columns to construct q_IJ in the same gauge.
         self.B = self.j_frame(list(sp.symbols("J_f_x J_f_y J_f_z", real=True)))
-        B = [[sp.Symbol(f"B[{i}][{j}]", real=True) for j in range(3)] for i in range(3)]
+        B: List[List[sp.Expr]] = [
+            [sp.Symbol(f"B[{i}][{j}]", real=True) for j in range(3)] for i in range(3)
+        ]
         self.quat_IJ = self.j_frame_quaternion(B)
 
         # Step 2: Hamilton multiplication gives q_IP=q_IJ*q_JP, hence R_IP=BQ.
@@ -445,7 +455,7 @@ if __name__ == "__main__":
     import nrpy.validate_expressions.validate_expressions as ve
 
     rotations_class = SEOBNRv5_Coprecessing_Rotations()
-    expressions = {
+    expressions: Dict[str, ve.ExpressionValue] = {
         "quat_IP": rotations_class.quat_IP,
         "hI": [rotations_class.hI[mode] for mode in rotations_class.inertial_modes],
         "harmonics": [
