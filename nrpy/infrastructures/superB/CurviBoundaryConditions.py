@@ -325,6 +325,23 @@ def register_CFunction_bcstruct_chare_set_up(CoordSystem: str) -> None:
 """
     prefunc = ""
     if CoordSystem.startswith("GeneralRFM_inverse_fisheyeN"):
+        desc = """Initialize chare boundary data by intersecting global outer faces with the chare grid.
+
+Construct outer boundary points and their radial derivatives directly from
+global and chare grid dimensions. This coordinate map has no inner boundaries.
+Initialize the nonlocal lookup arrays to -1 for serialization.
+
+@param[in] commondata Numbers of chares along each coordinate axis.
+@param[in] params Global grid dimensions, coordinate minima, and grid spacings.
+@param[in] params_chare Chare grid dimensions and inverse-fisheye parameters for radial derivatives.
+@param[in] xx Coordinate arrays; unused by this specialization.
+@param[in] bcstruct Global boundary data; unused and its contents need not be initialized.
+@param[out] bcstruct_chare Chare boundary structure receiving allocated outer-point arrays and radial derivatives.
+@param[out] nonlocalinnerbcstruct Empty inner-boundary structure with allocated chare lookup arrays.
+@param[in] chare_index Three-dimensional chare index in the global decomposition.
+
+@pre Output structures must not hold live allocations, since initialization overwrites them.
+"""
         body = r"""
   // This Cartesian-topology map has no inner coordinate boundaries.
   // Intersect each global face with this chare's ownership box; never build
