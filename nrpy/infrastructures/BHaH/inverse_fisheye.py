@@ -20,7 +20,6 @@ import sympy as sp
 
 import nrpy.c_codegen as ccg
 import nrpy.c_function as cfc
-import nrpy.grid as gri
 import nrpy.helpers.parallelization.utilities as parallel_utils
 import nrpy.params as par
 import nrpy.reference_metric as refmetric
@@ -464,62 +463,15 @@ if (!(isfinite(params->zmax) && params->zmax > 0 && isfinite(params->inverse_fis
     )
 
 
-def register_precompute(
-    CoordSystem: str,
-    num_transitions: int,
-) -> None:
+def precompute_body(num_transitions: int, stores: str) -> str:
     """
-    Register the grid loop storing the metric and two computational derivatives.
+    Generate the inverse-fisheye metric loop, including ghost points.
 
-    :param CoordSystem: Selected inverse spheroidal coordinate system.
     :param num_transitions: Number of physical transitions.
+    :param stores: C assignments storing the reference metric components.
+    :return: C loop and coordinate inversion failure check.
     """
-    register_CFunctions(num_transitions)
     suffix = f"__N{num_transitions}"
-    # ReferenceMetric may be cached after the gridfunction registry is cleared.
-    if "ghatDD00" not in gri.glb_gridfcs_dict:
-        gri.register_gridfunctions_for_single_rankN(
-            "ghatDD", rank=2, symmetry="sym01", group="AUXEVOL"
-        )
-    if "ghatUU00" not in gri.glb_gridfcs_dict:
-        gri.register_gridfunctions_for_single_rankN(
-            "ghatUU", rank=2, symmetry="sym01", group="AUXEVOL"
-        )
-    if "detgammahat" not in gri.glb_gridfcs_dict:
-        gri.register_gridfunctions(["detgammahat"], group="AUXEVOL")
-    if "ghatDDdD000" not in gri.glb_gridfcs_dict:
-        gri.register_gridfunctions_for_single_rankN(
-            "ghatDDdD", rank=3, symmetry="sym01", group="AUXEVOL"
-        )
-    if "ghatDDdDD0000" not in gri.glb_gridfcs_dict:
-        gri.register_gridfunctions_for_single_rankN(
-            "ghatDDdDD", rank=4, symmetry="sym01_sym23", group="AUXEVOL"
-        )
-    assignments = []
-    for i in range(3):
-        for j in range(i, 3):
-            assignments.extend(
-                [
-                    (f"ghatDD{i}{j}", f"g[{i}][{j}]"),
-                    (
-                        f"ghatUU{i}{j}",
-                        f"J[{i}][0]*J[{j}][0]+J[{i}][1]*J[{j}][1]+J[{i}][2]*J[{j}][2]",
-                    ),
-                ]
-            )
-            for k in range(3):
-                assignments.append((f"ghatDDdD{i}{j}{k}", f"dg[{i}][{j}][{k}]"))
-                for l in range(k, 3):
-                    assignments.append(
-                        (f"ghatDDdDD{i}{j}{k}{l}", f"ddg[{i}][{j}][{k}][{l}]")
-                    )
-    assignments.append(("detgammahat", "detK*detK"))
-    stores = ""
-    for name, value in assignments:
-        access = gri.BHaHGridFunction.access_gf(
-            name, 0, 0, 0, gf_array_name="auxevol_gfs"
-        )
-        stores += f"{access} = {value};\n"
     loop_body = rf"""
 const REAL q[3]={{xx0,xx1,xx2}};
 REAL x[3], J[3][3], K[3][3], g[3][3], dg[3][3][3], ddg[3][3][3][3];
@@ -546,24 +498,7 @@ if (solve_failed) {
   exit(1);
 } // END IF: inverse fisheye solve failed
 """
-    cfc.register_CFunction(
-        includes=["BHaH_defines.h", "BHaH_function_prototypes.h"],
-        desc="""Precompute inverse-fisheye reference geometry at all grid points, including ghost zones.
-
-@param[in] commondata Common simulation parameters; unused by this grid loop.
-@param[in] params Grid dimensions and normalized inverse-fisheye parameters.
-@param[in] xx Computational coordinate arrays, including ghost zones.
-@param[in,out] auxevol_gfs Write the reference metric, inverse metric, determinant, and first two metric derivatives; preserve other gridfunctions.
-
-@warning A failed coordinate inversion terminates the program with exit(1) after the parallel grid loop.
-""",
-        cfunc_type="void",
-        name="generalrfm_precompute",
-        CoordSystem_for_wrapper_func=CoordSystem,
-        params="const commondata_struct *restrict commondata, const params_struct *restrict params, const REAL *restrict xx[3], REAL *restrict auxevol_gfs",
-        include_CodeParameters_h=False,
-        body=body,
-    )
+    return body
 
 
 def spacing_body(num_transitions: int, output: str) -> str:

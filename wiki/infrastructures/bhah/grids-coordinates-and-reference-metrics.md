@@ -58,7 +58,7 @@ Evidence (generated evidence): `xx_tofrom_Cart.py::register_CFunction_xx_to_Cart
 - [rfm_precompute.py](../../../nrpy/infrastructures/BHaH/rfm_precompute.py) - `ReferenceMetricPrecompute`, `register_CFunctions_rfm_precompute`
 - [generalrfm_precompute.py](../../../nrpy/infrastructures/BHaH/generalrfm_precompute.py) - `register_CFunction_generalrfm_precompute`, `register_CFunctions_generalrfm_support`
 - [generalrfm_cart_to_xx.py](../../../nrpy/infrastructures/BHaH/generalrfm_cart_to_xx.py) - `register_CFunction_generalrfm_Cart_to_xx`
-- [inverse_fisheye.py](../../../nrpy/infrastructures/BHaH/inverse_fisheye.py) - `register_CFunctions`, `register_precompute`, `spacing_body`
+- [inverse_fisheye.py](../../../nrpy/infrastructures/BHaH/inverse_fisheye.py) - `register_CFunctions`, `spacing_body`
 - [phys_params_to_fisheye.py](../../../nrpy/infrastructures/BHaH/fisheye/phys_params_to_fisheye.py) - radial and spheroidal physical-parameter conversion functions and post-default hooks
 - [xx_tofrom_Cart.py](../../../nrpy/infrastructures/BHaH/xx_tofrom_Cart.py) - `register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid`, `register_CFunction_xx_to_Cart`, `_run_generalrfm_fisheye_inverse_roundtrip_check`
 - [rfm_wrapper_functions.py](../../../nrpy/infrastructures/BHaH/rfm_wrapper_functions.py) - `get_CoordSystem_hash`, `register_CFunctions_CoordSystem_wrapper_funcs`

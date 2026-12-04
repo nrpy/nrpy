@@ -110,7 +110,7 @@ The inverse-spheroidal spectroscopy example precomputes the reference metric
 in AUXEVOL gridfunctions. Radiation boundaries read the radius and radial
 derivatives stored in each `outerpt_bc_struct` during boundary setup.
 
-Evidence (descriptive behavior): `inverse_fisheye.py::register_precompute`; `CurviBoundaryConditions.py::register_CFunction_bcstruct_chare_set_up`; `apply_bcs_outerradiation_and_inner.py::register_CFunction_apply_bcs_outerradiation_and_inner`.
+Evidence (descriptive behavior): `generalrfm_precompute.py::register_CFunction_generalrfm_precompute`; `CurviBoundaryConditions.py::register_CFunction_bcstruct_chare_set_up`; `apply_bcs_outerradiation_and_inner.py::register_CFunction_apply_bcs_outerradiation_and_inner`.
 
 ### Method Of Lines Phases, Initial Data, And NRPyElliptic Hooks
 
@@ -190,7 +190,7 @@ direct message-buffer checks, or distributed runtime outcomes.
 - [timestepping_chare.py](../../../nrpy/infrastructures/superB/timestepping_chare.py) - `generate_mol_step_forward_code`, `generate_send_neighbor_data_code`, `generate_process_ghost_code`, `generate_send_nonlocalinnerbc_data_code`, `generate_process_nonlocalinnerbc_code`, `output_timestepping_cpp`, `output_timestepping_ci`, `output_timestepping_h_cpp_ci_register_CFunctions`
 - [superB_pup.py](../../../nrpy/infrastructures/superB/superB/superB_pup.py) - `register_CFunction_superB_pup_routines`, `pup_griddata`
 - [superB_blackhole_spectroscopy_8Mseparation.py](../../../nrpy/examples/superb_paper2/superB_blackhole_spectroscopy_8Mseparation.py) - inverse-fisheye boundary and CFL registration
-- [inverse_fisheye.py](../../../nrpy/infrastructures/BHaH/inverse_fisheye.py) - `register_precompute`
+- [generalrfm_precompute.py](../../../nrpy/infrastructures/BHaH/generalrfm_precompute.py) - `register_CFunction_generalrfm_precompute`
 - [apply_bcs_outerradiation_and_inner.py](../../../nrpy/infrastructures/BHaH/CurviBoundaryConditions/apply_bcs_outerradiation_and_inner.py) - `register_CFunction_apply_bcs_outerradiation_and_inner`
 - [superB_blackhole_spectroscopy.py](../../../nrpy/examples/superB_blackhole_spectroscopy.py) - `post_non_y_n_auxevol_mallocs`, `dsmin_auxevol_gridfunction`
 - [superB_nrpyelliptic_conformally_flat.py](../../../nrpy/examples/superB_nrpyelliptic_conformally_flat.py) - `post_MoL_step_forward_in_time`, `rhs_string`, `register_CFunction_residual_H_compute_all_points`, `register_CFunction_stop_conditions_check`

@@ -21,9 +21,7 @@ from __future__ import annotations
 
 from inspect import currentframe as cfr
 from types import FrameType as FT
-from typing import Dict, List, Tuple, Union, cast
-
-import sympy as sp
+from typing import Iterator, Tuple, Union, cast
 
 import nrpy.c_codegen as ccg
 import nrpy.c_function as cfc
@@ -46,17 +44,23 @@ def _access_auxevol_gf(
     )
 
 
-def _unique_assignments(
-    assignments: List[Tuple[str, sp.Expr]],
-) -> List[Tuple[str, sp.Expr]]:
-    seen: Dict[str, bool] = {}
-    uniq: List[Tuple[str, sp.Expr]] = []
-    for varname, expr in assignments:
-        if varname in seen:
-            continue
-        seen[varname] = True
-        uniq.append((varname, expr))
-    return uniq
+def _metric_components() -> Iterator[Tuple[str, Tuple[int, ...]]]:
+    """
+    Enumerate the independent reference-metric components.
+
+    :yields: Tensor name and component indices in forward code-generation order.
+    """
+    for i in range(3):
+        for j in range(i, 3):
+            yield "ghatDD", (i, j)
+            yield "ghatUU", (i, j)
+    yield "detgammahat", ()
+    for i in range(3):
+        for j in range(i, 3):
+            for k in range(3):
+                yield "ghatDDdD", (i, j, k)
+                for l in range(k, 3):
+                    yield "ghatDDdDD", (i, j, k, l)
 
 
 def register_CFunction_generalrfm_precompute(
@@ -87,13 +91,7 @@ def register_CFunction_generalrfm_precompute(
     if not CoordSystem.startswith("GeneralRFM"):
         raise ValueError(f"{CoordSystem} is not a GeneralRFM coordinate system.")
     provider_name = getattr(rfm, "general_rfm_provider_name", "")
-    if provider_name == "inverse_fisheye":
-        inverse_fisheye.register_precompute(
-            CoordSystem,
-            rfm.general_rfm_provider_meta["num_transitions"],
-        )
-        return pcg.NRPyEnv()
-    if provider_name not in {"fisheye", "spheroidal_fisheye"}:
+    if provider_name not in {"fisheye", "spheroidal_fisheye", "inverse_fisheye"}:
         raise ValueError(
             f"GeneralRFM provider '{provider_name}' for {CoordSystem} is not yet supported in generalrfm_precompute."
         )
@@ -101,11 +99,6 @@ def register_CFunction_generalrfm_precompute(
     if fisheye is None:
         raise ValueError(f"GeneralRFM provider object missing for {CoordSystem}.")
 
-    ghatDD = fisheye.ghatDD
-    ghatDDdD = fisheye.ghatDDdD
-    ghatDDdDD = fisheye.ghatDDdDD
-
-    ghatUU, detgammahat = ixp.symm_matrix_inverter3x3(ghatDD)
     # Register gridfunctions (AUXEVOL) only if they are not already present.
     # ReferenceMetric (GeneralRFM branch) should have already registered these.
     if "ghatDD00" not in gri.glb_gridfcs_dict:
@@ -126,52 +119,66 @@ def register_CFunction_generalrfm_precompute(
         _ = gri.register_gridfunctions_for_single_rankN(
             "ghatDDdDD", rank=4, symmetry="sym01_sym23", group="AUXEVOL"
         )
-    assignments: List[Tuple[str, sp.Expr]] = []
+    components = list(_metric_components())
+    var_list = [
+        _access_auxevol_gf(name + "".join(map(str, indices)))
+        for name, indices in components
+    ]
+    if provider_name == "inverse_fisheye":
+        num_transitions = rfm.general_rfm_provider_meta["num_transitions"]
+        inverse_fisheye.register_CFunctions(num_transitions)
+        arrays = {"ghatDD": "g", "ghatDDdD": "dg", "ghatDDdDD": "ddg"}
+        stores = ""
+        for target, (name, indices) in zip(var_list, components):
+            if name == "detgammahat":
+                value = "detK*detK"
+            elif name == "ghatUU":
+                i, j = indices
+                value = "+".join(f"J[{i}][{a}]*J[{j}][{a}]" for a in range(3))
+            else:
+                value = arrays[name] + "".join(f"[{i}]" for i in indices)
+            stores += f"{target} = {value};\n"
+        body = inverse_fisheye.precompute_body(num_transitions, stores)
+        desc = """Precompute inverse-fisheye reference geometry at all grid points, including ghost zones.
 
-    # ghatDD, ghatUU (sym01)
-    for i in range(3):
-        for j in range(i, 3):
-            assignments.append((_access_auxevol_gf(f"ghatDD{i}{j}"), ghatDD[i][j]))
-            assignments.append((_access_auxevol_gf(f"ghatUU{i}{j}"), ghatUU[i][j]))
+@param[in] commondata Common simulation parameters; unused by this grid loop.
+@param[in] params Grid dimensions and normalized inverse-fisheye parameters.
+@param[in] xx Computational coordinate arrays, including ghost zones.
+@param[in,out] auxevol_gfs Write the reference metric, inverse metric, determinant, and first two metric derivatives; preserve other gridfunctions.
 
-    # detgammahat
-    assignments.append((_access_auxevol_gf("detgammahat"), detgammahat))
+@warning A failed coordinate inversion terminates the program with exit(1) after the parallel grid loop.
+"""
+    else:
+        ghatUU, detgammahat = ixp.symm_matrix_inverter3x3(fisheye.ghatDD)
+        tensors = {
+            "ghatDD": fisheye.ghatDD,
+            "ghatUU": ghatUU,
+            "detgammahat": detgammahat,
+            "ghatDDdD": fisheye.ghatDDdD,
+            "ghatDDdDD": fisheye.ghatDDdDD,
+        }
+        expr_list = []
+        for name, indices in components:
+            expr = tensors[name]
+            for index in indices:
+                expr = expr[index]
+            expr_list.append(expr)
+        # Parameter symbols
+        # CodeParameters.h provides local definitions for these parameters.
+        param_defs = ""
 
-    # ghatDD derivatives
-    for i in range(3):
-        for j in range(i, 3):
-            for k in range(3):
-                assignments.append(
-                    (_access_auxevol_gf(f"ghatDDdD{i}{j}{k}"), ghatDDdD[i][j][k])
-                )
-                for l in range(k, 3):
-                    assignments.append(
-                        (
-                            _access_auxevol_gf(f"ghatDDdDD{i}{j}{k}{l}"),
-                            ghatDDdDD[i][j][k][l],
-                        )
-                    )
+        fp_type = par.parval_from_str("fp_type")
+        fp_type_alias = "DOUBLE" if fp_type == "float" else "REAL"
 
-    assignments = _unique_assignments(assignments)
-    expr_list = [expr for _, expr in assignments]
-    var_list = [var for var, _ in assignments]
+        ccode = ccg.c_codegen(
+            expr_list,
+            var_list,
+            fp_type_alias=fp_type_alias,
+            verbose=False,
+            include_braces=False,
+        )
 
-    # Parameter symbols
-    # CodeParameters.h provides local definitions for these parameters.
-    param_defs = ""
-
-    fp_type = par.parval_from_str("fp_type")
-    fp_type_alias = "DOUBLE" if fp_type == "float" else "REAL"
-
-    ccode = ccg.c_codegen(
-        expr_list,
-        var_list,
-        fp_type_alias=fp_type_alias,
-        verbose=False,
-        include_braces=False,
-    )
-
-    body = f"""
+        body = f"""
 {param_defs}
 for (int i2 = 0; i2 < params->Nxx_plus_2NGHOSTS2; i2++) {{
   for (int i1 = 0; i1 < params->Nxx_plus_2NGHOSTS1; i1++) {{
@@ -185,15 +192,17 @@ for (int i2 = 0; i2 < params->Nxx_plus_2NGHOSTS2; i2++) {{
 }} // END LOOP: for i2 including ghost points
 """
 
+        desc = f"Precompute GeneralRFM quantities for {CoordSystem}."
+
     name = "generalrfm_precompute"
     cfc.register_CFunction(
         includes=["BHaH_defines.h", "BHaH_function_prototypes.h"],
-        desc=f"Precompute GeneralRFM quantities for {CoordSystem}.",
+        desc=desc,
         cfunc_type="void",
         CoordSystem_for_wrapper_func=CoordSystem,
         name=name,
         params="const commondata_struct *restrict commondata, const params_struct *restrict params, const REAL *restrict xx[3], REAL *restrict auxevol_gfs",
-        include_CodeParameters_h=True,
+        include_CodeParameters_h=provider_name != "inverse_fisheye",
         body=body,
     )
     return pcg.NRPyEnv()
