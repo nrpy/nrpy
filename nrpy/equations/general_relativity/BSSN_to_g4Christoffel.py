@@ -86,7 +86,7 @@ class BSSN_to_g4Christoffel:
         #           so that the physical trace remains trK even if numerical error
         #           introduces a small conformal trace in \bar{A}_{ij}.
         self.KDD = ixp.zerorank2()
-        self.trAbar = sp.sympify(0)
+        self.trAbar: sp.Expr = sp.sympify(0)
         for i in range(3):
             for j in range(3):
                 self.trAbar += Bq.gammabarUU[i][j] * Bq.AbarDD[i][j]
@@ -289,7 +289,7 @@ class BSSN_to_g4Christoffel:
         for alpha in range(4):
             for mu in range(4):
                 for nu in range(mu, 4):
-                    term = sp.sympify(0)
+                    term: sp.Expr = sp.sympify(0)
                     for beta in range(4):
                         term += (
                             sp.Rational(1, 2)
