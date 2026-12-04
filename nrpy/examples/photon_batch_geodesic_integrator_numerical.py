@@ -658,8 +658,16 @@ if __name__ == "__main__":
         )
 
     # Step 5.b: Register normalization diagnostics.
+    if not normalized_eom:
+        # Direct launch validation uses the unscaled contraction.
+        normalization_constraint.normalization_constraint(
+            normalization_constraint_expr, PARTICLE
+        )
     normalization_constraint.normalization_constraint(
-        normalization_constraint_expr, PARTICLE, normalized_eom=normalized_eom
+        normalization_constraint_expr,
+        PARTICLE,
+        normalized_eom=normalized_eom,
+        scale_photon_momentum=not normalized_eom,
     )
     if axisymmetric_about_z:
         axial_angular_momentum.axial_angular_momentum(normalized_eom=normalized_eom)

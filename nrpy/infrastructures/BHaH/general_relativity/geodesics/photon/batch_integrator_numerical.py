@@ -139,13 +139,11 @@ def batch_integrator_numerical(
     ...         normalized_eom=True
     ...     )
     ...     generated = cfc.CFunction_dict["batch_integrator_numerical"].full_function
-    >>> "fabs(exp(2.0 * d_f_bundle[4 * bundle_stride + norm_i]) * (d_norm_bundle[norm_i].C - 1.0))" in generated
+    >>> "exp(2.0 * d_f_bundle[4 * bundle_stride + norm_i])" not in generated
     True
     >>> "const double current_norm_err = fabs(d_norm_bundle[norm_i].C - 1.0);" in generated
     True
-    >>> "const double sidecar_norm_err = fabs(exp(2.0 * d_f_bundle[4 * bundle_stride + norm_i]) * (d_norm_bundle[norm_i].C - 1.0));" in generated
-    True
-    >>> "normalization_abs_by_ray[master_idx] = sidecar_norm_err;" in generated
+    >>> "normalization_abs_by_ray[master_idx] = current_norm_err;" in generated
     True
     >>> "non_terminal_plane_norm_recorded_by_ray" in generated
     True
@@ -324,11 +322,11 @@ def batch_integrator_numerical(
     @param[out] results_buffer Host array storing the final physical
                                intersections.
     @param[in] norm_abs_bin_path Optional output filename for the raw float64
-                                 absolute direct-scale-equivalent null-constraint
-                                 error sidecar.
+                                 magnitude of the dimensionless null residual
+                                 for each photon.
     @param[in] norm_abs_non_terminal_bin_path Optional output filename for the
                                               sparse nonterminal plane
-                                              normalization sidecar.
+                                              null residual magnitudes.
     @param[in] synthetic_slice_usage_bin_path Optional output filename for the
                                                per-photon synthetic temporal-
                                                stencil usage sidecar.
@@ -641,21 +639,18 @@ def batch_integrator_numerical(
         else ""
     )
 
-    normalization_kernel_name = (
+    initial_normalization_kernel_name = (
         "normalization_constraint_photon_normalized"
         if normalized_eom
         else "normalization_constraint_photon"
     )
+    normalization_kernel_name = (
+        initial_normalization_kernel_name
+        if normalized_eom
+        else "photon_null_residual_direct"
+    )
     normalization_error_expr = (
         "fabs(d_norm_bundle[norm_i].C - 1.0)"
-        if normalized_eom
-        else "fabs(d_norm_bundle[norm_i].C)"
-    )
-    # Keep the terminal report in its existing convention. Only the optional
-    # per-ray .bin sidecar uses the direct-scale-equivalent normalized error.
-    normalization_sidecar_error_expr = (
-        "fabs(exp(2.0 * d_f_bundle[4 * bundle_stride + norm_i]) * "
-        "(d_norm_bundle[norm_i].C - 1.0))"
         if normalized_eom
         else "fabs(d_norm_bundle[norm_i].C)"
     )
@@ -925,12 +920,11 @@ def batch_integrator_numerical(
                         }
                         if (commondata->perform_normalization_check) {
                             const double current_norm_err = {NORMALIZATION_ERROR_EXPR};
-                            const double sidecar_norm_err = {NORMALIZATION_SIDECAR_ERROR_EXPR};
-                            if (!isfinite(current_norm_err) || !isfinite(sidecar_norm_err)) {
+                            if (!isfinite(current_norm_err)) {
                                 non_terminal_skipped_count++;
                             } else {
                                 normalization_abs_non_terminal_by_ray[master_idx] =
-                                    sidecar_norm_err;
+                                    current_norm_err;
                                 non_terminal_plane_norm_recorded_by_ray[master_idx] = true;
                             }
                         }
@@ -961,7 +955,6 @@ def batch_integrator_numerical(
         )
         .replace("{NORMALIZATION_KERNEL_NAME}", normalization_kernel_name)
         .replace("{NORMALIZATION_ERROR_EXPR}", normalization_error_expr)
-        .replace("{NORMALIZATION_SIDECAR_ERROR_EXPR}", normalization_sidecar_error_expr)
         .replace(
             "{NON_TERMINAL_DIAGNOSTIC_CONDITION}", non_terminal_diagnostic_condition
         )
@@ -1212,14 +1205,10 @@ def batch_integrator_numerical(
                         if (commondata->perform_normalization_check) {
                             const double current_norm_err =
                                 {NORMALIZATION_ERROR_EXPR};
-                            const double sidecar_norm_err =
-                                {NORMALIZATION_SIDECAR_ERROR_EXPR};
-                            if (!isfinite(current_norm_err) ||
-                                !isfinite(sidecar_norm_err)) {
+                            if (!isfinite(current_norm_err)) {
                                 normalization_skipped_count++;
                             } else {
-                                normalization_abs_by_ray[master_idx] =
-                                    sidecar_norm_err;
+                                normalization_abs_by_ray[master_idx] = current_norm_err;
                                 if (current_norm_err > max_err_norm) {
                                     max_err_norm = current_norm_err;
                                     worst_ray_norm = master_idx;
@@ -1247,7 +1236,7 @@ def batch_integrator_numerical(
 
             if (commondata->perform_normalization_check) {
                 printf("\n=================================================\n");
-                printf(" NORMALIZATION DIAGNOSTIC REPORT\n");
+                printf(" DIMENSIONLESS NULL RESIDUAL\n");
                 printf("=================================================\n");
                 printf(
                     "  Max Absolute Error, all checked photons: %e (Ray %ld)\n",
@@ -1292,10 +1281,6 @@ def batch_integrator_numerical(
         .replace(
             "{NORMALIZATION_ERROR_EXPR}",
             normalization_error_expr.replace("norm_i", "diagnostic_i"),
-        )
-        .replace(
-            "{NORMALIZATION_SIDECAR_ERROR_EXPR}",
-            normalization_sidecar_error_expr.replace("norm_i", "diagnostic_i"),
         )
         .replace(
             "{TERMINAL_ANGULAR_MOMENTUM_KERNEL_CALL}",
@@ -1659,8 +1644,7 @@ static batch_spatial_mask_selection_struct batch_numerical_mask_selection(
 
     // Scratchpad array holding the terminal normalization diagnostic outputs.
     normalization_constraint_t *d_norm_bundle = NULL;
-    // Host array storing one absolute direct-scale-equivalent null-constraint
-    // error per photon in master-ray order.
+    // Host array storing one absolute dimensionless null residual per photon.
     double *normalization_abs_by_ray = NULL;
     // Host array storing the nonterminal plane null-constraint error by photon.
     double *normalization_abs_non_terminal_by_ray = NULL;
@@ -1670,7 +1654,7 @@ static batch_spatial_mask_selection_struct batch_numerical_mask_selection(
 
     if (commondata->perform_normalization_check) {{
         {malloc_device}(d_norm_bundle, sizeof(normalization_constraint_t) * bundle_stride); // Allocate terminal normalization scratchpad.
-        {malloc_pinned}(normalization_abs_by_ray, sizeof(double) * num_rays); // Allocate per-photon direct-scale-equivalent normalization sidecar buffer.
+        {malloc_pinned}(normalization_abs_by_ray, sizeof(double) * num_rays);
         {malloc_pinned}(normalization_abs_non_terminal_by_ray, sizeof(double) * num_rays); // Allocate sparse nonterminal normalization values.
         {malloc_pinned}(non_terminal_plane_norm_recorded_by_ray, sizeof(bool) * num_rays);
         for (long int norm_init_i = 0; norm_init_i < num_rays; ++norm_init_i) {{
@@ -1917,7 +1901,7 @@ static batch_spatial_mask_selection_struct batch_numerical_mask_selection(
         // conversion, if requested. For direct evolution this is g_mu_nu p^mu
         // p^nu and must be zero; for normalized evolution it is the spatial
         // normalized constraint and must be one.
-        {normalization_kernel_name}(
+        {initial_normalization_kernel_name}(
             d_f_bundle,
             d_metric_bundle,
             d_initial_norm_bundle,
@@ -2240,8 +2224,7 @@ static batch_spatial_mask_selection_struct batch_numerical_mask_selection(
             non_terminal_crossing_results, terminal_crossing_results, true);
 
         // Final output step: process escaped photons intersecting the celestial
-        // sphere $r > r_{{escape}}$ and optionally write the direct-scale-equivalent
-        // normalization-error sidecar.
+        // sphere $r > r_{{escape}}$ and optionally write the null residual files.
         if (commondata->perform_normalization_check &&
             normalization_abs_by_ray != NULL &&
             norm_abs_bin_path != NULL &&

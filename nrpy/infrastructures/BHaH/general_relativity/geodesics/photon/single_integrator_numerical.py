@@ -302,9 +302,14 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
         interpolation_initial_arguments = "NULL, NULL, NULL, NULL, NULL,"
         rhs_integration_arguments = ""
         momentum_conversion_call = ""
-        normalization_kernel_name = "normalization_constraint_photon"
+        normalization_kernel_name = "photon_null_residual_direct"
         normalization_diagnostic_expression = "normalization.C"
 
+    initial_normalization_kernel_name = (
+        normalization_kernel_name
+        if normalized_eom
+        else "normalization_constraint_photon"
+    )
     temporal_midpoint = (
         "commondata.t_start"
         if fast_light
@@ -1314,7 +1319,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
   {momentum_conversion_call}
 
   normalization_constraint_t initial_normalization;
-  {normalization_kernel_name}(
+  {initial_normalization_kernel_name}(
       f, metric, &initial_normalization, chunk_size, BUNDLE_CAPACITY, stream_idx);
   const double initial_constraint_error =
       fabs(initial_normalization.C - {"1.0" if normalized_eom else "0.0"});
@@ -1586,7 +1591,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
           f, metric, &normalization, chunk_size, BUNDLE_CAPACITY, stream_idx);
       const double trajectory_norm = {normalization_diagnostic_expression};
       if (!isfinite(trajectory_norm)) {{
-        fprintf(stderr, "ERROR: accepted-state norm was not finite.\n");
+        fprintf(stderr, "ERROR: accepted-state null residual is non-finite.\n");
         exit_status = EXIT_FAILURE;
         goto cleanup;
       }} // END IF: accepted-state norm invalid
@@ -1873,7 +1878,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
           }} // END IF: deviation nonfinite
           else {{
             printf(
-              "Trajectory-stop signed normalization deviation: %.15e\n",
+              "Trajectory-stop signed dimensionless null residual: %.15e\n",
                 normalization_deviation);
           }} // END ELSE: terminal normalization deviation is finite
         }} // END ELSE: terminal normalization interpolation succeeded

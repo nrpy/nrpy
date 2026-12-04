@@ -111,7 +111,7 @@ Evidence (descriptive behavior): `photon_single_geodesic_integrator_numerical.py
 ### Single-Photon Trajectory And Plane Files
 
 Single-photon executables write `trajectory.txt`. Numerical trajectories
-include the signed null residual, and `initial_state.txt` records the
+include the [signed dimensionless null residual](../infrastructures/bhah/geodesics-and-raytracing-runtime.md#observer-and-photon-evolution), and `initial_state.txt` records the
 initial direct four-momentum before any normalized conversion. Both
 single-photon generators enable `rkf45_trials.txt` and `rkf45_stages.txt`
 by default. Use `--disable-rkf45-trial-debug` to omit them. Numerical stage

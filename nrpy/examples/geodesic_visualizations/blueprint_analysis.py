@@ -468,11 +468,14 @@ def plot_norm_abs_log_histogram(
     termination_types: npt.NDArray[np.int32],
     norm_abs_values: npt.NDArray[np.float64],
 ) -> None:
-    """
-    Plot normalization magnitudes grouped by terminal status.
+    r"""
+    Plot dimensionless null residual magnitudes grouped by termination status.
+
+    The numerical photon integrator stores $|R_{\rm null}|$, where
+    $R_{\rm null} = g_{\mu\nu}p^\mu p^\nu / (\alpha p^0)^2$.
 
     :param termination_types: Termination enum for each ray.
-    :param norm_abs_values: Absolute normalization values for each ray.
+    :param norm_abs_values: Absolute dimensionless null residual for each ray.
     """
     plt.figure(figsize=(10, 6))
     termination_colors = plt.get_cmap("tab10")
@@ -489,8 +492,8 @@ def plot_norm_abs_log_histogram(
                 color=termination_colors(enum_int % 10),
                 label=f"Type {enum_int}: {termination_name}",
             )
-    plt.title("Log-Scale Normalization Magnitude by Termination Type")
-    plt.xlabel("$\\log_{10}(|g_{{\\mu\\nu}}p^\\mu p^\\nu|)$")
+    plt.title("Photon Null Residual by Termination Type")
+    plt.xlabel(r"$\log_{10}(|R_{\mathrm{null}}|)$")
     plt.yscale("log", base=10)
     plt.ylabel("$\\log_{10}(N_{\\mathrm{photons}})$")
     plt.legend()

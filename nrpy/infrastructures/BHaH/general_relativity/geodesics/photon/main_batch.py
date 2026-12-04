@@ -98,9 +98,10 @@ def main(
     )
     serialization_desc = (
         " When normalization checks are enabled in numerical mode, each tile also "
-        "writes a matching raw 'light_blueprint_norm_abs_XX_YY.bin' sidecar file "
+        "writes absolute dimensionless null residuals to "
+        "'light_blueprint_norm_abs_XX_YY.bin' "
         "and a sparse 'light_blueprint_norm_abs_non_terminal_XX_YY.bin' sidecar "
-        "containing photon-index/norm-error records for nonterminal crossings. "
+        "containing photon indices and residual magnitudes at nonterminal crossings. "
         "When synthetic slice-use checks are enabled, each tile writes "
         "'light_blueprint_synthetic_slice_usage_XX_YY.bin' with 26-byte records: "
         "a uint64_t photon index, two uint8_t use flags, and two f64 request times; "

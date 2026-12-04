@@ -967,6 +967,17 @@ class GeodesicEquations:
         return constraint
 
     @staticmethod
+    def photon_normal_observer_lapse() -> sp.Expr:
+        r"""
+        Compute the lapse from the covariant four-metric as $1/\sqrt{-g^{00}}$.
+
+        :return: Lapse expressed in the generic covariant metric components.
+        """
+        g4DD = ixp.declarerank2("metric_g4DD", symmetry="sym01", dimension=4)
+        g4UU, _ = ixp.symm_matrix_inverter4x4(g4DD)
+        return sp.sympify(1) / sp.sqrt(-g4UU[0][0])
+
+    @staticmethod
     def photon_momentum_to_normalized_quantities() -> Tuple[sp.Expr, List[sp.Expr]]:
         r"""
         Convert direct photon momentum variables to normalized photon quantities.
@@ -990,11 +1001,8 @@ class GeodesicEquations:
         """
         pU = ixp.declarerank1("pU", dimension=4)
         g4DD = ixp.declarerank2("metric_g4DD", symmetry="sym01", dimension=4)
-        g4UU, _ = ixp.symm_matrix_inverter4x4(g4DD)
 
-        # ADM lapse from the inverse four-metric:
-        # alpha = 1 / sqrt(-g^00)
-        alpha = sp.sympify(1) / sp.sqrt(-g4UU[0][0])
+        alpha = GeodesicEquations.photon_normal_observer_lapse()
 
         # Lower the spatial momentum index:
         # p_i = g_i0 p^0 + g_ij p^j

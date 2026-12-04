@@ -624,8 +624,16 @@ if __name__ == "__main__":
         normal_observer_log_energy.normal_observer_log_energy(u_expr)
 
     # Step 5.b: Register normalization diagnostics.
+    if not normalized_eom:
+        # Direct launch validation uses the unscaled contraction.
+        normalization_constraint.normalization_constraint(
+            normalization_constraint_expr, PARTICLE
+        )
     normalization_constraint.normalization_constraint(
-        normalization_constraint_expr, PARTICLE, normalized_eom=normalized_eom
+        normalization_constraint_expr,
+        PARTICLE,
+        normalized_eom=normalized_eom,
+        scale_photon_momentum=not normalized_eom,
     )
     if axisymmetric_about_z and args.enable_rkf45_trial_debug:
         axial_angular_momentum.axial_angular_momentum(normalized_eom=normalized_eom)

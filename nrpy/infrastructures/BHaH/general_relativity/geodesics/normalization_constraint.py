@@ -1,13 +1,10 @@
 # nrpy/infrastructures/BHaH/general_relativity/geodesics/normalization_constraint.py
 r"""
-Defines the normalization constraint evaluated along particle trajectories.
+Generate OpenMP or CUDA kernels that evaluate the trajectory constraint.
 
-This module implements an execution kernel to compute the scalar invariant
-$C = g_{\mu\nu} v^\mu v^\nu$ for massive particles or photons. It defines unpacking
-logic for the spatial velocity components and the symmetric metric tensor. A Structure
-of Arrays (SoA) definition ensures uniform memory mapping. The module registers a C
-function that maps SymPy expressions to a kernel with bounded per-thread memory,
-using the selected CUDA or OpenMP parallelization.
+The direct kernel contracts the four-velocity or four-momentum with the
+covariant metric. For photon diagnostics it can first divide the momentum by
+$\alpha p^0$. The normalized photon kernel evaluates $\gamma^{ij}\Pi_i\Pi_j$.
 
 Author: Dalton J. Moone
         daltonmoone **at** gmail **dot** com
@@ -17,28 +14,46 @@ import sympy as sp
 
 import nrpy.c_codegen as ccg
 import nrpy.c_function as cfc
+import nrpy.equations.general_relativity.geodesics.geodesics as geo
 import nrpy.helpers.parallelization.utilities as parallel_utils
 import nrpy.infrastructures.BHaH.BHaH_defines_h as Bdefines_h
 import nrpy.params as par
 
 
 def normalization_constraint(
-    norm_expr: sp.Expr, PARTICLE: str, normalized_eom: bool = False
+    norm_expr: sp.Expr,
+    PARTICLE: str,
+    normalized_eom: bool = False,
+    *,
+    scale_photon_momentum: bool = False,
 ) -> None:
     r"""
-    Evaluate the C function and native kernel for normalization constraint evaluation.
+    Register a C function and kernel for the trajectory constraint.
 
     :param norm_expr: SymPy expression for the trajectory normalization constraint.
     :param PARTICLE: The type of particle (e.g., photon or massive).
     :param normalized_eom: Use the normalized photon state $u, \Pi_i$.
-    :raises ValueError: If the particle type or normalized equation mode is unsupported.
+    :param scale_photon_momentum: Evaluate the direct photon constraint with
+                                 $p^\mu/(\alpha p^0)$.
+    :raises ValueError: If the particle type, equation mode, or momentum scaling is unsupported.
 
+    Doctests:
     >>> from unittest.mock import patch
     >>> with patch.dict(cfc.CFunction_dict), patch.dict(par.glb_extras_dict, {"BHaH_defines": {}}):
     ...     normalization_constraint(sp.Symbol("PiD1")**2, "photon", normalized_eom=True)
     ...     generated = cfc.CFunction_dict["normalization_constraint_photon_normalized"].full_function
     >>> "const double PiD1 = d_f_bundle[IDX_LOCAL(6, c, bundle_stride)]" in generated
     True
+    >>> with patch.dict(cfc.CFunction_dict, clear=True), patch.dict(par.glb_extras_dict, {"BHaH_defines": {}}):
+    ...     direct_constraint = geo.GeodesicEquations.normalization_constraint()
+    ...     normalization_constraint(direct_constraint, "photon")
+    ...     normalization_constraint(direct_constraint, "photon", scale_photon_momentum=True)
+    ...     direct_functions = sorted(cfc.CFunction_dict)
+    ...     definitions = par.glb_extras_dict["BHaH_defines"]["normalization_constraint"]
+    >>> direct_functions
+    ['normalization_constraint_photon', 'photon_null_residual_direct']
+    >>> definitions.count("} normalization_constraint_t;")
+    1
     """
     if PARTICLE == "massive":
         vec_desc = r"4-velocity $u^\mu$"
@@ -53,6 +68,11 @@ def normalization_constraint(
     parallelization = par.parval_from_str("parallelization")
     name = f"normalization_constraint_{PARTICLE}"
     vector_names = [f"vU{i}" for i in range(4)]
+    if scale_photon_momentum:
+        if PARTICLE != "photon" or normalized_eom:
+            raise ValueError("Scaling by alpha*p^0 requires direct photon momentum.")
+        name = "photon_null_residual_direct"
+        vec_desc = r"photon momentum scaled by $\alpha p^0$"
     if normalized_eom:
         if PARTICLE != "photon" or parallelization != "openmp":
             raise ValueError(
@@ -75,8 +95,9 @@ def normalization_constraint(
     } normalization_constraint_t; // END STRUCT: normalization_constraint_t
     """
 
-    # Register the struct definition for inclusion in the generated global header.
-    Bdefines_h.register_BHaH_defines("normalization_constraint", norm_struct_def)
+    # Launch validation and trajectory diagnostics share this definition.
+    if "normalization_constraint" not in par.glb_extras_dict.get("BHaH_defines", {}):
+        Bdefines_h.register_BHaH_defines("normalization_constraint", norm_struct_def)
 
     # Define the highly optimized math evaluation block.
     math_kernel = ccg.c_codegen(
@@ -108,10 +129,11 @@ def normalization_constraint(
     ]
 
     for i, component in enumerate(vector_names, start=4):
+        input_name = f"pU{i - 4}" if scale_photon_momentum else component
         preamble_lines.append(
-            f"    const double {component} = d_f_bundle[IDX_LOCAL({i}, c, bundle_stride)];"
+            f"    const double {input_name} = d_f_bundle[IDX_LOCAL({i}, c, bundle_stride)];"
         )
-        preamble_lines.append(f"    (void){component};")
+        preamble_lines.append(f"    (void){input_name};")
 
     # Map the metric tensor components.
     k = 0
@@ -126,6 +148,29 @@ def normalization_constraint(
             k += 1
 
     preamble = "\n".join(preamble_lines)
+
+    if scale_photon_momentum:
+        inverse_lapse_code = ccg.c_codegen(
+            [1 / geo.GeodesicEquations.photon_normal_observer_lapse()],
+            ["const double inverse_lapse"],
+            enable_cse=True,
+            verbose=False,
+            include_braces=False,
+            cse_varprefix="lapse",
+        )
+        invalid_state_action = "return;" if parallelization == "cuda" else "continue;"
+        preamble += f"""
+    {inverse_lapse_code}
+    if (!(inverse_lapse > 0.0) || !isfinite(inverse_lapse) ||
+        pU0 == 0.0 || !isfinite(pU0)) {{
+        d_norm_bundle[c].C = NAN;
+        {invalid_state_action}
+    }}
+    const double vU0 = inverse_lapse;
+    const double vU1 = (pU1 / pU0) * inverse_lapse;
+    const double vU2 = (pU2 / pU0) * inverse_lapse;
+    const double vU3 = (pU3 / pU0) * inverse_lapse;
+"""
 
     # Step 2: The kernel
     if parallelization == "cuda":

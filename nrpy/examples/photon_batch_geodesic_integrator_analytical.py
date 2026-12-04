@@ -362,7 +362,7 @@ if __name__ == "__main__":
     connections.connections(geodesic_data.Gamma4UDD, SPACETIME, PARTICLE)
     conserved_quantities.conserved_quantities(SPACETIME, PARTICLE)
     normalization_constraint.normalization_constraint(
-        geodesic_data.norm_constraint_expr, PARTICLE
+        geodesic_data.norm_constraint_expr, PARTICLE, scale_photon_momentum=True
     )
 
     # Step 5.c: Register RKF45 evolution kernels.

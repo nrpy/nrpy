@@ -94,6 +94,7 @@ if BLUEPRINT_FIELDS["non_terminal_plane_signed_distance"][1] != 116:
     raise RuntimeError(
         "non_terminal_plane_signed_distance offset changed in BLUEPRINT_DTYPE"
     )
+# One absolute dimensionless null residual per photon in tile record order.
 BLUEPRINT_NORM_ABS_DTYPE = np.dtype("=f8")
 BLUEPRINT_NORM_ABS_FILENAME_TEMPLATE = (
     "light_blueprint_norm_abs_{tile_x:02d}_{tile_y:02d}.bin"

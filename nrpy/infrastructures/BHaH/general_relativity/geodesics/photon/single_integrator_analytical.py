@@ -203,7 +203,7 @@ connection, and right-hand-side stages of each trial in execution order.
         );
         const double log_energy_measure = log_energy_bundle[0];
 """
-        normalization_kernel_name = "normalization_constraint_photon"
+        normalization_kernel_name = "photon_null_residual_direct"
         normalization_error_expression = "fabs(norm_final.C)"
         initial_normalization_check = ""
 
@@ -867,7 +867,7 @@ static void evaluate_normalized_photon_geometry(
       f, metric, &norm_final, chunk_size, BUNDLE_CAPACITY, stream_idx
     );
 
-    printf("\nFinal normalization constraint error = %.4e\n",
+    printf("\nFinal absolute dimensionless null residual = %.4e\n",
            {normalization_error_expression});
 {conservation_error_report}
 {conserved_quantity_q_report}

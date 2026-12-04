@@ -378,7 +378,7 @@ if __name__ == "__main__":
     else:
         conserved_quantities.conserved_quantities(SPACETIME, PARTICLE)
         normalization_constraint.normalization_constraint(
-            geodesic_data.norm_constraint_expr, PARTICLE
+            geodesic_data.norm_constraint_expr, PARTICLE, scale_photon_momentum=True
         )
         normal_observer_log_energy.normal_observer_log_energy(u_expr)
 

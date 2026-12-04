@@ -931,8 +931,7 @@ def batch_integrator_analytical(spacetime_name: str) -> None:
                 // Kernel Launch: Calculates the symmetric metric tensor $g_{{\mu\nu}}$ strictly on the primary operational pipeline to supply the normalization constraint evaluator.
                 interpolation_kernel_{spacetime_name}(commondata, d_f_bundle[0], d_metric_bundle[0], NULL, chunk_size{stream_arg});
 
-                // Kernel Launch: Computes the normalization constraint $C = g_{{\mu\nu}} p^\mu p^\nu$ natively on the active hardware pipeline synchronously with the memory stream.
-                normalization_constraint_photon(d_f_bundle[0], d_metric_bundle[0], d_norm_bundle[0], chunk_size, BUNDLE_CAPACITY{stream_arg});
+                photon_null_residual_direct(d_f_bundle[0], d_metric_bundle[0], d_norm_bundle[0], chunk_size, BUNDLE_CAPACITY{stream_arg});
 
                 // Device-to-Host transfer: Retrieves active diagnostic normalization records back to the Host RAM asynchronously on the primary stream.
                 {memcpy_async("norm_diag_bridge", "d_norm_bundle[0]", "sizeof(normalization_constraint_t) * chunk_size", "cudaMemcpyDeviceToHost", "streams[0]")}
@@ -941,9 +940,9 @@ def batch_integrator_analytical(spacetime_name: str) -> None:
                 {stream_sync('streams[0]')}
 
                 for (int norm_i = 0; norm_i < chunk_size; ++norm_i) {{ // Loop iterator $norm_i$ scanning each trajectory within the current diagnostic memory chunk.
-                    double current_norm_err = fabs(norm_diag_bridge[norm_i].C); // Evaluates the absolute numerical drift for the physical scalar invariant $C$.
-                    if (current_norm_err > max_err_norm) {{
-                        max_err_norm = current_norm_err; // Updates the maximum tracked absolute error for the geometric normalization constraint.
+                    const double current_norm_err = fabs(norm_diag_bridge[norm_i].C);
+                    if (isfinite(current_norm_err) && current_norm_err > max_err_norm) {{
+                        max_err_norm = current_norm_err;
                         worst_ray_norm = start_idx + norm_i; // Updates the absolute master index $m_{{idx}}$ associated with the maximum geometric constraint violation.
                     }} // END IF: current_norm_err > max_err_norm
                 }} // END LOOP: for norm_i over chunk_size
@@ -952,7 +951,7 @@ def batch_integrator_analytical(spacetime_name: str) -> None:
             printf("\n=================================================\n");
             printf(" NORMALIZATION DIAGNOSTIC REPORT\n");
             printf("=================================================\n");
-            printf("  Max Absolute Error (Normalization Constraint |g_mu_nu p^mu p^nu|): %e (Ray %ld)\n", max_err_norm, worst_ray_norm);
+            printf("  Maximum absolute dimensionless null residual: %e (Ray %ld)\n", max_err_norm, worst_ray_norm);
             {free_pinned}(norm_diag_bridge); // Memory Free: Purges the diagnostic bridge utilized for the geometric normalization constraint checks.
         }} // END IF: commondata->perform_conservation_check to evaluate terminal normalization
 

@@ -15,7 +15,7 @@ The shared photon initializer constructs a metric-orthonormal observer tetrad an
 
 Numerical batches group active photons into coordinate-time slots. OpenMP uses one RKF45 workspace sized to the smaller of the tile's photon count and `BUNDLE_CAPACITY`, with one array segment per state component. The RKF45 controller accepts or rejects each photon individually. On acceptance, the direct EOM refreshes the metric with the attempt's interpolation selection and evaluates `ln|alpha p^0|`. The normalized EOM reads the same quantity from `u`. The evolution-measure stop uses an upper bound on this quantity. A separate `rkf45_max_consecutive_min_steps` limit counts attempts at the configured minimum step, including accepted attempts. The retry limit counts consecutive rejections.
 
-The optional batch norm files express the residual on the direct momentum scale. They store `|C_direct|` for direct evolution or `|exp(2u)(C_normalized - 1)|` for normalized evolution. Interpolation failures during delayed diagnostics skip the affected measurement.
+Photon trajectory diagnostics use the dimensionless null residual. Direct evolution evaluates `g_mu_nu p^mu p^nu / (alpha p^0)^2`. Normalized evolution evaluates `gamma^ij Pi_i Pi_j - 1`. The numerical batch summary and both optional norm files use the magnitude at the final state or refined crossing. Interpolation failures during delayed diagnostics skip the affected measurement.
 
 Evidence (descriptive behavior): `set_initial_conditions_kernel.py::set_initial_conditions_kernel`, `batch_integrator_numerical.py::batch_integrator_numerical`, and `rkf45_finalize_and_control_kernel.py::rkf45_finalize_and_control_kernel`.
 

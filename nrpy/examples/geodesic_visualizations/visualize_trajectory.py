@@ -94,6 +94,12 @@ def plot_trajectory(
 
     # Step 2: Plot the geodesic path.
     if plot_norm_error:
+        if particle_type.lower() == "photon":
+            norm_label = "dimensionless null residual"
+            colorbar_label = r"$\log_{10}(|R_{\mathrm{null}}|)$"
+        else:
+            norm_label = "norm error"
+            colorbar_label = r"$\log_{10}(|\mathrm{norm\ error}|)$"
         if len(points) > 1:
             segments = np.stack((points[:-1], points[1:]), axis=1)
             path_collection = Line3DCollection(
@@ -102,7 +108,7 @@ def plot_trajectory(
                 norm=color_norm,
                 linewidths=1.5,
             )
-            # Segment i-1 to i represents norm error measured at accepted step i.
+            # Color the segment from step i-1 to i by the value at step i.
             path_collection.set_array(log_norm_error[1:])
             path_collection.set_label(f"{particle_type.capitalize()} Trajectory")
             ax.add_collection3d(path_collection)
@@ -126,7 +132,7 @@ def plot_trajectory(
             )
         ax.auto_scale_xyz(x_pts, y_pts, z_pts)
         colorbar = fig.colorbar(color_mapper, ax=ax, pad=0.1)
-        colorbar.set_label(r"$\log_{10}(|\mathrm{norm\ error}|)$")
+        colorbar.set_label(colorbar_label)
     else:
         ax.plot(
             x_pts,
@@ -171,7 +177,7 @@ def plot_trajectory(
     ax.set_aspect("equal")
     title = f"{particle_type.capitalize()} Geodesic Trajectory"
     if plot_norm_error:
-        title += " (colored by norm error)"
+        title += f" (colored by {norm_label})"
     ax.set_title(title)
     ax.legend()
 
@@ -311,7 +317,10 @@ if __name__ == "__main__":
     parser.add_argument(
         "--plot_norm_error",
         action="store_true",
-        help="Color the 3D trajectory by log10 absolute norm error.",
+        help=(
+            "Color the trajectory by the log10 of the absolute norm column. "
+            "Numerical photon runs store the signed dimensionless null residual."
+        ),
     )
 
     args = parser.parse_args()
