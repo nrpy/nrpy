@@ -270,7 +270,7 @@ for (int iteration=0; iteration<100; iteration++) {{
     const REAL candidate=r-residual/derivative;
     if (isfinite(candidate) && candidate > lo && candidate < hi && candidate != r)
       trial=candidate;
-  }} // END IF: use Newton step only within the bracket
+  }} // END IF: consider bracketed Newton step
   r=trial;
 }} // END LOOP: for iteration over bracket
 return 1;
