@@ -325,7 +325,14 @@ def single_RK_substep_input_symbolic(
 
     body += "for(int grid=0; grid<commondata->NUMGRIDS; grid++) {\n"
     body += (
-        f"commondata->time = time_start + {substep_time_offset_str} * commondata->dt;\n"
+        f"""
+#ifdef __CUDACC__
+CUDA_ONE_THREAD(gpu_grid) {{
+#endif
+commondata->time = time_start + {substep_time_offset_str} * commondata->dt;
+#ifdef __CUDACC__
+}} END_CUDA_ONE_THREAD;
+#endif"""
     )
     body += (
         "cpyHosttoDevice_params__constant(&griddata[grid].params, griddata[grid].params.grid_idx % NUM_STREAMS);\n"

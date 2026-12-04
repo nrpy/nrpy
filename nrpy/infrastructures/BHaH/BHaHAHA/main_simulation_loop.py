@@ -84,8 +84,13 @@ __global__
       END_LOOP;
       #ifdef __CUDACC__
       gpu_grid.sync();
+      CUDA_ONE_THREAD(gpu_grid) {
       #endif
       commondata->time_of_h_p = 0.0; // Initialize the time for h_p.
+      #ifdef __CUDACC__
+      } END_CUDA_ONE_THREAD;
+      gpu_grid.sync();
+      #endif
     } // END IF: initialization of h_p and t_p
 
     // Step 1.c: Attempt over-relaxation every once in a while. If an
@@ -141,7 +146,11 @@ __global__
 
     // Step 1.f: Determine if stop conditions are met to exit the simulation loop.
     if (commondata->nn > bhahaha_params_and_data->max_iterations) {
+#ifdef __CUDACC__
+      bhahaha_gpu_set_error(&commondata->error_flag, FIND_HORIZON_MAX_ITERATIONS_EXCEEDED);
+#else
       commondata->error_flag = FIND_HORIZON_MAX_ITERATIONS_EXCEEDED;
+#endif
       stop_condition = 1;
       return;
     } else if (commondata->nn > 2 && // Ensure a minimum number of iterations.

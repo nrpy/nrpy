@@ -204,6 +204,18 @@ __global__
     body = r"""
   //Per iteration diagnostics 
   bah_diagnostics(commondata, griddata);
+
+  #ifdef __CUDACC__
+  // Set up cooperative group 
+  namespace cg = cooperative_groups;
+  cg::grid_group gpu_grid = cg::this_grid();
+  gpu_grid.sync();
+  #endif
+
+  // Check errors
+  if (commondata->error_flag != BHAHAHA_SUCCESS)
+    return;
+
   //Final Diagnostics
   if (commondata->is_final_iteration) {
     bah_diagnostics_final(commondata, griddata, compute_proper_circumferences);

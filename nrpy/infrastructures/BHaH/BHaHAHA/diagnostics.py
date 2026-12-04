@@ -137,7 +137,11 @@ __device__
 #endif
     // Verify that the minimum coordinate radius meets the required threshold.
     if (commondata->min_radius_wrt_grid_center < 3.0 * commondata->external_input_dxx0) {
+#ifdef __CUDACC__ 
+      bhahaha_gpu_set_error(&commondata->error_flag, FIND_HORIZON_HORIZON_TOO_SMALL);
+#else
       commondata->error_flag = FIND_HORIZON_HORIZON_TOO_SMALL;
+#endif
       return;
     }
   } // END IF: output diagnostics
