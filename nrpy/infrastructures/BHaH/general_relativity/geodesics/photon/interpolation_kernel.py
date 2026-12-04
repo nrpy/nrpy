@@ -1,6 +1,6 @@
 # nrpy/infrastructures/BHaH/general_relativity/geodesics/photon/interpolation_kernel.py
 r"""
-Generates the CUDA/OpenMP function for tensor interpolation.
+Generate the CUDA/OpenMP function for symbolic geometry evaluation.
 
 This module registers a C function that runs the parallel evaluation of the
 spacetime metric and Christoffel symbols for a photon chunk. It generates a CUDA
@@ -21,13 +21,13 @@ import nrpy.params as par
 
 def interpolation_kernel(spacetime_name: str) -> None:
     r"""
-    Register the CUDA/OpenMP function for tensor interpolation.
+    Register the CUDA/OpenMP function for symbolic geometry evaluation.
 
     The generated parallel calculation reads the photon state vector $f^{\mu}$,
     evaluates the metric and connection components using the specified spacetime
     evaluators, and writes the resulting tensors to output arrays.
 
-    :param spacetime_name: The string identifier for the target numerical spacetime.
+    :param spacetime_name: The string identifier for the target symbolic spacetime.
     :raises ValueError: If the provided spacetime_name string is empty.
     """
     if not spacetime_name:
@@ -37,9 +37,6 @@ def interpolation_kernel(spacetime_name: str) -> None:
 
     metric_worker = f"g4DD_metric_{spacetime_name}"
     conn_worker = f"connections_{spacetime_name}"
-
-    metric_c_code = cfc.CFunction_dict[metric_worker].full_function
-    conn_c_code = cfc.CFunction_dict[conn_worker].full_function
 
     arg_dict_cuda = {
         "d_f_bundle": "const double *restrict",
@@ -104,7 +101,7 @@ def interpolation_kernel(spacetime_name: str) -> None:
     for (comp = 0; comp < 9; ++comp) {{
         // Load one photon's state-vector components into a local array.
         f_local[comp] = d_f_bundle[IDX_F(comp, i)]; // Component of the photon state vector $f^{{\mu}}$.
-    }} // END LOOP: for comp over 9 state vector components
+    }} // END LOOP: state bundle components
 
     //==========================================
     // METRIC TENSOR EVALUATION
@@ -119,7 +116,7 @@ def interpolation_kernel(spacetime_name: str) -> None:
     for (comp = 0; comp < 10; ++comp) {{
         // Write the computed metric components $g_{{\mu\nu}}$ to the output array.
         d_metric_bundle[IDX_METRIC(comp, i)] = metric_local[comp]; // Component of the spacetime metric $g_{{\mu\nu}}$.
-    }} // END LOOP: for comp over 10 metric components
+    }} // END LOOP: metric bundle components
 
     //==========================================
     // CHRISTOFFEL CONNECTION EVALUATION
@@ -138,7 +135,7 @@ def interpolation_kernel(spacetime_name: str) -> None:
         for (comp = 0; comp < 40; ++comp) {{
             // Write the computed connection components $\Gamma^{{\alpha}}_{{\beta\gamma}}$ to the output array.
             d_connection_bundle[IDX_CONN(comp, i)] = Gamma_local[comp];
-        }} // END LOOP: for comp over 40 connection components
+        }} // END LOOP: connection bundle components
     }} // END IF: d_connection_bundle is not NULL
 
     //==========================================
@@ -169,18 +166,16 @@ def interpolation_kernel(spacetime_name: str) -> None:
         thread_tiling_macro_suffix="RKF45",
     )
 
-    prefunc = "\n\n".join([metric_c_code, conn_c_code, prefunc_kernel])
-
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
     if parallelization == "cuda":
         includes.append("cuda_intrinsics.h")
 
     desc = rf""" Evaluates the {spacetime_name} metric and connection for a photon chunk.
 
-    @param commondata Pointer to spacetime parameters shared by all rays.
-    @param d_f_bundle Pointer to the state vector array $f^{{\mu}}$ in memory.
-    @param d_metric_bundle Pointer to the destination metric array $g_{{\mu\nu}}$ in memory.
-    @param d_connection_bundle Pointer to the destination connection array $\Gamma^{{\alpha}}_{{\beta\gamma}}$ in memory.
+    @param[in] commondata Pointer to spacetime parameters shared by all rays.
+    @param[in] d_f_bundle Pointer to the state vector array $f^{{\mu}}$ in memory.
+    @param[out] d_metric_bundle Pointer to the destination metric array $g_{{\mu\nu}}$ in memory.
+    @param[out] d_connection_bundle Pointer to the destination connection array $\Gamma^{{\alpha}}_{{\beta\gamma}}$ in memory.
     @param chunk_size The number of active rays in the current ray chunk.
     @param stream_idx Work-array index; CUDA uses the corresponding stream.
     """
@@ -201,7 +196,7 @@ def interpolation_kernel(spacetime_name: str) -> None:
     body = launch_code
 
     cfc.register_CFunction(
-        prefunc=prefunc,
+        prefunc=prefunc_kernel,
         includes=includes,
         desc=desc,
         cfunc_type=cfunc_type,

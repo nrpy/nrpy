@@ -27,17 +27,17 @@ void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__SinhSphericalv2n2(const pa
     xx[1] = acos(Cartz / sqrt(((Cartx) * (Cartx)) + ((Carty) * (Carty)) + ((Cartz) * (Cartz))));
     xx[2] = atan2(Carty, Cartx);
 
-    // Next perform Newton-Raphson iterations as needed:
-    const REAL XX_TOLERANCE = 1e-12;      // that's 1 part in 1e12 dxxi.
-    const REAL F_OF_XX_TOLERANCE = 1e-12; // tolerance of function for which we're finding the root.
-    const int ITER_MAX = 100;
-    int iter;
+    // Next perform safeguarded Newton-Raphson iterations as needed:
+    const int ITER_MAX = 128;
 
     {
       int tolerance_has_been_met = 0;
-      iter = 0;
-      REAL xx0 = (REAL)0.5 * (params->xxmin0 + params->xxmax0);
-      while (iter < ITER_MAX && !tolerance_has_been_met) {
+      REAL xx0_lo = params->xxmin0;
+      REAL xx0_hi = params->xxmax0;
+      REAL xx0 = xx0_lo;
+      REAL f_of_xx0_lo = 0.0, f_of_xx0_hi = 0.0;
+      // Evaluate both bracket endpoints before the Newton iterations.
+      for (int iter = -2; iter < ITER_MAX; ++iter) {
         REAL f_of_xx0, fprime_of_xx0;
 
         {
@@ -50,32 +50,67 @@ void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__SinhSphericalv2n2(const pa
           const REAL tmp4 = tmp2 - tmp3;
           f_of_xx0 = params->r_slope * xx0 + tmp4 * tmp7 - sqrt(((Cartx) * (Cartx)) + ((Carty) * (Carty)) + ((Cartz) * (Cartz)));
           fprime_of_xx0 = params->r_slope + 2 * tmp4 * tmp5 * tmp6 * xx0 + tmp7 * (tmp0 * tmp2 + tmp0 * tmp3);
-        }
 
-        if (fprime_of_xx0 == (REAL)0.0) {
+        } // END BLOCK: coordinate map residual and derivative
+        if (!isfinite(f_of_xx0))
           break;
-        }
-        const REAL xx0_np1 = xx0 - f_of_xx0 / fprime_of_xx0;
-
-        if (fabs(xx0 - xx0_np1) <= XX_TOLERANCE * params->dxx0 && fabs(f_of_xx0) <= F_OF_XX_TOLERANCE) {
+        if (f_of_xx0 == (REAL)0.0) {
           tolerance_has_been_met = 1;
-        }
-        xx0 = xx0_np1;
-        iter++;
-      } // END Newton-Raphson iterations to compute xx0
-      if (iter >= ITER_MAX || !tolerance_has_been_met) {
+          break;
+        } // END IF: exact root
+        if (iter == -2) {
+          f_of_xx0_lo = f_of_xx0;
+          xx0 = xx0_hi;
+          continue;
+        } // END IF: lower endpoint evaluated
+        if (iter == -1) {
+          f_of_xx0_hi = f_of_xx0;
+          if ((f_of_xx0_lo < 0.0) == (f_of_xx0_hi < 0.0))
+            break;
+        } // END IF: upper endpoint evaluated
+        else if ((f_of_xx0_lo < 0.0) == (f_of_xx0 < 0.0)) {
+          xx0_lo = xx0;
+          f_of_xx0_lo = f_of_xx0;
+        } // END ELSE IF: replace lower endpoint
+        else {
+          xx0_hi = xx0;
+          f_of_xx0_hi = f_of_xx0;
+        } // END ELSE: replace upper endpoint
+
+        const REAL midpoint = xx0_lo + (REAL)0.5 * (xx0_hi - xx0_lo);
+        if (midpoint == xx0_lo || midpoint == xx0_hi) {
+          // The sign change lies between adjacent logical coordinates.
+          xx0 = fabs(f_of_xx0_lo) <= fabs(f_of_xx0_hi) ? xx0_lo : xx0_hi;
+          tolerance_has_been_met = 1;
+          break;
+        } // END IF: bracket resolved to the precision of REAL
+        if (iter >= 0 && isfinite(fprime_of_xx0) && fprime_of_xx0 != (REAL)0.0) {
+          const REAL newton = xx0 - f_of_xx0 / fprime_of_xx0;
+          if (newton == xx0) {
+            // The Newton correction is below the precision of the logical coordinate.
+            tolerance_has_been_met = 1;
+            break;
+          } // END IF: converged in logical coordinates
+          if (newton > xx0_lo && newton < xx0_hi) {
+            xx0 = newton;
+            continue;
+          } // END IF: Newton step stays inside the bracket
+        } // END IF: attempt a Newton step
+        xx0 = midpoint;
+      } // END LOOP: safeguarded Newton iterations for xx0
+      if (!tolerance_has_been_met) {
 #ifdef __CUDA_ARCH__
-        printf("ERROR: Newton-Raphson failed for SinhSphericalv2n2: xx0=%.15e, x,y,z = %.15e %.15e %.15e\n", (double)xx0, (double)Cartx,
+        printf("ERROR: safeguarded Newton-Raphson failed for SinhSphericalv2n2: xx0=%.15e, x,y,z = %.15e %.15e %.15e\n", (double)xx0, (double)Cartx,
                (double)Carty, (double)Cartz);
         asm("trap;");
 #else
-        fprintf(stderr, "ERROR: Newton-Raphson failed for SinhSphericalv2n2: xx0=%.15e, x,y,z = %.15e %.15e %.15e\n", (double)xx0, (double)Cartx,
-                (double)Carty, (double)Cartz);
+        fprintf(stderr, "ERROR: safeguarded Newton-Raphson failed for SinhSphericalv2n2: xx0=%.15e, x,y,z = %.15e %.15e %.15e\n", (double)xx0,
+                (double)Cartx, (double)Carty, (double)Cartz);
         exit(1);
 #endif
-      }
+      } // END IF: safeguarded Newton-Raphson failed
       xx[0] = xx0;
-    }
+    } // END BLOCK: inverse coordinate xx0
 
     // A NULL index output requests logical coordinates only. In particular,
     // recoverable callers use this path to validate logical coordinates before
