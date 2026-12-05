@@ -404,6 +404,12 @@ int main() {
     return_code = EXIT_FAILURE;
     goto cleanup;
   } // END IF: destination coordinate initialization failed
+#ifdef __CUDACC__
+  for (int i = 0; i < 3; i++) {
+    BHAH_MALLOC_DEVICE(d_dst_r_theta_phi[i], sizeof(REAL) * dst_Nxx_plus_2NGHOSTS[i]);
+    BHAH_COPY_TO_DEVICE(d_dst_r_theta_phi[i], dst_r_theta_phi[i], sizeof(REAL) * dst_Nxx_plus_2NGHOSTS[i]);
+  }
+#endif
 
   dst_gfs = (REAL *)malloc(sizeof(REAL) * NUM_EXT_INPUT_CONFORMAL_GFS * total_dst_pts);
   if (dst_gfs == NULL) {
@@ -411,6 +417,10 @@ int main() {
     return_code = EXIT_FAILURE;
     goto cleanup;
   } // END IF: destination gridfunction allocation failed
+#ifdef __CUDACC__
+    BHAH_MALLOC_DEVICE(d_dst_gfs, sizeof(REAL) * NUM_EXT_INPUT_CONFORMAL_GFS * total_dst_pts);
+    BHAH_COPY_TO_DEVICE(d_dst_gfs, dst_gfs, sizeof(REAL) * NUM_EXT_INPUT_CONFORMAL_GFS * total_dst_pts);
+#endif
 
   for (int res = 0; res < NUM_RESOLUTIONS; res++) {
     const int Ntheta_src = Ntheta_src_arr[res];
@@ -423,6 +433,12 @@ int main() {
       return_code = EXIT_FAILURE;
       goto cleanup;
     } // END IF: source coordinate initialization failed
+#ifdef __CUDACC__
+    for (int i = 0; i < 3; i++) {
+      BHAH_MALLOC_DEVICE(d_src_r_theta_phi[i], sizeof(REAL) * src_Nxx_plus_2NGHOSTS[i]);
+      BHAH_COPY_TO_DEVICE(d_src_r_theta_phi[i], src_r_theta_phi[i], sizeof(REAL) * src_Nxx_plus_2NGHOSTS[i]);
+    }
+#endif
 
     const size_t total_src_pts = (size_t)src_Nxx_plus_2NGHOSTS[0] * src_Nxx_plus_2NGHOSTS[1] * src_Nxx_plus_2NGHOSTS[2];
     src_gf = (REAL *)malloc(sizeof(REAL) * NUM_EXT_INPUT_CONFORMAL_GFS * total_src_pts);
@@ -431,15 +447,30 @@ int main() {
       return_code = EXIT_FAILURE;
       goto cleanup;
     } // END IF: source gridfunction allocation failed
+#ifdef __CUDACC__
+    BHAH_MALLOC_DEVICE(d_src_gf, sizeof(REAL) * NUM_EXT_INPUT_CONFORMAL_GFS * total_src_pts);
+#endif
 
     if (initialize_src_gf(src_Nxx_plus_2NGHOSTS, src_r_theta_phi, src_gf) != 0) {
       return_code = EXIT_FAILURE;
       goto cleanup;
     } // END IF: source gridfunction initialization failed
+#ifdef __CUDACC__
+    BHAH_COPY_TO_DEVICE(d_src_gf, src_gf, sizeof(REAL) * NUM_EXT_INPUT_CONFORMAL_GFS * total_src_pts);
+#endif
 
-    // Use designated initializers for commondata_struct
-    commondata_struct commondata = {
-        .bhahaha_params_and_data = malloc(sizeof(bhahaha_params_and_data_struct))};
+    bhahaha_params_and_data_struct *bhahaha_params_and_data = NULL;
+    bhahaha_params_and_data = (bhahaha_params_and_data_struct*)malloc(sizeof(bhahaha_params_and_data_struct));
+    bhahaha_params_and_data->r_min_external_input = 0.0;
+#ifdef __CUDACC__
+    bhahaha_params_and_data_struct *d_bhahaha_params_and_data = NULL;
+    BHAH_MALLOC_DEVICE(d_bhahaha_params_and_data, sizeof(bhahaha_params_and_data_struct));
+    BHAH_COPY_TO_DEVICE(d_bhahaha_params_and_data, bhahaha_params_and_data, sizeof(bhahaha_params_and_data_struct));
+#endif
+
+    // Initialize commondata_struct
+    commondata_struct commondata;
+    commondata.error_flag = BHAHAHA_SUCCESS;
     commondata.external_input_dxx1 = src_dxx[1];
     commondata.external_input_dxx2 = src_dxx[2];
     commondata.external_input_invdxx1 = 1.0 / src_dxx[1];
@@ -456,24 +487,17 @@ int main() {
     commondata.interp_src_Nxx_plus_2NGHOSTS2 = dst_Nxx_plus_2NGHOSTS[2];
 
 #ifdef __CUDACC__  
-    BHAH_MALLOC_DEVICE(d_src_gf, sizeof(REAL) * NUM_EXT_INPUT_CONFORMAL_GFS * total_src_pts);
-    BHAH_MALLOC_DEVICE(d_dst_gfs, sizeof(REAL) * NUM_EXT_INPUT_CONFORMAL_GFS * total_dst_pts);
-    BHAH_COPY_TO_DEVICE(d_src_gf, src_gf, sizeof(REAL) * NUM_EXT_INPUT_CONFORMAL_GFS * total_src_pts);
-    BHAH_COPY_TO_DEVICE(d_dst_gfs, dst_gfs, sizeof(REAL) * NUM_EXT_INPUT_CONFORMAL_GFS * total_dst_pts);
+    commondata.bhahaha_params_and_data = d_bhahaha_params_and_data;
     commondata.external_input_gfs = d_src_gf;
     commondata.interp_src_gfs = d_dst_gfs;
 #else
+    commondata.bhahaha_params_and_data = bhahaha_params_and_data;
     commondata.external_input_gfs = src_gf;
     commondata.interp_src_gfs = dst_gfs;
 #endif
 
-    commondata.bhahaha_params_and_data->r_min_external_input = 0.0;
     for (int i = 0; i < 3; i++) {
 #ifdef __CUDACC__
-      BHAH_MALLOC_DEVICE(d_src_r_theta_phi[i], sizeof(REAL) * dst_Nxx_plus_2NGHOSTS[i]);
-      BHAH_COPY_TO_DEVICE(d_src_r_theta_phi[i], src_r_theta_phi[i], sizeof(REAL) * dst_Nxx_plus_2NGHOSTS[i]);
-      BHAH_MALLOC_DEVICE(d_dst_r_theta_phi[i], sizeof(REAL) * dst_Nxx_plus_2NGHOSTS[i]);
-      BHAH_COPY_TO_DEVICE(d_dst_r_theta_phi[i], dst_r_theta_phi[i], sizeof(REAL) * dst_Nxx_plus_2NGHOSTS[i]);
       commondata.external_input_r_theta_phi[i] = d_src_r_theta_phi[i];
       commondata.interp_src_r_theta_phi[i] = d_dst_r_theta_phi[i];
 #else      
@@ -502,6 +526,8 @@ int main() {
     for (int i = 0; i < 3; i++) {
       BHAH_COPY_FROM_DEVICE(dst_r_theta_phi[i], d_dst_r_theta_phi[i], sizeof(REAL) * dst_Nxx_plus_2NGHOSTS[i]);
     }
+    commondata.bhahaha_params_and_data = bhahaha_params_and_data;
+    BHAH_FREE_DEVICE(d_bhahaha_params_and_data);
 #else
     bah_interpolation_2d_external_input_to_interp_src_grid(&commondata);
 #endif
@@ -518,12 +544,11 @@ int main() {
     printf("Performance: %.4f million points per second.\n", (double)num_interps / (end_time - start_time) / 1e6);
 #endif
 
+    free(commondata.bhahaha_params_and_data);
     if (error_code != BHAHAHA_SUCCESS) {
       fprintf(stderr, "Interpolation failed with error code: %d at resolution %d.\n", error_code, res);
-      free(commondata.bhahaha_params_and_data);
       continue; // Continue to next resolution
     } // END IF: interpolation failed
-    free(commondata.bhahaha_params_and_data);
 
     h_arr[res] = src_dxx[1];
     REAL error_sum = 0.0;
@@ -549,9 +574,17 @@ int main() {
 
     // Free source-specific memory and nullify pointers
     for (int i = 0; i < 3; i++) {
+#ifdef __CUDACC__
+      BHAH_FREE_DEVICE(d_src_r_theta_phi[i]);
+      d_src_r_theta_phi[i] = NULL;
+#endif
       free(src_r_theta_phi[i]);
       src_r_theta_phi[i] = NULL;
     } // END LOOP: for i over source coordinate arrays
+#ifdef __CUDACC__
+    BHAH_FREE_DEVICE(d_src_gf);
+    d_src_gf = NULL;
+#endif
     free(src_gf);
     src_gf = NULL;
   } // END LOOP: for res over resolutions

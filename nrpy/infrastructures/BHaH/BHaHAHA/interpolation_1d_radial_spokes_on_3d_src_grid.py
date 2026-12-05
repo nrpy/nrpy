@@ -358,10 +358,20 @@ int main() {
       return_code = EXIT_FAILURE;
       goto cleanup;
     }
+#ifdef __CUDACC__
+    BHAH_MALLOC_DEVICE(d_src_gf, sizeof(REAL) * NUM_INTERP_SRC_GFS * total_src_pts);
+#endif
     if (initialize_src_gf(src_Nxx_plus_2NGHOSTS, src_r_theta_phi, src_gf) != 0) {
       return_code = EXIT_FAILURE;
       goto cleanup;
     }
+#ifdef __CUDACC__
+    BHAH_COPY_TO_DEVICE(d_src_gf,src_gf, sizeof(REAL) * NUM_INTERP_SRC_GFS * total_src_pts);
+    for (int i = 0; i < 3; i++) {
+      BHAH_MALLOC_DEVICE(d_src_r_theta_phi[i], sizeof(REAL) * src_Nxx_plus_2NGHOSTS[i]);
+      BHAH_COPY_TO_DEVICE(d_src_r_theta_phi[i], src_r_theta_phi[i], sizeof(REAL) * src_Nxx_plus_2NGHOSTS[i]);
+    }
+#endif
 
     // Use designated initializers for commondata_struct to avoid ambiguity and errors.
     commondata_struct commondata = {.interp_src_Nxx0 = N_r,
@@ -371,8 +381,6 @@ int main() {
     commondata.interp_src_invdxx0 = 1.0 / src_dxx[0];
     commondata.interp_src_dxx0 = src_dxx[0];
 #ifdef __CUDACC__
-    BHAH_MALLOC_DEVICE(d_src_gf, sizeof(REAL) * NUM_INTERP_SRC_GFS * total_src_pts);
-    BHAH_COPY_TO_DEVICE(d_src_gf,src_gf, sizeof(REAL) * NUM_INTERP_SRC_GFS * total_src_pts);
     commondata.interp_src_gfs = d_src_gf;
 #else
     commondata.interp_src_gfs = src_gf;
@@ -380,9 +388,6 @@ int main() {
 
     for (int i = 0; i < 3; i++) {
 #ifdef __CUDACC__
-      BHAH_MALLOC_DEVICE(d_src_r_theta_phi[i], sizeof(REAL) * src_Nxx_plus_2NGHOSTS[i]);
-      BHAH_COPY_TO_DEVICE(d_src_r_theta_phi[i], src_r_theta_phi[i], sizeof(REAL) * src_Nxx_plus_2NGHOSTS[i]);
-      commondata.interp_src_gfs = d_src_gf;
       commondata.interp_src_r_theta_phi[i] = d_src_r_theta_phi[i];
 #else
       commondata.interp_src_r_theta_phi[i] = src_r_theta_phi[i];
@@ -448,7 +453,9 @@ int main() {
     }
 #ifdef __CUDACC__
     BHAH_COPY_FROM_DEVICE(&commondata, d_commondata, sizeof(commondata_struct));
+    BHAH_FREE_DEVICE(d_commondata);
     BHAH_COPY_FROM_DEVICE(&params, d_params, sizeof(params_struct));
+    BHAH_FREE_DEVICE(d_params);
     BHAH_COPY_FROM_DEVICE(dst_radii, d_dst_radii, sizeof(REAL) * total_dst_pts);
     BHAH_COPY_FROM_DEVICE(dst_interp_gfs, d_dst_interp_gfs, sizeof(REAL) * NUM_INTERP_SRC_GFS * total_dst_pts);
 #endif
@@ -492,9 +499,21 @@ int main() {
     printf("Resolution %d: N_r = %d, h = %.5e, L2 error = %.5e\n", res, N_r, h_arr[res], error_L2_norm[res]);
 
     for (int i = 0; i < 3; i++) {
+#ifdef __CUDACC__
+      cudaFree(d_src_r_theta_phi[i]);
+      d_src_r_theta_phi[i] = NULL;
+#endif
       free(src_r_theta_phi[i]);
       src_r_theta_phi[i] = NULL;
     }
+#ifdef __CUDACC__
+    cudaFree(d_src_gf);
+    d_src_gf = NULL;
+    cudaFree(d_dst_radii);
+    d_dst_radii = NULL;
+    cudaFree(d_dst_interp_gfs);
+    d_dst_interp_gfs = NULL;
+#endif
     free(src_gf);
     src_gf = NULL;
     free(dst_radii);

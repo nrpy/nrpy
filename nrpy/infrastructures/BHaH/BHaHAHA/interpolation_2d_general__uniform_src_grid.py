@@ -504,6 +504,9 @@ int main() {
     return_code = EXIT_FAILURE;
     goto cleanup;
   } // END IF: destination-point allocation failed
+#ifdef __CUDACC__
+  cudaMalloc((void **)&d_dst_pts, sizeof(REAL) * NUM_DST_PTS * 2);
+#endif
 
   for (int gf = 0; gf < NUM_INTERP_GFS; gf++) {
     f_exact[gf] = (REAL *)malloc(sizeof(REAL) * NUM_DST_PTS);
@@ -541,9 +544,6 @@ int main() {
     } // END LOOP: for dst_pt over destination points and exact values
     for (int gf = 0; gf < NUM_INTERP_GFS; gf++) {
       const size_t size = (size_t)src_Nxx_plus_2NGHOSTS0 * src_Nxx_plus_2NGHOSTS1;
-#ifdef __CUDACC__
-      cudaMalloc((void **)&d_src_gf[gf], (sizeof(REAL) * size));
-#endif
       src_gf[gf] = (REAL *)malloc(sizeof(REAL) * size);
       if (!src_gf[gf]) {
         fprintf(stderr, "malloc failed for src_gf.\n");
@@ -551,7 +551,7 @@ int main() {
         goto cleanup;
       } // END IF: source-gridfunction allocation failed
 #ifdef __CUDACC__
-      cudaMalloc((void **)&d_dst_data[gf], sizeof(REAL) * NUM_DST_PTS);
+      cudaMalloc((void **)&d_src_gf[gf], (sizeof(REAL) * size));
 #endif
       dst_data[gf] = (REAL *)malloc(sizeof(REAL) * NUM_DST_PTS);
       if (!dst_data[gf]) {
@@ -559,23 +559,25 @@ int main() {
         return_code = EXIT_FAILURE;
         goto cleanup;
       } // END IF: destination-data allocation failed
+#ifdef __CUDACC__
+      cudaMalloc((void **)&d_dst_data[gf], sizeof(REAL) * NUM_DST_PTS);
+#endif
     } // END LOOP: for gf over source grid and destination data arrays
     initialize_src_gf(src_Nxx_plus_2NGHOSTS0, src_Nxx_plus_2NGHOSTS1, src_x0x1, src_gf[0], analytic_function1);
     initialize_src_gf(src_Nxx_plus_2NGHOSTS0, src_Nxx_plus_2NGHOSTS1, src_x0x1, src_gf[1], analytic_function2);
+#ifdef __CUDACC__
+      cudaMalloc((void **)&d_src_x0x1[1], sizeof(REAL) * src_Nxx_plus_2NGHOSTS0);
+      cudaMalloc((void **)&d_src_x0x1[2], sizeof(REAL) * src_Nxx_plus_2NGHOSTS1);
+      cudaMemcpy(d_src_x0x1[1], src_x0x1[1], sizeof(REAL) * src_Nxx_plus_2NGHOSTS0, cudaMemcpyHostToDevice);
+      cudaMemcpy(d_src_x0x1[2], src_x0x1[2], sizeof(REAL) * src_Nxx_plus_2NGHOSTS1, cudaMemcpyHostToDevice);
+#endif
 
 #ifdef _OPENMP
     double start_time = omp_get_wtime();
 #endif
     for (int gf = 0; gf < NUM_INTERP_GFS; gf++) {
 #ifdef __CUDACC__
-      cudaMalloc((void **)&d_src_x0x1[1], sizeof(REAL) * src_Nxx_plus_2NGHOSTS0);
-      cudaMalloc((void **)&d_src_x0x1[2], sizeof(REAL) * src_Nxx_plus_2NGHOSTS1);
-      cudaMemcpy(d_src_x0x1[1], src_x0x1[1], sizeof(REAL) * src_Nxx_plus_2NGHOSTS0, cudaMemcpyHostToDevice);
-      cudaMemcpy(d_src_x0x1[2], src_x0x1[2], sizeof(REAL) * src_Nxx_plus_2NGHOSTS1, cudaMemcpyHostToDevice);
-
-      cudaMalloc((void **)&d_dst_pts, sizeof(REAL) * NUM_DST_PTS * 2);
       cudaMemcpy(d_dst_pts, dst_pts, sizeof(REAL) * NUM_DST_PTS * 2, cudaMemcpyHostToDevice);
-      
       cudaMemcpy(d_dst_data[gf], dst_data[gf], sizeof(REAL) * NUM_DST_PTS, cudaMemcpyHostToDevice);
   
       const size_t size = (size_t)src_Nxx_plus_2NGHOSTS0 * src_Nxx_plus_2NGHOSTS1;
@@ -585,6 +587,7 @@ int main() {
 #ifdef __CUDACC__
       int *d_error_code = NULL;
       cudaMalloc((void **)&d_error_code, sizeof(int));
+      cudaMemcpy(d_error_code, &error_code, sizeof(int), cudaMemcpyHostToDevice);
 #endif
 #ifdef __CUDACC__
       int num_dst_pts = NUM_DST_PTS;
@@ -598,6 +601,8 @@ int main() {
       cudaLaunchCooperativeKernel((void *)bah_interpolation_2d_general__uniform_src_grid_kernel, gridDim, THREADSPERBLOCK, Args, sharesize);
       cudaDeviceSynchronize();
       cudaMemcpy(dst_data[gf], d_dst_data[gf], sizeof(REAL) * NUM_DST_PTS, cudaMemcpyDeviceToHost);
+      cudaMemcpy(&error_code, d_error_code, sizeof(int), cudaMemcpyDeviceToHost);
+      cudaFree(d_error_code);
 #else
       bah_interpolation_2d_general__uniform_src_grid_kernel(n_interp_ghosts, src_dxx0_val, src_dxx1_val, src_Nxx_plus_2NGHOSTS0, src_Nxx_plus_2NGHOSTS1,
                                                          src_x0x1, src_gf[gf], NUM_DST_PTS, dst_pts, dst_data[gf], &error_code);
@@ -629,6 +634,12 @@ int main() {
       printf("Resolution %d: N_x0=%d, h=%.5e, GF %d, L2 error=%.5e\n", res, N_x0, h_arr[res], gf + 1, error_L2_norm[gf][res]);
     } // END LOOP: for gf over L2 error norm
     for (int gf = 0; gf < NUM_INTERP_GFS; gf++) {
+#ifdef __CUDACC__
+      cudaFree(d_src_gf[gf]);
+      d_src_gf[gf] = NULL;
+      cudaFree(d_dst_data[gf]);
+      d_dst_data[gf] = NULL;
+#endif
       free(src_gf[gf]);
       src_gf[gf] = NULL;
       free(dst_data[gf]);
@@ -636,6 +647,10 @@ int main() {
     } // END LOOP: for gf over data for current resolution
     // Changed loop to free coordinate arrays up to index 2
     for (int dim = 1; dim < 3; dim++) {
+#ifdef __CUDACC__
+      cudaFree(d_src_x0x1[dim]);
+      d_src_x0x1[dim] = NULL;
+#endif
       free(src_x0x1[dim]);
       src_x0x1[dim] = NULL;
     } // END LOOP: for dim over coordinate arrays for current resolution
@@ -657,16 +672,26 @@ cleanup:
     printf("\nProgram finished successfully. Cleaning up...\n");
   // END IF: print final status message
   for (int gf = 0; gf < NUM_INTERP_GFS; gf++) {
+#ifdef __CUDACC__
+    cudaFree(d_src_gf[gf]);
+    cudaFree(d_dst_data[gf]);
+#endif
     free(src_gf[gf]);
     free(dst_data[gf]);
   } // END LOOP: for gf over src_gf and dst_data cleanup
   // Changed loop to clean up all three pointers
   for (int dim = 0; dim < 3; dim++) {
+#ifdef __CUDACC__
+    cudaFree(d_src_x0x1[dim]);
+#endif
     free(src_x0x1[dim]);
   } // END LOOP: for dim over src_x0x1 cleanup
   for (int gf = 0; gf < NUM_INTERP_GFS; gf++) {
     free(f_exact[gf]);
   } // END LOOP: for gf over f_exact cleanup
+#ifdef __CUDACC__
+  cudaFree(d_dst_pts);
+#endif
   free(dst_pts);
   return return_code;
 
