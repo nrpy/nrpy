@@ -278,11 +278,11 @@ def register_CFunction_cce_worldtube_data_output(
     )
 
     if enable_RbarDD_gridfunctions and enable_hDDdD_gridfunctions:
-        ricci_block = """
+        ricci_block = r"""
   REAL *restrict scratch_gfs = NULL;
   BHAH_MALLOC(scratch_gfs, ((size_t)NUM_SCRATCH_GFS) * Nxx_plus_2NGHOSTS_tot * sizeof(REAL));
   if (scratch_gfs == NULL) {
-    fprintf(stderr, "Error: scratch_gfs allocation failed in cce_worldtube_data_output.\\n");
+    fprintf(stderr, "Error: scratch_gfs allocation failed in cce_worldtube_data_output.\n");
     BHAH_FREE(rhs_gfs);
     exit(EXIT_FAILURE);
   } // END IF: check scratch_gfs allocation
@@ -416,7 +416,7 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
       create_new = 1;
     }} else {{
       fclose(fp_probe);
-    }} // END ELSE: probe existing HDF5 file
+    }} // END ELSE: existing HDF5 file found
   }} // END IF: determine open mode
 
   hid_t file_id = -1;
@@ -545,7 +545,7 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
           H5Dread(dsets[lapse_dataset_idx], H5T_NATIVE_DOUBLE, mem_t_space, lapse_space, H5P_DEFAULT, time_col) < 0) {{
         fprintf(stderr, "Error: failed reading timestamps from '/Lapse.dat' in '%s'.\n", filename);
         exit(EXIT_FAILURE);
-      }} // END IF: read Lapse timestamps
+      }} // END IF: Lapse timestamp read failed
       H5Sclose(mem_t_space);
       H5Sclose(lapse_space);
 
@@ -597,7 +597,7 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
   }} // END IF: check file flush and close
 }} // END FUNCTION: cce_write_metric_nodal_h5
 """
-    body = f"""
+    body = rf"""
   // Step 0: Cadence early return and discrete storage-capacity checks.
   const REAL currtime = commondata->time;
   const REAL currdt = commondata->dt;
@@ -610,16 +610,16 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
 
   const int l_max = commondata->cce_l_max;
   if (commondata->NUMGRIDS != 1) {{
-    fprintf(stderr, "Error: cce_worldtube_data_output requires NUMGRIDS == 1 (got %d).\\n",
+    fprintf(stderr, "Error: cce_worldtube_data_output requires NUMGRIDS == 1 (got %d).\n",
             commondata->NUMGRIDS);
     exit(EXIT_FAILURE);
   }} // END IF: check single-grid precondition
   if (l_max < 4) {{
-    fprintf(stderr, "Error: cce_l_max must be >= 4 (got %d).\\n", l_max);
+    fprintf(stderr, "Error: cce_l_max must be >= 4 (got %d).\n", l_max);
     exit(EXIT_FAILURE);
   }} // END IF: check cce_l_max capacity
   if (num_radii < 0 || num_radii > BHAH_CCE_MAX_RADII) {{
-    fprintf(stderr, "Error: num_cce_extraction_radii=%d out of range [0, %d].\\n",
+    fprintf(stderr, "Error: num_cce_extraction_radii=%d out of range [0, %d].\n",
             num_radii, BHAH_CCE_MAX_RADII);
     exit(EXIT_FAILURE);
   }} // END IF: check extraction-radii capacity
@@ -638,7 +638,7 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
   REAL *restrict rhs_gfs = NULL;
   BHAH_MALLOC(rhs_gfs, ((size_t)NUM_EVOL_GFS) * Nxx_plus_2NGHOSTS_tot * sizeof(REAL));
   if (rhs_gfs == NULL) {{
-    fprintf(stderr, "Error: rhs_gfs allocation failed in cce_worldtube_data_output.\\n");
+    fprintf(stderr, "Error: rhs_gfs allocation failed in cce_worldtube_data_output.\n");
     exit(EXIT_FAILURE);
   }} // END IF: check rhs_gfs allocation
   {ricci_block}
@@ -651,11 +651,11 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
   }} else if (strncmp(commondata->outer_bc_type, "extrapolation", 50) == 0) {{
     apply_bcs_outerextrap_and_inner(commondata, params, &griddata[grid].bcstruct, rhs_gfs);
   }} else {{
-    fprintf(stderr, "Error: unrecognized outer_bc_type '%s' in cce_worldtube_data_output.\\n",
+    fprintf(stderr, "Error: unrecognized outer_bc_type '%s' in cce_worldtube_data_output.\n",
             commondata->outer_bc_type);
     BHAH_FREE(rhs_gfs);
     exit(EXIT_FAILURE);
-  }} // END ELSE: populate rhs_gfs BCs
+  }} // END ELSE: unrecognized outer_bc_type
 
   // Step 2: Collocation grid and per-shell scratch buffers.
   const int fd_half_width = {half_width};
@@ -690,7 +690,7 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
   if (rhat_xyz == NULL || dst_xx_center == NULL || dst_xx_off == NULL ||
       interp_y_center_slab == NULL || interp_rhs_center_slab == NULL ||
       interp_y_off_slab == NULL || rows_slab == NULL) {{
-    fprintf(stderr, "Error: CCE scratch buffer allocation failed.\\n");
+    fprintf(stderr, "Error: CCE scratch buffer allocation failed.\n");
     BHAH_FREE(rows_slab);
     BHAH_FREE(interp_y_off_slab);
     BHAH_FREE(interp_rhs_center_slab);
@@ -763,7 +763,7 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
         params->Nxx_plus_2NGHOSTS0, params->Nxx_plus_2NGHOSTS1, params->Nxx_plus_2NGHOSTS2,
         11, griddata[grid].xx, src_rhs_ptrs, n_pts, dst_xx_center, dst_rhs_center);
     if (err_y0 != 0 || err_rhs0 != 0) {{
-      fprintf(stderr, "Error: center-shell 3D interpolation failed at R_ext=%.6g (err_y=%d, err_rhs=%d).\\n",
+      fprintf(stderr, "Error: center-shell 3D interpolation failed at R_ext=%.6g (err_y=%d, err_rhs=%d).\n",
               R_ext, err_y0, err_rhs0);
       BHAH_FREE(rows_slab);
       BHAH_FREE(interp_y_off_slab);
@@ -837,7 +837,7 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
         params->Nxx_plus_2NGHOSTS0, params->Nxx_plus_2NGHOSTS1, params->Nxx_plus_2NGHOSTS2,
         11, griddata[grid].xx, src_y_ptrs, n_off_pts, dst_xx_off, dst_y_off);
     if (err_yoff != 0) {{
-      fprintf(stderr, "Error: off-center-shell 3D interpolation failed at R_ext=%.6g (err=%d).\\n",
+      fprintf(stderr, "Error: off-center-shell 3D interpolation failed at R_ext=%.6g (err=%d).\n",
               R_ext, err_yoff);
       BHAH_FREE(rows_slab);
       BHAH_FREE(interp_y_off_slab);
@@ -874,7 +874,7 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
     for (int p = 0; p < n_pts; p++) {{
       for (int d = 0; d < BHAH_CCE_NUM_DATASETS; d++) {{
         if (!isfinite(rows_30_mut[d][1 + p])) {{
-          fprintf(stderr, "Error: non-finite CCE output (dataset=%d, pt=%d, R_ext=%.6g, t=%.6g).\\n",
+          fprintf(stderr, "Error: non-finite CCE output (dataset=%d, pt=%d, R_ext=%.6g, t=%.6g).\n",
                   d, p, R_ext, (double)currtime);
           BHAH_FREE(rows_slab);
           BHAH_FREE(interp_y_off_slab);
@@ -923,7 +923,7 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
       }} // END IF: evaluate worldtube normal g^rr
       if (!valid_worldtube) {{
         fprintf(stderr, "Error: CCE worldtube non-Lorentzian or non-timelike at R_ext=%.6g, t=%.6g, pt=%d "
-                        "(alpha=%.6g, detg=%.6g, g^rr=%.6g).\\n",
+                        "(alpha=%.6g, detg=%.6g, g^rr=%.6g).\n",
                 R_ext, (double)currtime, p, alp, detg, g4U_rr);
         BHAH_FREE(rows_slab);
         BHAH_FREE(interp_y_off_slab);
@@ -946,7 +946,7 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
     }} else {{
       snprintf(filename, sizeof(filename), "BHaH_CCE_MetricNodal_cf%.2f_R%09.4f.h5",
                (double)commondata->convergence_factor, R_ext);
-    }} // END ELSE: format extraction-radius filename
+    }} // END ELSE: non-integer extraction radius
     const int is_fresh_start = (commondata->nn == 0) ? 1 : 0;
     cce_write_metric_nodal_h5(filename, is_fresh_start, l_max, (double)currtime, rows_30);
   }} // END LOOP: over CCE extraction radii

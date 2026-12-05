@@ -49,7 +49,8 @@ parser.add_argument(
 parser.add_argument(
     "--cce",
     action="store_true",
-    help="Enable SpECTRE CCE MetricNodal worldtube HDF5 diagnostics.",
+    help="Enable SpECTRE CCE MetricNodal worldtube HDF5 diagnostics "
+    "(requires OpenMP, double precision, and libhdf5).",
 )
 args = parser.parse_args()
 
@@ -195,6 +196,64 @@ if enable_bhahaha and fp_type != "double":
     raise ValueError(
         "BHaHAHA integration currently requires --floating_point_precision double."
     )
+if enable_cce_diagnostics and (parallelization == "cuda" or fp_type != "double"):
+    raise ValueError(
+        "--cce requires OpenMP (no --cuda) and --floating_point_precision double."
+    )
+
+# Resolve HDF5 compile/link flags for --cce before deleting the project directory:
+# env vars -> pkg-config -> h5cc -show -> RuntimeError.
+hdf5_cflags: List[str] = []
+hdf5_libs: List[str] = []
+if enable_cce_diagnostics:
+    env_hdf5_cflags = os.environ.get("HDF5_CFLAGS", "").strip()
+    env_hdf5_libs = os.environ.get("HDF5_LIBS", "").strip()
+    if env_hdf5_libs:
+        hdf5_cflags = shlex.split(env_hdf5_cflags)
+        hdf5_libs = shlex.split(env_hdf5_libs)
+    else:
+        if shutil.which("pkg-config") is not None:
+            for pkg_name in ("hdf5", "hdf5-serial"):
+                c_res = subprocess.run(
+                    ["pkg-config", "--cflags", pkg_name],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                l_res = subprocess.run(
+                    ["pkg-config", "--libs", pkg_name],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if (
+                    c_res.returncode == 0
+                    and l_res.returncode == 0
+                    and l_res.stdout.strip()
+                ):
+                    hdf5_cflags = shlex.split(c_res.stdout)
+                    hdf5_libs = shlex.split(l_res.stdout)
+                    break
+        if not hdf5_libs and shutil.which("h5cc") is not None:
+            h5cc_res = subprocess.run(
+                ["h5cc", "-show"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if h5cc_res.returncode == 0 and h5cc_res.stdout.strip():
+                for tok in shlex.split(h5cc_res.stdout)[1:]:
+                    if tok.startswith(("-I", "-D")):
+                        hdf5_cflags.append(tok)
+                    elif tok.startswith(("-L", "-l", "-Wl,")) or tok.endswith(
+                        (".a", ".so", ".dylib")
+                    ):
+                        hdf5_libs.append(tok)
+        if not hdf5_libs:
+            raise RuntimeError(
+                "Could not resolve HDF5 compile/link flags for --cce. Install libhdf5 "
+                "(pkg-config hdf5 / hdf5-serial or h5cc) or set HDF5_CFLAGS and HDF5_LIBS."
+            )
 
 BHaHAHA_subdir = "BHaHAHA"
 if fd_order != 6:
@@ -658,75 +717,18 @@ copy_files(
     subdirectory="intrinsics",
 )
 
-
-addl_CFLAGS_list: List[str] = ["$(shell gsl-config --cflags)"]
-addl_libraries_list: List[str] = [
-    "$(shell gsl-config --libs)",
-    *([f"-L{BHaHAHA_subdir}", f"-l{BHaHAHA_subdir}"] if enable_bhahaha else []),
-]
-if enable_cce_diagnostics:
-    # Resolve HDF5 compile/link flags: env vars -> pkg-config -> h5cc -show -> RuntimeError.
-    hdf5_cflags: List[str] = []
-    hdf5_libs: List[str] = []
-    env_hdf5_cflags = os.environ.get("HDF5_CFLAGS", "").strip()
-    env_hdf5_libs = os.environ.get("HDF5_LIBS", "").strip()
-    if env_hdf5_libs:
-        hdf5_cflags = shlex.split(env_hdf5_cflags)
-        hdf5_libs = shlex.split(env_hdf5_libs)
-    else:
-        if shutil.which("pkg-config") is not None:
-            for pkg_name in ("hdf5", "hdf5-serial"):
-                c_res = subprocess.run(
-                    ["pkg-config", "--cflags", pkg_name],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                l_res = subprocess.run(
-                    ["pkg-config", "--libs", pkg_name],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                if (
-                    c_res.returncode == 0
-                    and l_res.returncode == 0
-                    and l_res.stdout.strip()
-                ):
-                    hdf5_cflags = shlex.split(c_res.stdout)
-                    hdf5_libs = shlex.split(l_res.stdout)
-                    break
-        if not hdf5_libs and shutil.which("h5cc") is not None:
-            h5cc_res = subprocess.run(
-                ["h5cc", "-show"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if h5cc_res.returncode == 0 and h5cc_res.stdout.strip():
-                for tok in shlex.split(h5cc_res.stdout)[1:]:
-                    if tok.startswith(("-I", "-D")):
-                        hdf5_cflags.append(tok)
-                    elif tok.startswith(("-L", "-l", "-Wl,")) or tok.endswith(
-                        (".a", ".so", ".dylib")
-                    ):
-                        hdf5_libs.append(tok)
-        if not hdf5_libs:
-            raise RuntimeError(
-                "Could not resolve HDF5 compile/link flags for --cce. Install libhdf5 "
-                "(pkg-config hdf5 / hdf5-serial or h5cc) or set HDF5_CFLAGS and HDF5_LIBS."
-            )
-    addl_CFLAGS_list.extend(hdf5_cflags)
-    addl_libraries_list.extend(hdf5_libs)
-
 BHaH.Makefile_helpers.output_CFunctions_function_prototypes_and_construct_Makefile(
     project_dir=project_dir,
     project_name=project_name,
     exec_or_library_name=project_name,
     compiler_opt_option=("nvcc" if parallelization == "cuda" else "default"),
-    addl_CFLAGS=addl_CFLAGS_list,
+    addl_CFLAGS=["$(shell gsl-config --cflags)", *hdf5_cflags],
     addl_dirs_to_make=([BHaHAHA_subdir] if enable_bhahaha else []),
-    addl_libraries=addl_libraries_list,
+    addl_libraries=[
+        "$(shell gsl-config --libs)",
+        *([f"-L{BHaHAHA_subdir}", f"-l{BHaHAHA_subdir}"] if enable_bhahaha else []),
+        *hdf5_libs,
+    ],
     CC=("nvcc" if parallelization == "cuda" else "autodetect"),
     src_code_file_ext=("cu" if parallelization == "cuda" else "c"),
 )

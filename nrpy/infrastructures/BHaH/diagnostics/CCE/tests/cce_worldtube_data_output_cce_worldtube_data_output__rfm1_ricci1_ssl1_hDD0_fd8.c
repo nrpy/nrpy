@@ -90,7 +90,7 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
       create_new = 1;
     } else {
       fclose(fp_probe);
-    } // END ELSE: probe existing HDF5 file
+    } // END ELSE: existing HDF5 file found
   } // END IF: determine open mode
 
   hid_t file_id = -1;
@@ -219,7 +219,7 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
           H5Dread(dsets[lapse_dataset_idx], H5T_NATIVE_DOUBLE, mem_t_space, lapse_space, H5P_DEFAULT, time_col) < 0) {
         fprintf(stderr, "Error: failed reading timestamps from '/Lapse.dat' in '%s'.\n", filename);
         exit(EXIT_FAILURE);
-      } // END IF: read Lapse timestamps
+      } // END IF: Lapse timestamp read failed
       H5Sclose(mem_t_space);
       H5Sclose(lapse_space);
 
@@ -341,7 +341,7 @@ void cce_worldtube_data_output(commondata_struct *restrict commondata, griddata_
     fprintf(stderr, "Error: unrecognized outer_bc_type '%s' in cce_worldtube_data_output.\n", commondata->outer_bc_type);
     BHAH_FREE(rhs_gfs);
     exit(EXIT_FAILURE);
-  } // END ELSE: populate rhs_gfs BCs
+  } // END ELSE: unrecognized outer_bc_type
 
   // Step 2: Collocation grid and per-shell scratch buffers.
   const int fd_half_width = 4;
@@ -620,7 +620,7 @@ void cce_worldtube_data_output(commondata_struct *restrict commondata, griddata_
       snprintf(filename, sizeof(filename), "BHaH_CCE_MetricNodal_cf%.2f_R%04d.h5", (double)commondata->convergence_factor, (int)r_round);
     } else {
       snprintf(filename, sizeof(filename), "BHaH_CCE_MetricNodal_cf%.2f_R%09.4f.h5", (double)commondata->convergence_factor, R_ext);
-    } // END ELSE: format extraction-radius filename
+    } // END ELSE: non-integer extraction radius
     const int is_fresh_start = (commondata->nn == 0) ? 1 : 0;
     cce_write_metric_nodal_h5(filename, is_fresh_start, l_max, (double)currtime, rows_30);
   } // END LOOP: over CCE extraction radii

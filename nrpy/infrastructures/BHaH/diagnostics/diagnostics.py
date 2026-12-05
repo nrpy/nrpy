@@ -7,8 +7,10 @@ current step is an output step from time, dt, and diagnostics_output_every; allo
 diagnostic_gfs; optionally exports raytracing data; populates diagnostic_gfs via
 diagnostic_gfs_set(...); conditionally calls diagnostics that consume
 diagnostic_gfs; releases temporary storage; and advances the progress indicator.
-Hooks to free and later restore MoL scratch arrays are present but currently
-disabled in the emitted code.
+When CCE diagnostics are enabled, cce_worldtube_data_output(...) is called every
+step outside the diagnostics_output_every conditional and applies its own
+cce_output_every cadence. Hooks to free and later restore MoL scratch arrays are
+present but currently disabled in the emitted code.
 
 Preconditions / constraints (documentation only; not enforced here):
 - diagnostics_output_every > 0 (the scheduling rule divides by this value).
@@ -68,7 +70,10 @@ def _register_CFunction_diagnostics(  # pylint: disable=unused-argument
     and on output steps it allocates diagnostic_gfs, optionally exports raytracing data,
     populates diagnostic_gfs via
     diagnostic_gfs_set(...), invokes diagnostics that consume diagnostic_gfs, then frees
-    temporary storage.
+    temporary storage. When enable_cce_diagnostics=True, the driver also calls
+    cce_worldtube_data_output(...) on every step, outside the diagnostics_output_every
+    conditional; that function returns immediately except on steps selected by its own
+    cce_output_every cadence, when it writes worldtube HDF5 output.
 
     Scheduling note:
     The rule uses a tolerance window of 0.5 * dt around the nominal output times.
@@ -125,7 +130,22 @@ def _register_CFunction_diagnostics(  # pylint: disable=unused-argument
         "BHaH_function_prototypes.h",
         "diagnostics/diagnostic_gfs.h",
     ]
-    desc = """
+    cce_overview = ""
+    output_post = (
+        "On output steps, all enabled diagnostics execute and may write output."
+    )
+    non_output_post = "On non-output steps, no diagnostic I/O occurs and the solution state is unchanged."
+    if enable_cce_diagnostics:
+        cce_overview = """
+ * CCE worldtube output: cce_worldtube_data_output(...) is called every step, outside
+ * the diagnostics_output_every conditional, and applies its own cadence,
+ * commondata->cce_output_every. On CCE output steps it writes worldtube metric data to
+ * HDF5 files and recomputes, at the current time, the auxiliary data it needs
+ * (SSL_Gaussian_prefactor and the Ricci tensor in auxevol_gfs, when enabled); the
+ * evolved gridfunctions y_n_gfs are unchanged."""
+        output_post = "On output steps, all diagnostics gated by diagnostics_output_every execute and may write output."
+        non_output_post = "On non-output steps, only CCE worldtube HDF5 output may occur (on cce_output_every steps); y_n_gfs is unchanged."
+    desc = rf"""
  * @file diagnostics.c
  * @brief Top-level driver that schedules and runs all enabled diagnostics.
  *
@@ -136,7 +156,7 @@ def _register_CFunction_diagnostics(  # pylint: disable=unused-argument
  * diagnostic_gfs via diagnostic_gfs_set(...), and then runs diagnostics that consume
  * diagnostic_gfs, such as diagnostics_nearest(...), diagnostics_interp(...), and
  * diagnostics_volume_integration(...). Temporary storage is freed before returning.
- * Independently of output steps, a progress indicator is advanced every call.
+ * Independently of output steps, a progress indicator is advanced every call.{cce_overview}
  *
  * Scheduling rule (time-based with tolerance window):
  *   fabs(round(time / diagnostics_output_every) * diagnostics_output_every - time) < 0.5 * dt
@@ -157,8 +177,8 @@ def _register_CFunction_diagnostics(  # pylint: disable=unused-argument
  * - Generated diagnostics interfaces and indices are consistent with the build.
  *
  * @post
- * - On output steps, all enabled diagnostics execute and may write output.
- * - On non-output steps, no diagnostic I/O occurs and the solution state is unchanged.
+ * - {output_post}
+ * - {non_output_post}
  * - The progress indicator advances every call.
  *
  * @param[in,out] commondata  Global simulation metadata and run-time parameters
@@ -346,6 +366,20 @@ def register_all_diagnostics(
     Doctests:
     None.
     """
+    if enable_cce_diagnostics:
+        parallelization = cast(str, par.parval_from_str("parallelization"))
+        if parallelization == "cuda":
+            raise ValueError(
+                "CCE worldtube diagnostics currently support only host/OpenMP builds "
+                "(parallelization != 'cuda')."
+            )
+        fp_type = cast(str, par.parval_from_str("fp_type"))
+        if fp_type != "double":
+            raise ValueError(
+                "CCE worldtube diagnostics require fp_type == 'double', "
+                f"got fp_type == '{fp_type}'."
+            )
+
     filenames_list_to_copy = []
     if enable_nearest_diagnostics:
         filenames_list_to_copy += ["diagnostics_nearest_common.h"]
@@ -390,20 +424,6 @@ def register_all_diagnostics(
                 "Raytracing binary exporters currently support only Cartesian "
                 "and Spherical coordinate systems. Extend the raytracing file "
                 f"header and coordinate fields before enabling them for {CoordSystem}."
-            )
-
-    if enable_cce_diagnostics:
-        parallelization = cast(str, par.parval_from_str("parallelization"))
-        if parallelization == "cuda":
-            raise ValueError(
-                "CCE worldtube diagnostics currently support only host/OpenMP builds "
-                "(parallelization != 'cuda')."
-            )
-        fp_type = cast(str, par.parval_from_str("fp_type"))
-        if fp_type != "double":
-            raise ValueError(
-                "CCE worldtube diagnostics require fp_type == 'double', "
-                f"got fp_type == '{fp_type}'."
             )
 
     _register_CFunction_diagnostics(
