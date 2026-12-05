@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from inspect import currentframe as cfr
 from types import FrameType as FT
-from typing import Iterator, Tuple, Union, cast
+from typing import List, Tuple, Union, cast
 
 import nrpy.c_codegen as ccg
 import nrpy.c_function as cfc
@@ -31,36 +31,6 @@ import nrpy.indexedexp as ixp
 import nrpy.params as par
 import nrpy.reference_metric as refmetric
 from nrpy.infrastructures.BHaH import generalrfm_cart_to_xx, inverse_fisheye
-
-
-def _access_auxevol_gf(
-    name: str, i0: str = "i0", i1: str = "i1", i2: str = "i2"
-) -> str:
-    return (
-        gri.BHaHGridFunction.access_gf(name, 0, 0, 0, gf_array_name="auxevol_gfs")
-        .replace("i0", i0)
-        .replace("i1", i1)
-        .replace("i2", i2)
-    )
-
-
-def _metric_components() -> Iterator[Tuple[str, Tuple[int, ...]]]:
-    """
-    Enumerate the independent reference-metric components.
-
-    :yields: Tensor name and component indices in forward code-generation order.
-    """
-    for i in range(3):
-        for j in range(i, 3):
-            yield "ghatDD", (i, j)
-            yield "ghatUU", (i, j)
-    yield "detgammahat", ()
-    for i in range(3):
-        for j in range(i, 3):
-            for k in range(3):
-                yield "ghatDDdD", (i, j, k)
-                for l in range(k, 3):
-                    yield "ghatDDdDD", (i, j, k, l)
 
 
 def register_CFunction_generalrfm_precompute(
@@ -119,9 +89,22 @@ def register_CFunction_generalrfm_precompute(
         _ = gri.register_gridfunctions_for_single_rankN(
             "ghatDDdDD", rank=4, symmetry="sym01_sym23", group="AUXEVOL"
         )
-    components = list(_metric_components())
+    components: List[Tuple[str, Tuple[int, ...]]] = []
+    for i in range(3):
+        for j in range(i, 3):
+            components.append(("ghatDD", (i, j)))
+            components.append(("ghatUU", (i, j)))
+    components.append(("detgammahat", ()))
+    for i in range(3):
+        for j in range(i, 3):
+            for k in range(3):
+                components.append(("ghatDDdD", (i, j, k)))
+                for l in range(k, 3):
+                    components.append(("ghatDDdDD", (i, j, k, l)))
     var_list = [
-        _access_auxevol_gf(name + "".join(map(str, indices)))
+        gri.BHaHGridFunction.access_gf(
+            name + "".join(map(str, indices)), 0, 0, 0, gf_array_name="auxevol_gfs"
+        )
         for name, indices in components
     ]
     if provider_name == "inverse_fisheye":
