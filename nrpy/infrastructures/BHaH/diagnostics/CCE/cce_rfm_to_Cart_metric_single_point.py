@@ -12,10 +12,10 @@ enabled), and optionally the 9 row-major inverse-Jacobian entries
 ``J^a_i = d(xx^a)/d(x_Cart^i)`` used to compute local physical radial spacing.
 
 For ``GeneralRFM_fisheyeN*`` and ``GeneralRFM_spheroidal_fisheyeN*``, the C
-kernel evaluates the compact forward Jacobian ``Jac_dUCart_dDrfmUD`` into
-local variables and inverts it numerically in C, using
-``ixp.generic_matrix_inverter3x3`` on placeholder symbols, to avoid expanding
-large symbolic inverse-Jacobian trees.
+kernel evaluates the compact forward Jacobian ``Jac_dUCart_dDrfmUD`` once into
+the local variables ``F_fwdUD00..22``, which the shift expressions reuse, and
+inverts it numerically in C, using ``ixp.generic_matrix_inverter3x3`` on
+placeholder symbols, to avoid expanding large symbolic inverse-Jacobian trees.
 
 Author: Zachariah B. Etienne
         zachetie **at** gmail **dot* com

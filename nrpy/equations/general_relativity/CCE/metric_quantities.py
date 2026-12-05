@@ -21,9 +21,10 @@ BHaH coordinate systems and flat-pullback ``GeneralRFM`` providers
 (``fisheye`` and ``spheroidal_fisheye``). Using this identity eliminates
 ``rfm.ghatDD`` placeholder symbols and ensures machine-exact flat space. For
 ``GeneralRFM`` providers, the metric and time-derivative expressions are
-parameterized in symbolic inverse-Jacobian entries ``J_invUD`` so the C kernel
-can invert the compact forward Jacobian ``Jac_dUCart_dDrfmUD`` numerically in
-3x3 without expanding a large symbolic inverse Jacobian.
+parameterized in symbolic forward- and inverse-Jacobian entries ``F_fwdUD`` and
+``J_invUD``, so the C kernel evaluates the compact forward Jacobian
+``Jac_dUCart_dDrfmUD`` once and inverts it numerically in 3x3 without expanding
+a large symbolic inverse Jacobian.
 
 Author: Zachariah B. Etienne
         zachetie **at** gmail **dot* com
@@ -53,8 +54,11 @@ class CCEMetricQuantities:
     NRPy's standard coordinate-parameter and ``GeneralRFM`` ``ghatDD*``
     registrations while avoiding BSSN ``EVOL`` gridfunction registration.
     For ``GeneralRFM`` coordinate systems, ``Jac_dUrfm_dDCartUD`` holds the
-    placeholder symbols ``J_invUD00..22`` rather than the inverse Jacobian; the
-    C kernel fills them by inverting ``Jac_dUCart_dDrfmUD`` numerically.
+    placeholder symbols ``J_invUD00..22`` rather than the inverse Jacobian, and
+    ``betaU_Cart``/``dt_betaU_Cart`` use the placeholder symbols ``F_fwdUD00..22``
+    for the entries of ``Jac_dUCart_dDrfmUD``; the C kernel evaluates
+    ``Jac_dUCart_dDrfmUD`` into ``F_fwdUD`` and fills ``J_invUD`` by inverting it
+    numerically.
 
     Doctests:
     >>> import contextlib
@@ -128,11 +132,14 @@ class CCEMetricQuantities:
 
         # Step 5: Select forward Jacobian F^i_a and inverse Jacobian J^a_i.
         #         For GeneralRFM flat-pullback providers, parameterize in symbolic
-        #         J_invUD so C code performs 3x3 numeric inversion of compact F^i_a.
+        #         F_fwdUD and J_invUD so C code evaluates compact F^i_a once and
+        #         performs 3x3 numeric inversion of it.
         self.Jac_dUCart_dDrfmUD: List[List[sp.Expr]] = rfm.Jac_dUCart_dDrfmUD
         if self.use_numeric_jacobian_inverse:
+            F_fwdUD: List[List[sp.Expr]] = ixp.declarerank2("F_fwdUD", symmetry="nosym")
             J_invUD: List[List[sp.Expr]] = ixp.declarerank2("J_invUD", symmetry="nosym")
         else:
+            F_fwdUD = rfm.Jac_dUCart_dDrfmUD
             J_invUD = rfm.Jac_dUrfm_dDCartUD
         self.Jac_dUrfm_dDCartUD: List[List[sp.Expr]] = J_invUD
 
@@ -176,7 +183,7 @@ class CCEMetricQuantities:
             beta_i: sp.Expr = sp.sympify(0)
             dt_beta_i: sp.Expr = sp.sympify(0)
             for a in range(3):
-                f_re = self.Jac_dUCart_dDrfmUD[i][a] * rfm.ReU[a]
+                f_re = F_fwdUD[i][a] * rfm.ReU[a]
                 beta_i += f_re * vetU[a]
                 dt_beta_i += f_re * vet_rhsU[a]
             self.betaU_Cart[i] = beta_i
@@ -300,9 +307,10 @@ if __name__ == "__main__":
                     ), f"dt_gammaDD_Cart[{ii}][{jj}] mismatch for cf={cf_choice}"
 
         # Check 3: GeneralRFM flat-pullback providers have zero ghatDD symbols and, at one
-        #          point given by exact rationals, satisfy F^{-1} == Jac_dUrfm_dDCartUD and
-        #          J^T (F^T F) J == I, and give gammaDD_Cart / dt_gammaDD_Cart equal to the
-        #          reference-basis expressions when J_invUD = F^{-1}.
+        #          point given by exact rationals, the numeric inverse J = F^{-1} satisfies
+        #          F J == I; with F_fwdUD = F and J_invUD = J, gammaDD_Cart equals
+        #          e^{4 phi} J^T (F^T F + hDD) J, dt_gammaDD_Cart equals its time derivative,
+        #          and betaU_Cart / dt_betaU_Cart equal F vetU / F vet_rhsU.
         par.set_parval_from_str("EvolvedConformalFactor_cf", "W")
         hDD_num_vals = [
             [sp.Rational("0.07"), sp.Rational("-0.03"), sp.Rational("0.02")],
@@ -334,10 +342,23 @@ if __name__ == "__main__":
             "cf": cf_num,
             "cf_rhs": cfrhs_num,
         }
+        vet_num_vals = [
+            sp.Rational("0.021"),
+            sp.Rational("-0.034"),
+            sp.Rational("0.017"),
+        ]
+        vetrhs_num_vals = [
+            sp.Rational("-0.008"),
+            sp.Rational("0.012"),
+            sp.Rational("0.004"),
+        ]
         for aa in range(3):
+            base_pt_map[f"vetU{aa}"] = vet_num_vals[aa]
+            base_pt_map[f"vet_rhsU{aa}"] = vetrhs_num_vals[aa]
             for bb in range(aa, 3):
                 base_pt_map[f"hDD{aa}{bb}"] = hDD_num_vals[aa][bb]
                 base_pt_map[f"h_rhsDD{aa}{bb}"] = hrhs_num_vals[aa][bb]
+        F_fwdUD_sym = ixp.declarerank2("F_fwdUD", symmetry="nosym")
         J_invUD_sym = ixp.declarerank2("J_invUD", symmetry="nosym")
 
         for grfm_coord in ("GeneralRFM_fisheyeN1", "GeneralRFM_spheroidal_fisheyeN1"):
@@ -346,7 +367,6 @@ if __name__ == "__main__":
             gri.glb_gridfcs_dict.clear()
             gri.glb_gridfcs_dict.update(saved_gfs)
             cmq_g = CCEMetricQuantities(CoordSystem=grfm_coord)
-            rfm_g = refmetric.reference_metric[grfm_coord]
             assert cmq_g.use_numeric_jacobian_inverse
             all_exprs: List[sp.Expr] = [cmq_g.alpha_Cart, cmq_g.dt_alpha_Cart]
             for ii in range(3):
@@ -372,9 +392,6 @@ if __name__ == "__main__":
             eval_syms = set()
             for expr in all_exprs:
                 eval_syms |= expr.free_symbols
-            for row in rfm_g.Jac_dUrfm_dDCartUD:
-                for expr in row:
-                    eval_syms |= expr.free_symbols
             pt_subs = {
                 sym: base_pt_map[str(sym)]
                 for sym in eval_syms
@@ -387,47 +404,43 @@ if __name__ == "__main__":
             F_mat = sp.Matrix(F_list)
             J_num_list, _ = ixp.generic_matrix_inverter3x3(F_list)
             J_num = sp.Matrix(J_num_list)
-            J_direct = sp.Matrix(
-                [
-                    [
-                        rfm_g.Jac_dUrfm_dDCartUD[aa][ii].xreplace(pt_subs)
-                        for ii in range(3)
-                    ]
-                    for aa in range(3)
-                ]
-            )
-            ghat_num = F_mat.T * F_mat
-            pullback = J_num.T * ghat_num * J_num - sp.eye(3)
-            for aa in range(3):
-                for ii in range(3):
+            F_J_minus_I = F_mat * J_num - sp.eye(3)
+            for ii in range(3):
+                for jj in range(3):
                     assert ve.check_zero(
-                        J_num[aa, ii] - J_direct[aa, ii]
-                    ), f"{grfm_coord}: F^-1 vs Jac_dUrfm_dDCartUD [{aa}][{ii}]"
-                    assert ve.check_zero(
-                        pullback[aa, ii]
-                    ), f"{grfm_coord}: J^T ghat J != I at [{aa}][{ii}]"
+                        F_J_minus_I[ii, jj]
+                    ), f"{grfm_coord}: F J != I at [{ii}][{jj}]"
 
-            j_inv_subs: Dict[sp.Basic, sp.Expr] = dict(pt_subs)
-            for aa in range(3):
-                for ii in range(3):
-                    j_inv_subs[J_invUD_sym[aa][ii]] = J_num[aa, ii]
+            jac_subs: Dict[sp.Basic, sp.Expr] = dict(pt_subs)
+            for ii in range(3):
+                for aa in range(3):
+                    jac_subs[F_fwdUD_sym[ii][aa]] = F_mat[ii, aa]
+                    jac_subs[J_invUD_sym[aa][ii]] = J_num[aa, ii]
             H_mat = sp.Matrix(hDD_num_vals)
             Hrhs_mat = sp.Matrix(hrhs_num_vals)
             exp4_num = sp.Integer(1) / (cf_num * cf_num)
             dtexp4_num = sp.Integer(-2) * cfrhs_num / (cf_num * cf_num * cf_num)
-            gammabar_ref_mat = J_direct.T * (ghat_num + H_mat) * J_direct
+            gammabar_ref_mat = J_num.T * (F_mat.T * F_mat + H_mat) * J_num
             gamma_ref_mat = exp4_num * gammabar_ref_mat
             dt_gamma_ref_mat = dtexp4_num * gammabar_ref_mat + exp4_num * (
-                J_direct.T * Hrhs_mat * J_direct
+                J_num.T * Hrhs_mat * J_num
             )
+            beta_ref = F_mat * sp.Matrix(vet_num_vals)
+            dt_beta_ref = F_mat * sp.Matrix(vetrhs_num_vals)
             for ii in range(3):
+                assert ve.check_zero(
+                    cmq_g.betaU_Cart[ii].xreplace(jac_subs) - beta_ref[ii]
+                ), f"{grfm_coord}: betaU_Cart[{ii}] mismatch"
+                assert ve.check_zero(
+                    cmq_g.dt_betaU_Cart[ii].xreplace(jac_subs) - dt_beta_ref[ii]
+                ), f"{grfm_coord}: dt_betaU_Cart[{ii}] mismatch"
                 for jj in range(ii, 3):
                     assert ve.check_zero(
-                        cmq_g.gammaDD_Cart[ii][jj].xreplace(j_inv_subs)
+                        cmq_g.gammaDD_Cart[ii][jj].xreplace(jac_subs)
                         - gamma_ref_mat[ii, jj]
                     ), f"{grfm_coord}: gammaDD_Cart[{ii}][{jj}] mismatch"
                     assert ve.check_zero(
-                        cmq_g.dt_gammaDD_Cart[ii][jj].xreplace(j_inv_subs)
+                        cmq_g.dt_gammaDD_Cart[ii][jj].xreplace(jac_subs)
                         - dt_gamma_ref_mat[ii, jj]
                     ), f"{grfm_coord}: dt_gammaDD_Cart[{ii}][{jj}] mismatch"
 
