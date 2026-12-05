@@ -45,11 +45,19 @@ parser.add_argument(
     help="Floating point precision (e.g. float, double).",
     default="double",
 )
+parser.add_argument(
+    "--cce",
+    action="store_true",
+    help="Write SpECTRE Cauchy-characteristic extraction (CCE) worldtube metric data "
+    "to HDF5 (MetricNodal format); requires OpenMP, double precision, and libhdf5 "
+    "visible to pkg-config as hdf5.",
+)
 args = parser.parse_args()
 
 # Code-generation-time parameters:
 fp_type = args.floating_point_precision.lower()
 enable_fCCZ4 = args.fccz4
+enable_cce_diagnostics = args.cce
 enable_YBS_Gamma_constraint_adjustment = False
 enable_YBS_momentum_constraint_adjustment = False
 # Default to openmp; override with cuda if --cuda is set
@@ -188,6 +196,10 @@ if enable_bhahaha and fp_type != "double":
     raise ValueError(
         "BHaHAHA integration currently requires --floating_point_precision double."
     )
+if enable_cce_diagnostics and (parallelization == "cuda" or fp_type != "double"):
+    raise ValueError(
+        "--cce requires OpenMP (no --cuda) and --floating_point_precision double."
+    )
 
 BHaHAHA_subdir = "BHaHAHA"
 if fd_order != 6:
@@ -250,7 +262,7 @@ if enable_bhahaha:
     BHaH.BHaHAHA.BHaH_implementation.register_CFunction_bhahaha_find_horizons(
         max_horizons=3
     )
-if enable_bhahaha or enable_psi4_diagnostics:
+if enable_bhahaha or enable_psi4_diagnostics or enable_cce_diagnostics:
     BHaH.BHaHAHA.interpolation_3d_general__uniform_src_grid.register_CFunction_interpolation_3d_general__uniform_src_grid(
         enable_simd=enable_intrinsics,
         project_dir=project_dir,
@@ -299,6 +311,7 @@ BHaH.diagnostics.diagnostics.register_all_diagnostics(
     enable_free_auxevol=False,
     enable_psi4_diagnostics=enable_psi4_diagnostics,
     enable_bhahaha=enable_bhahaha,
+    enable_cce_diagnostics=enable_cce_diagnostics,
 )
 BHaH.general_relativity.diagnostic_gfs_set.register_CFunction_diagnostic_gfs_set(
     enable_interp_diagnostics=False,
@@ -405,6 +418,10 @@ if enable_psi4_diagnostics:
     BHaH.special_functions.spin_weight_minus2_spherical_harmonics.register_CFunction_spin_weight_minus2_sph_harmonics(
         swm2sh_maximum_l_mode_generated=swm2sh_maximum_l_mode_generated
     )
+if enable_cce_diagnostics:
+    BHaH.diagnostics.CCE.cce_rfm_to_Cart_metric_single_point.register_CFunction_cce_rfm_to_Cart_metric_single_point(
+        CoordSystem=CoordSystem,
+    )
 
 if __name__ == "__main__":
     pcg.do_parallel_codegen()
@@ -463,6 +480,11 @@ if enable_rhs_eval_with_Ricci:
     rhs_string = rhs_string.replace(
         "Ricci_eval(params, rfmstruct, RK_INPUT_GFS, auxevol_gfs);", ""
     ).replace("rhs_eval(", "rhs_eval_with_Ricci(")
+if enable_cce_diagnostics:
+    BHaH.diagnostics.CCE.cce_worldtube_data_output.register_CFunction_cce_worldtube_data_output(
+        rhs_string=rhs_string,
+        default_cce_out_every=diagnostics_output_every,
+    )
 
 BHaH.MoLtimestepping.register_all.register_CFunctions(
     MoL_method=MoL_method,
@@ -642,11 +664,15 @@ BHaH.Makefile_helpers.output_CFunctions_function_prototypes_and_construct_Makefi
     project_name=project_name,
     exec_or_library_name=project_name,
     compiler_opt_option=("nvcc" if parallelization == "cuda" else "default"),
-    addl_CFLAGS=["$(shell gsl-config --cflags)"],
+    addl_CFLAGS=[
+        "$(shell gsl-config --cflags)",
+        *(["$(shell pkg-config --cflags hdf5)"] if enable_cce_diagnostics else []),
+    ],
     addl_dirs_to_make=([BHaHAHA_subdir] if enable_bhahaha else []),
     addl_libraries=[
         "$(shell gsl-config --libs)",
         *([f"-L{BHaHAHA_subdir}", f"-l{BHaHAHA_subdir}"] if enable_bhahaha else []),
+        *(["$(shell pkg-config --libs hdf5)"] if enable_cce_diagnostics else []),
     ],
     CC=("nvcc" if parallelization == "cuda" else "autodetect"),
     src_code_file_ext=("cu" if parallelization == "cuda" else "c"),
