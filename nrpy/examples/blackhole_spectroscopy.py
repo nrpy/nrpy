@@ -18,10 +18,11 @@ import os
 #########################################################
 # STEP 1: Import needed Python modules, then set codegen
 #         and compile-time parameters.
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 import nrpy.helpers.parallel_codegen as pcg
 from nrpy import params as par
@@ -45,11 +46,18 @@ parser.add_argument(
     help="Floating point precision (e.g. float, double).",
     default="double",
 )
+parser.add_argument(
+    "--cce",
+    action="store_true",
+    help="Enable SpECTRE CCE MetricNodal worldtube HDF5 diagnostics "
+    "(requires OpenMP, double precision, and libhdf5).",
+)
 args = parser.parse_args()
 
 # Code-generation-time parameters:
 fp_type = args.floating_point_precision.lower()
 enable_fCCZ4 = args.fccz4
+enable_cce_diagnostics = args.cce
 enable_YBS_Gamma_constraint_adjustment = False
 enable_YBS_momentum_constraint_adjustment = False
 # Default to openmp; override with cuda if --cuda is set
@@ -188,6 +196,64 @@ if enable_bhahaha and fp_type != "double":
     raise ValueError(
         "BHaHAHA integration currently requires --floating_point_precision double."
     )
+if enable_cce_diagnostics and (parallelization == "cuda" or fp_type != "double"):
+    raise ValueError(
+        "--cce requires OpenMP (no --cuda) and --floating_point_precision double."
+    )
+
+# Resolve HDF5 compile/link flags for --cce before deleting the project directory:
+# env vars -> pkg-config -> h5cc -show -> RuntimeError.
+hdf5_cflags: List[str] = []
+hdf5_libs: List[str] = []
+if enable_cce_diagnostics:
+    env_hdf5_cflags = os.environ.get("HDF5_CFLAGS", "").strip()
+    env_hdf5_libs = os.environ.get("HDF5_LIBS", "").strip()
+    if env_hdf5_libs:
+        hdf5_cflags = shlex.split(env_hdf5_cflags)
+        hdf5_libs = shlex.split(env_hdf5_libs)
+    else:
+        if shutil.which("pkg-config") is not None:
+            for pkg_name in ("hdf5", "hdf5-serial"):
+                c_res = subprocess.run(
+                    ["pkg-config", "--cflags", pkg_name],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                l_res = subprocess.run(
+                    ["pkg-config", "--libs", pkg_name],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if (
+                    c_res.returncode == 0
+                    and l_res.returncode == 0
+                    and l_res.stdout.strip()
+                ):
+                    hdf5_cflags = shlex.split(c_res.stdout)
+                    hdf5_libs = shlex.split(l_res.stdout)
+                    break
+        if not hdf5_libs and shutil.which("h5cc") is not None:
+            h5cc_res = subprocess.run(
+                ["h5cc", "-show"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if h5cc_res.returncode == 0 and h5cc_res.stdout.strip():
+                for tok in shlex.split(h5cc_res.stdout)[1:]:
+                    if tok.startswith(("-I", "-D")):
+                        hdf5_cflags.append(tok)
+                    elif tok.startswith(("-L", "-l", "-Wl,")) or tok.endswith(
+                        (".a", ".so", ".dylib")
+                    ):
+                        hdf5_libs.append(tok)
+        if not hdf5_libs:
+            raise RuntimeError(
+                "Could not resolve HDF5 compile/link flags for --cce. Install libhdf5 "
+                "(pkg-config hdf5 / hdf5-serial or h5cc) or set HDF5_CFLAGS and HDF5_LIBS."
+            )
 
 BHaHAHA_subdir = "BHaHAHA"
 if fd_order != 6:
@@ -250,7 +316,7 @@ if enable_bhahaha:
     BHaH.BHaHAHA.BHaH_implementation.register_CFunction_bhahaha_find_horizons(
         max_horizons=3
     )
-if enable_bhahaha or enable_psi4_diagnostics:
+if enable_bhahaha or enable_psi4_diagnostics or enable_cce_diagnostics:
     BHaH.BHaHAHA.interpolation_3d_general__uniform_src_grid.register_CFunction_interpolation_3d_general__uniform_src_grid(
         enable_simd=enable_intrinsics,
         project_dir=project_dir,
@@ -299,6 +365,7 @@ BHaH.diagnostics.diagnostics.register_all_diagnostics(
     enable_free_auxevol=False,
     enable_psi4_diagnostics=enable_psi4_diagnostics,
     enable_bhahaha=enable_bhahaha,
+    enable_cce_diagnostics=enable_cce_diagnostics,
 )
 BHaH.general_relativity.diagnostic_gfs_set.register_CFunction_diagnostic_gfs_set(
     enable_interp_diagnostics=False,
@@ -405,12 +472,25 @@ if enable_psi4_diagnostics:
     BHaH.special_functions.spin_weight_minus2_spherical_harmonics.register_CFunction_spin_weight_minus2_sph_harmonics(
         swm2sh_maximum_l_mode_generated=swm2sh_maximum_l_mode_generated
     )
+if enable_cce_diagnostics:
+    BHaH.diagnostics.CCE.cce_rfm_to_Cart_metric_single_point.register_CFunction_cce_rfm_to_Cart_metric_single_point(
+        CoordSystem=CoordSystem,
+    )
 
 if __name__ == "__main__":
     pcg.do_parallel_codegen()
 # Does not need to be parallelized.
 if enable_psi4_diagnostics:
     BHaH.general_relativity.psi4_spinweightm2_decomposition.register_CFunction_psi4_spinweightm2_decomposition()
+if enable_cce_diagnostics:
+    BHaH.diagnostics.CCE.cce_worldtube_data_output.register_CFunction_cce_worldtube_data_output(
+        enable_rfm_precompute=enable_rfm_precompute,
+        enable_RbarDD_gridfunctions=separate_Ricci_and_BSSN_RHS,
+        enable_SSL=enable_SSL,
+        enable_hDDdD_gridfunctions=enable_hDDdD_gridfunctions,
+        fd_order=None,
+        default_cce_out_every=diagnostics_output_every,
+    )
 
 if num_fisheye_transitions is not None:
     BHaH.fisheye.phys_params_to_fisheye.register_CFunction_fisheye_params_from_physical_N(
@@ -642,11 +722,12 @@ BHaH.Makefile_helpers.output_CFunctions_function_prototypes_and_construct_Makefi
     project_name=project_name,
     exec_or_library_name=project_name,
     compiler_opt_option=("nvcc" if parallelization == "cuda" else "default"),
-    addl_CFLAGS=["$(shell gsl-config --cflags)"],
+    addl_CFLAGS=["$(shell gsl-config --cflags)", *hdf5_cflags],
     addl_dirs_to_make=([BHaHAHA_subdir] if enable_bhahaha else []),
     addl_libraries=[
         "$(shell gsl-config --libs)",
         *([f"-L{BHaHAHA_subdir}", f"-l{BHaHAHA_subdir}"] if enable_bhahaha else []),
+        *hdf5_libs,
     ],
     CC=("nvcc" if parallelization == "cuda" else "autodetect"),
     src_code_file_ext=("cu" if parallelization == "cuda" else "c"),
