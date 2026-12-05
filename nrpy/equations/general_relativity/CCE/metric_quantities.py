@@ -27,7 +27,7 @@ Author: Zachariah B. Etienne
         zachetie **at** gmail **dot* com
 """
 
-from typing import List
+from typing import Any, Dict, List
 
 import sympy as sp
 
@@ -142,8 +142,8 @@ class CCEMetricQuantities:
         eps_rhsDD_Cart = ixp.zerorank2()
         for i in range(3):
             for j in range(i, 3):
-                eps_ij = sp.sympify(0)
-                eps_rhs_ij = sp.sympify(0)
+                eps_ij: sp.Expr = sp.sympify(0)
+                eps_rhs_ij: sp.Expr = sp.sympify(0)
                 for a in range(3):
                     for b in range(3):
                         jac_re = J_invUD[a][i] * J_invUD[b][j] * rfm.ReDD[a][b]
@@ -173,8 +173,8 @@ class CCEMetricQuantities:
         self.betaU_Cart: List[sp.Expr] = ixp.zerorank1()
         self.dt_betaU_Cart: List[sp.Expr] = ixp.zerorank1()
         for i in range(3):
-            beta_i = sp.sympify(0)
-            dt_beta_i = sp.sympify(0)
+            beta_i: sp.Expr = sp.sympify(0)
+            dt_beta_i: sp.Expr = sp.sympify(0)
             for a in range(3):
                 f_re = self.Jac_dUCart_dDrfmUD[i][a] * rfm.ReU[a]
                 beta_i += f_re * vetU[a]
@@ -421,7 +421,7 @@ if __name__ == "__main__":
                 pullback_err < 1e-14
             ), f"{grfm_coord}: J^T ghat J != I err={pullback_err}"
 
-            j_inv_subs = dict(pt_subs)
+            j_inv_subs: Dict[Any, Any] = dict(pt_subs)
             for sym in eval_syms:
                 sname = str(sym)
                 if sname.startswith("J_invUD") and len(sname) == 9:
