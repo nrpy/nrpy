@@ -1485,7 +1485,12 @@ def output_timestepping_ci(
     :param enable_charm_checkpointing: Enable checkpointing using Charm++.
     :param enable_BHaHAHA: If True, add creation of horizon_finder and interpolator3d chares and communication with them.
     :param enable_distributed_cfl: Scan chare-local grids and reduce the minimum timestep
-        before starting services or evolution. Disable CFL setup in the global grid generator.
+        before starting services or evolution. Set enable_set_cfl_timestep=False in
+        the global grid generator, but still register cfl_limited_timestep and
+        ds_min_single_pt for each coordinate system using numerical_grids_and_timestep.
+        Alternatively, register the analytic bound using
+        inverse_fisheye.register_CFunction_cfl_limited_timestep; it does not need
+        ds_min_single_pt. Generate coordinate-system wrappers as usual.
     """
     project_Path = Path(project_dir)
     project_Path.mkdir(parents=True, exist_ok=True)
@@ -2191,8 +2196,55 @@ def output_timestepping_h_cpp_ci_register_CFunctions(
     :param enable_BHaHAHA: If True, add creation of horizon_finder and interpolator3d chares and communication with them.
     :param post_params_struct_set_to_default: Function calls after params_struct_set_to_default, default is an empty string.
     :param enable_distributed_cfl: Scan chare-local grids and reduce the minimum timestep
-        before starting services or evolution. Disable CFL setup in the global grid generator.
+        before starting services or evolution. Set enable_set_cfl_timestep=False in
+        the global grid generator, but still register cfl_limited_timestep and
+        ds_min_single_pt for each coordinate system using numerical_grids_and_timestep.
+        Alternatively, register the analytic bound using
+        inverse_fisheye.register_CFunction_cfl_limited_timestep; it does not need
+        ds_min_single_pt. Generate coordinate-system wrappers as usual.
+    :raises ValueError: If distributed CFL is enabled without the required CFL functions.
+
+    Doctests:
+    >>> from tempfile import TemporaryDirectory
+    >>> saved_functions = cfc.CFunction_dict.copy()
+    >>> cfc.CFunction_dict.clear()
+    >>> try:
+    ...     with TemporaryDirectory() as tmp:
+    ...         project = Path(tmp) / "missing_cfl"
+    ...         try:
+    ...             output_timestepping_h_cpp_ci_register_CFunctions(
+    ...                 str(project), enable_distributed_cfl=True
+    ...             )
+    ...         except ValueError as error:
+    ...             print(error)
+    ...         assert not project.exists(), "Invalid CFL setup wrote project files"
+    ... finally:
+    ...     cfc.CFunction_dict.clear()
+    ...     cfc.CFunction_dict.update(saved_functions)
+    Distributed CFL requires registered cfl_limited_timestep, ds_min_single_pt. Register the CFL functions before generating timestepping files; disabling global CFL setup does not register them.
     """
+    if enable_distributed_cfl:
+        has_analytic_cfl = any(
+            name.startswith("cfl_limited_timestep__rfm__")
+            for name in cfc.CFunction_dict
+        )
+        missing_functions = []
+        if not has_analytic_cfl:
+            if "cfl_limited_timestep" not in cfc.CFunction_dict:
+                missing_functions.append("cfl_limited_timestep")
+            if not any(
+                name == "ds_min_single_pt" or name.startswith("ds_min_single_pt__rfm__")
+                for name in cfc.CFunction_dict
+            ):
+                missing_functions.append("ds_min_single_pt")
+        if missing_functions:
+            raise ValueError(
+                "Distributed CFL requires registered "
+                + ", ".join(missing_functions)
+                + ". Register the CFL functions before generating timestepping files; "
+                "disabling global CFL setup does not register them."
+            )
+
     # For NRPy elliptic: register parameter wavespeed at outer boundary
     if nrpyelliptic_project:
         _wavespeed_at_outer_boundary = par.register_CodeParameter(
@@ -2253,3 +2305,11 @@ def output_timestepping_h_cpp_ci_register_CFunctions(
         "tmpBuffers_struct tmpBuffers",
         "temporary buffer for sending face data to neighbor chares",
     )
+
+
+if __name__ == "__main__":
+    import doctest
+
+    failed, _ = doctest.testmod()
+    if failed:
+        raise SystemExit(1)
