@@ -20,13 +20,11 @@ import sympy as sp
 
 import nrpy.c_codegen as ccg
 import nrpy.c_function as cfc
-import nrpy.helpers.parallelization.utilities as parallel_utils
 import nrpy.params as par
 import nrpy.reference_metric as refmetric
 from nrpy.equations.generalrfm.inverse_fisheye import (
     GeneralRFMInverseFisheye,
 )
-from nrpy.infrastructures import BHaH
 
 
 def register_CFunctions(num_transitions: int) -> None:
@@ -461,44 +459,6 @@ if (!(isfinite(params->zmax) && params->zmax > 0 && isfinite(params->inverse_fis
         include_CodeParameters_h=False,
         body=body,
     )
-
-
-def precompute_body(num_transitions: int, stores: str) -> str:
-    """
-    Generate the inverse-fisheye metric loop, including ghost points.
-
-    :param num_transitions: Number of physical transitions.
-    :param stores: C assignments storing the reference metric components.
-    :return: C loop and coordinate inversion failure check.
-    """
-    suffix = f"__N{num_transitions}"
-    loop_body = rf"""
-const REAL q[3]={{xx0,xx1,xx2}};
-REAL x[3], J[3][3], K[3][3], g[3][3], dg[3][3][3], ddg[3][3][3][3];
-if (inverse_fisheye_solve{suffix}(params, q, x)) {{
-  solve_failed = 1;
-}} else {{
-  inverse_fisheye_geometry{suffix}(params, x, true, J, K, g, dg, ddg);
-  const REAL detK=K[0][0]*(K[1][1]*K[2][2]-K[1][2]*K[2][1])
-                -K[0][1]*(K[1][0]*K[2][2]-K[1][2]*K[2][0])
-                +K[0][2]*(K[1][0]*K[2][1]-K[1][1]*K[2][0]);
-  {stores}
-}} // END ELSE: inverse fisheye solve succeeded
-"""
-    body = parallel_utils.get_loop_parameters("openmp") + "int solve_failed = 0;\n"
-    body += BHaH.simple_loop.simple_loop(
-        loop_body=loop_body,
-        loop_region="all points",
-        read_xxs=True,
-        OMP_custom_pragma="#pragma omp parallel for reduction(|:solve_failed)",
-    )
-    body += r"""
-if (solve_failed) {
-  fprintf(stderr, "Inverse fisheye precompute solve failed.\n");
-  exit(1);
-} // END IF: inverse fisheye solve failed
-"""
-    return body
 
 
 def spacing_body(num_transitions: int, output: str) -> str:

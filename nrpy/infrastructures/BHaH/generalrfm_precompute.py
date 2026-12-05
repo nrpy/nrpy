@@ -27,10 +27,15 @@ import nrpy.c_codegen as ccg
 import nrpy.c_function as cfc
 import nrpy.grid as gri
 import nrpy.helpers.parallel_codegen as pcg
+import nrpy.helpers.parallelization.utilities as parallel_utils
 import nrpy.indexedexp as ixp
 import nrpy.params as par
 import nrpy.reference_metric as refmetric
-from nrpy.infrastructures.BHaH import generalrfm_cart_to_xx, inverse_fisheye
+from nrpy.infrastructures.BHaH import (
+    generalrfm_cart_to_xx,
+    inverse_fisheye,
+    simple_loop,
+)
 
 
 def register_CFunction_generalrfm_precompute(
@@ -121,7 +126,33 @@ def register_CFunction_generalrfm_precompute(
             else:
                 value = arrays[name] + "".join(f"[{i}]" for i in indices)
             stores += f"{target} = {value};\n"
-        body = inverse_fisheye.precompute_body(num_transitions, stores)
+        suffix = f"__N{num_transitions}"
+        loop_body = rf"""
+const REAL q[3]={{xx0,xx1,xx2}};
+REAL x[3], J[3][3], K[3][3], g[3][3], dg[3][3][3], ddg[3][3][3][3];
+if (inverse_fisheye_solve{suffix}(params, q, x)) {{
+  solve_failed = 1;
+}} else {{
+  inverse_fisheye_geometry{suffix}(params, x, true, J, K, g, dg, ddg);
+  const REAL detK=K[0][0]*(K[1][1]*K[2][2]-K[1][2]*K[2][1])
+                -K[0][1]*(K[1][0]*K[2][2]-K[1][2]*K[2][0])
+                +K[0][2]*(K[1][0]*K[2][1]-K[1][1]*K[2][0]);
+  {stores}
+}} // END ELSE: inverse fisheye solve succeeded
+"""
+        body = parallel_utils.get_loop_parameters("openmp") + "int solve_failed = 0;\n"
+        body += simple_loop.simple_loop(
+            loop_body=loop_body,
+            loop_region="all points",
+            read_xxs=True,
+            OMP_custom_pragma="#pragma omp parallel for reduction(|:solve_failed)",
+        )
+        body += r"""
+if (solve_failed) {
+  fprintf(stderr, "Inverse fisheye precompute solve failed.\n");
+  exit(1);
+} // END IF: inverse fisheye solve failed
+"""
         desc = """Precompute inverse-fisheye reference geometry at all grid points, including ghost zones.
 
 @param[in] commondata Common simulation parameters; unused by this grid loop.
