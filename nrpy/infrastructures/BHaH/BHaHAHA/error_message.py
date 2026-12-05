@@ -35,6 +35,10 @@ error_code_msg_tuples_list += [("NUMGRID_INTERP_MALLOC_ERROR_GFS",
                                 "bah_numgrid__interp_src_set_up(): Failed to allocate memory to commondata->interp_src_gfs.")]
 error_code_msg_tuples_list += [("NUMGRID_INTERP_MALLOC_ERROR_RTHETAPHI",
                                 "bah_numgrid__interp_src_set_up(): Failed to allocate memory to commondata->interp_src_r_theta_phi.")]
+error_code_msg_tuples_list += [("NUMGRID_EVOL_MALLOC_ERROR_COORD_ARRAYS",
+                                "bah_numgrid__evol_set_up(): Failed to allocate memory to griddata[].xx[].")]
+error_code_msg_tuples_list += [("NUMGRID_EVOL_MALLOC_ERROR_RFM_STRUCT",
+                                "bah_numgrid__evol_set_up(): Failed to allocate memory to griddata[].rfmstruct.")]
 error_code_msg_tuples_list += [("INTERP1D_NULL_PTRS",
                                 "bah_interpolation_1d_radial_spokes_on_3d_src_grid(): Found NULL pointer(s); one or more input arrays not malloc'ed.")]
 error_code_msg_tuples_list += [("INTERP1D_INTERP_ORDER_GT_NXX_PLUS_2NINTERPGHOSTS0",
