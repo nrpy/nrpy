@@ -1,0 +1,482 @@
+# nrpy/equations/general_relativity/CCE/metric_quantities.py
+"""
+Construct Cartesian 3+1 ADM metric quantities and time derivatives for SpECTRE CCE worldtube output.
+
+Given BHaH's native rescaled curvilinear BSSN/fCCZ4 evolved fields
+(``hDD``, ``cf``, ``vetU``, ``alpha``) and their same-slice right-hand sides
+(``h_rhsDD``, ``cf_rhs``, ``vet_rhsU``, ``alpha_rhs``), this module computes
+the 10 Cartesian spatial-metric, contravariant-shift, and lapse values
+(``gammaDD_Cart``, ``betaU_Cart``, ``alpha_Cart``) together with their 10
+exact coordinate time derivatives (``dt_gammaDD_Cart``, ``dt_betaU_Cart``,
+``dt_alpha_Cart``) required by SpECTRE's ``MetricNodal`` worldtube format
+(Moxon, Scheel, & Teukolsky, Phys. Rev. D 102, 044052 (2020), arXiv:2007.01339;
+Moxon et al., Phys. Rev. D 107, 064013 (2023), arXiv:2110.08635).
+
+Because the reference metric ``ghatDD`` is the flat Euclidean metric pulled
+back to reference-metric coordinates, the inverse-Jacobian identity
+``J^a_i J^b_j ghat_{ab} == delta_{ij}`` holds identically across all orthogonal
+BHaH coordinate systems and flat-pullback ``GeneralRFM`` providers
+(``fisheye`` and ``spheroidal_fisheye``). Using this identity eliminates
+``rfm.ghatDD`` placeholder symbols and ensures machine-exact flat space. For
+``GeneralRFM`` providers, the metric and time-derivative expressions are
+parameterized in symbolic inverse-Jacobian entries ``J_invUD`` so the C kernel
+can invert the compact forward Jacobian ``Jac_dUCart_dDrfmUD`` numerically in
+3x3 without expanding a large symbolic inverse Jacobian.
+
+Author: Zachariah B. Etienne
+        zachetie **at** gmail **dot* com
+"""
+
+from typing import List
+
+import sympy as sp
+
+import nrpy.indexedexp as ixp
+import nrpy.params as par
+import nrpy.reference_metric as refmetric
+
+_ALLOWED_GENERAL_RFM_PROVIDERS = ("fisheye", "spheroidal_fisheye")
+
+
+class CCEMetricQuantities:
+    """
+    Symbolic Cartesian 3+1 ADM metric values and time derivatives for SpECTRE CCE.
+
+    Computes ``gammaDD_Cart``, ``betaU_Cart``, ``alpha_Cart``,
+    ``dt_gammaDD_Cart``, ``dt_betaU_Cart``, ``dt_alpha_Cart``, and the
+    forward/inverse reference-metric Jacobians needed by pointwise worldtube
+    kernels. Accessing ``refmetric.reference_metric[CoordSystem]`` retains
+    NRPy's standard coordinate-parameter and ``GeneralRFM`` ``ghatDD*``
+    registrations while avoiding BSSN ``EVOL`` gridfunction registration.
+
+    Doctests:
+    >>> import contextlib
+    >>> import io
+    >>> with contextlib.redirect_stdout(io.StringIO()):
+    ...     cmq = CCEMetricQuantities(CoordSystem="Cartesian")
+    >>> cmq.use_numeric_jacobian_inverse
+    False
+    >>> cmq.alpha_Cart
+    alpha
+    >>> cmq.dt_alpha_Cart
+    alpha_rhs
+    >>> with contextlib.redirect_stdout(io.StringIO()):
+    ...     CCEMetricQuantities(CoordSystem="GeneralRFM")
+    Traceback (most recent call last):
+      ...
+    ValueError: GeneralRFM provider 'identity_placeholder' is not supported for CCE; expected one of ('fisheye', 'spheroidal_fisheye').
+    """
+
+    def __init__(self, CoordSystem: str = "Cartesian") -> None:
+        """
+        Construct symbolic Cartesian 3+1 ADM metric quantities and time derivatives.
+
+        :param CoordSystem: Reference-metric coordinate system name.
+        :raises ValueError: If ``CoordSystem`` is not a string, uses an
+            unsupported ``GeneralRFM`` provider, or if
+            ``EvolvedConformalFactor_cf`` has an unsupported value.
+        """
+        if not isinstance(CoordSystem, str):
+            raise ValueError(
+                f"CoordSystem must be a string, got {type(CoordSystem).__name__}."
+            )
+
+        # Step 1: Ensure EvolvedConformalFactor_cf is registered without
+        #         instantiating BSSNQuantities or registering BSSN EVOL GFs.
+        __import__("nrpy.equations.general_relativity.BSSN_quantities")
+        cf_type = str(par.parval_from_str("EvolvedConformalFactor_cf"))
+
+        # Step 2: Fetch reference metric and guard GeneralRFM flat-pullback providers.
+        rfm = refmetric.reference_metric[CoordSystem]
+        if CoordSystem.startswith("GeneralRFM"):
+            provider_name = str(rfm.general_rfm_provider_name)
+            if provider_name not in _ALLOWED_GENERAL_RFM_PROVIDERS:
+                raise ValueError(
+                    f"GeneralRFM provider '{provider_name}' is not supported for CCE; "
+                    f"expected one of {_ALLOWED_GENERAL_RFM_PROVIDERS}."
+                )
+
+        self.CoordSystem: str = CoordSystem
+        self.EvolvedConformalFactor_cf: str = cf_type
+        self.use_numeric_jacobian_inverse: bool = CoordSystem.startswith("GeneralRFM")
+
+        # Step 3: Declare local symbolic BSSN fields and same-slice RHSs.
+        hDD = ixp.declarerank2("hDD", symmetry="sym01")
+        vetU = ixp.declarerank1("vetU")
+        cf, alpha = sp.symbols("cf alpha", real=True)
+        h_rhsDD = ixp.declarerank2("h_rhsDD", symmetry="sym01")
+        vet_rhsU = ixp.declarerank1("vet_rhsU")
+        cf_rhs, alpha_rhs = sp.symbols("cf_rhs alpha_rhs", real=True)
+
+        # Step 4: Compute conformal factor e^(4 phi) and its exact time derivative.
+        exp4phi: sp.Expr
+        dt_exp4phi: sp.Expr
+        if cf_type == "W":
+            exp4phi = sp.Integer(1) / (cf * cf)
+            dt_exp4phi = sp.Integer(-2) * cf_rhs / (cf * cf * cf)
+        elif cf_type == "chi":
+            exp4phi = sp.Integer(1) / cf
+            dt_exp4phi = -cf_rhs / (cf * cf)
+        elif cf_type == "phi":
+            exp4phi = sp.exp(sp.Integer(4) * cf)
+            dt_exp4phi = sp.Integer(4) * exp4phi * cf_rhs
+        else:
+            raise ValueError(
+                f"Unknown EvolvedConformalFactor_cf = '{cf_type}'; "
+                "expected 'W', 'chi', or 'phi'."
+            )
+
+        # Step 5: Select forward Jacobian F^i_a and inverse Jacobian J^a_i.
+        #         For GeneralRFM flat-pullback providers, parameterize in symbolic
+        #         J_invUD so C code performs 3x3 numeric inversion of compact F^i_a.
+        self.Jac_dUCart_dDrfmUD: List[List[sp.Expr]] = rfm.Jac_dUCart_dDrfmUD
+        if self.use_numeric_jacobian_inverse:
+            J_invUD: List[List[sp.Expr]] = ixp.declarerank2("J_invUD", symmetry="nosym")
+        else:
+            J_invUD = rfm.Jac_dUrfm_dDCartUD
+        self.Jac_dUrfm_dDCartUD: List[List[sp.Expr]] = J_invUD
+
+        # Step 6: Transform spatial 3-metric and its time derivative to Cartesian basis
+        #         using J^a_i J^b_j ghat_{ab} == delta_{ij}.
+        epsDD_Cart = ixp.zerorank2()
+        eps_rhsDD_Cart = ixp.zerorank2()
+        for i in range(3):
+            for j in range(i, 3):
+                eps_ij = sp.sympify(0)
+                eps_rhs_ij = sp.sympify(0)
+                for a in range(3):
+                    for b in range(3):
+                        jac_re = J_invUD[a][i] * J_invUD[b][j] * rfm.ReDD[a][b]
+                        eps_ij += jac_re * hDD[a][b]
+                        eps_rhs_ij += jac_re * h_rhsDD[a][b]
+                epsDD_Cart[i][j] = eps_ij
+                epsDD_Cart[j][i] = eps_ij
+                eps_rhsDD_Cart[i][j] = eps_rhs_ij
+                eps_rhsDD_Cart[j][i] = eps_rhs_ij
+
+        self.gammaDD_Cart: List[List[sp.Expr]] = ixp.zerorank2()
+        self.dt_gammaDD_Cart: List[List[sp.Expr]] = ixp.zerorank2()
+        for i in range(3):
+            for j in range(i, 3):
+                delta_ij = sp.Integer(1) if i == j else sp.Integer(0)
+                gammabar_Cart_ij = delta_ij + epsDD_Cart[i][j]
+                gamma_ij = exp4phi * gammabar_Cart_ij
+                dt_gamma_ij = (
+                    dt_exp4phi * gammabar_Cart_ij + exp4phi * eps_rhsDD_Cart[i][j]
+                )
+                self.gammaDD_Cart[i][j] = gamma_ij
+                self.gammaDD_Cart[j][i] = gamma_ij
+                self.dt_gammaDD_Cart[i][j] = dt_gamma_ij
+                self.dt_gammaDD_Cart[j][i] = dt_gamma_ij
+
+        # Step 7: Transform contravariant shift vector and its time derivative, plus lapse.
+        self.betaU_Cart: List[sp.Expr] = ixp.zerorank1()
+        self.dt_betaU_Cart: List[sp.Expr] = ixp.zerorank1()
+        for i in range(3):
+            beta_i = sp.sympify(0)
+            dt_beta_i = sp.sympify(0)
+            for a in range(3):
+                f_re = self.Jac_dUCart_dDrfmUD[i][a] * rfm.ReU[a]
+                beta_i += f_re * vetU[a]
+                dt_beta_i += f_re * vet_rhsU[a]
+            self.betaU_Cart[i] = beta_i
+            self.dt_betaU_Cart[i] = dt_beta_i
+
+        self.alpha_Cart: sp.Expr = alpha
+        self.dt_alpha_Cart: sp.Expr = alpha_rhs
+
+
+if __name__ == "__main__":
+    import doctest
+    import os
+    import sys
+
+    import nrpy.equations.basis_transforms.jacobians as bt
+    import nrpy.grid as gri
+    import nrpy.validate_expressions.validate_expressions as ve
+    from nrpy.equations.general_relativity import BSSN_quantities as Bq_mod
+    from nrpy.equations.general_relativity import BSSN_RHSs, BSSN_to_ADM
+    from nrpy.equations.general_relativity import BSSN_to_g4Christoffel as BSSN_to_g4C
+    from nrpy.equations.general_relativity import g4munu_conversions as g4conv
+
+    results = doctest.testmod()
+    if results.failed > 0:
+        print(f"Doctest failed: {results.failed} of {results.attempted} test(s)")
+        sys.exit(1)
+    else:
+        print(f"Doctest passed: All {results.attempted} test(s) passed")
+
+    # Verify exact symbolic and numerical identities against BSSN_to_ADM,
+    # g4munu_conversions, BSSN_to_g4Christoffel, and GeneralRFM flat pullbacks.
+    saved_cf = str(par.parval_from_str("EvolvedConformalFactor_cf"))
+    saved_gfs = dict(gri.glb_gridfcs_dict)
+    saved_code_params = dict(par.glb_code_params_dict)
+    try:
+        for cf_choice in ("W", "chi", "phi"):
+            par.set_parval_from_str("EvolvedConformalFactor_cf", cf_choice)
+            Bq_mod.BSSN_quantities.clear()
+            BSSN_RHSs.BSSN_RHSs.clear()
+            coord = "Spherical"
+            cmq = CCEMetricQuantities(CoordSystem=coord)
+            b2a = BSSN_to_ADM.BSSN_to_ADM(
+                CoordSystem=coord, enable_rfm_precompute=False
+            )
+            btrans = bt.basis_transforms[coord]
+            gammaDD_Cart_ref = (
+                btrans.basis_transform_tensorDD_from_rfmbasis_to_Cartesian(b2a.gammaDD)
+            )
+            betaU_Cart_ref = btrans.basis_transform_vectorU_from_rfmbasis_to_Cartesian(
+                b2a.betaU
+            )
+
+            # Check 1: Metric and shift match BSSN_to_ADM and ADM_to_g4DD.
+            for ii in range(3):
+                assert ve.check_zero(
+                    cmq.betaU_Cart[ii] - betaU_Cart_ref[ii],
+                    fixed_mpfs_for_free_symbols=True,
+                ), f"betaU_Cart[{ii}] mismatch for cf={cf_choice}"
+                for jj in range(ii, 3):
+                    assert ve.check_zero(
+                        cmq.gammaDD_Cart[ii][jj] - gammaDD_Cart_ref[ii][jj],
+                        fixed_mpfs_for_free_symbols=True,
+                    ), f"gammaDD_Cart[{ii}][{jj}] mismatch for cf={cf_choice}"
+
+            g4DD_from_cce = g4conv.ADM_to_g4DD(
+                cmq.gammaDD_Cart, cmq.betaU_Cart, cmq.alpha_Cart
+            )
+            g4DD_rfm = g4conv.BSSN_to_g4DD(
+                CoordSystem=coord, enable_rfm_precompute=False
+            )
+            rfm_chk = refmetric.reference_metric[coord]
+            J_chk = rfm_chk.Jac_dUrfm_dDCartUD
+            assert ve.check_zero(
+                g4DD_from_cce[0][0] - g4DD_rfm[0][0],
+                fixed_mpfs_for_free_symbols=True,
+            ), f"g4DD[0][0] mismatch for cf={cf_choice}"
+            for ii in range(3):
+                g4_0i_ref = sum(J_chk[aa][ii] * g4DD_rfm[0][aa + 1] for aa in range(3))
+                assert ve.check_zero(
+                    g4DD_from_cce[0][ii + 1] - g4_0i_ref,
+                    fixed_mpfs_for_free_symbols=True,
+                ), f"g4DD[0][{ii + 1}] mismatch for cf={cf_choice}"
+
+            # Check 2: dt_gammaDD_Cart from BSSN_RHSs matches BSSN_to_g4Christoffel.gammaDDd0.
+            brhs = BSSN_RHSs.BSSN_RHSs[coord]
+            b2g4c = BSSN_to_g4C.BSSN_to_g4Christoffel(
+                CoordSystem=coord, enable_rfm_precompute=False
+            )
+            hDD_chk = ixp.declarerank2("hDD", symmetry="sym01")
+            cf_sym = sp.Symbol("cf", real=True)
+            if cf_choice == "W":
+                exp4phi_chk = sp.Integer(1) / (cf_sym * cf_sym)
+                dt_exp4phi_chk = (
+                    sp.Integer(-2) * brhs.cf_rhs / (cf_sym * cf_sym * cf_sym)
+                )
+            elif cf_choice == "chi":
+                exp4phi_chk = sp.Integer(1) / cf_sym
+                dt_exp4phi_chk = -brhs.cf_rhs / (cf_sym * cf_sym)
+            else:
+                exp4phi_chk = sp.exp(sp.Integer(4) * cf_sym)
+                dt_exp4phi_chk = sp.Integer(4) * exp4phi_chk * brhs.cf_rhs
+
+            upwind_map = {}
+            for expr_src in [brhs.cf_rhs] + [
+                brhs.h_rhsDD[aa][bb] for aa in range(3) for bb in range(aa, 3)
+            ]:
+                for sym in expr_src.free_symbols:
+                    sname = str(sym)
+                    if "_dupD" in sname:
+                        upwind_map[sym] = sp.Symbol(
+                            sname.replace("_dupD", "_dD"), real=True
+                        )
+
+            for aa in range(3):
+                for bb in range(aa, 3):
+                    gammabar_ab = (
+                        rfm_chk.ghatDD[aa][bb] + rfm_chk.ReDD[aa][bb] * hDD_chk[aa][bb]
+                    )
+                    dt_gamma_ab = (
+                        dt_exp4phi_chk * gammabar_ab
+                        + exp4phi_chk * rfm_chk.ReDD[aa][bb] * brhs.h_rhsDD[aa][bb]
+                    ).xreplace(upwind_map)
+                    assert ve.check_zero(
+                        dt_gamma_ab - b2g4c.gammaDDd0[aa][bb],
+                        fixed_mpfs_for_free_symbols=True,
+                    ), f"dt_gamma_rfm[{aa}][{bb}] mismatch for cf={cf_choice}"
+
+        # Check 3: GeneralRFM flat-pullback providers have zero ghatDD symbols and
+        #          numerically satisfy J_num == Jac_dUrfm_dDCartUD, J^T (F^T F) J == I,
+        #          and exact gammaDD_Cart / dt_gammaDD_Cart equivalence when J_invUD = F^{-1}.
+        par.set_parval_from_str("EvolvedConformalFactor_cf", "W")
+        hDD_num_vals = [
+            [sp.Float("0.07"), sp.Float("-0.03"), sp.Float("0.02")],
+            [sp.Float("-0.03"), sp.Float("0.05"), sp.Float("-0.04")],
+            [sp.Float("0.02"), sp.Float("-0.04"), sp.Float("-0.06")],
+        ]
+        hrhs_num_vals = [
+            [sp.Float("0.011"), sp.Float("-0.007"), sp.Float("0.005")],
+            [sp.Float("-0.007"), sp.Float("-0.009"), sp.Float("0.006")],
+            [sp.Float("0.005"), sp.Float("0.006"), sp.Float("0.013")],
+        ]
+        cf_num = sp.Float("0.85")
+        cfrhs_num = sp.Float("-0.017")
+        base_pt_map = {
+            "xx0": sp.Float("0.37"),
+            "xx1": sp.Float("-0.53"),
+            "xx2": sp.Float("0.29"),
+            "fisheye_a0": sp.Float("1.0"),
+            "fisheye_a1": sp.Float("2.0"),
+            "fisheye_c": sp.Float("1.0"),
+            "fisheye_R1": sp.Float("1.2"),
+            "fisheye_s1": sp.Float("0.4"),
+            "fisheye_xy_c": sp.Float("1.0"),
+            "fisheye_xy_R1": sp.Float("1.2"),
+            "fisheye_xy_s1": sp.Float("0.4"),
+            "fisheye_z_c": sp.Float("1.3"),
+            "fisheye_z_R1": sp.Float("1.6"),
+            "fisheye_z_s1": sp.Float("0.5"),
+            "cf": cf_num,
+            "cf_rhs": cfrhs_num,
+        }
+        for aa in range(3):
+            for bb in range(aa, 3):
+                base_pt_map[f"hDD{aa}{bb}"] = hDD_num_vals[aa][bb]
+                base_pt_map[f"h_rhsDD{aa}{bb}"] = hrhs_num_vals[aa][bb]
+
+        for grfm_coord in ("GeneralRFM_fisheyeN1", "GeneralRFM_spheroidal_fisheyeN1"):
+            cmq_g = CCEMetricQuantities(CoordSystem=grfm_coord)
+            rfm_g = refmetric.reference_metric[grfm_coord]
+            assert cmq_g.use_numeric_jacobian_inverse
+            all_exprs: List[sp.Expr] = [cmq_g.alpha_Cart, cmq_g.dt_alpha_Cart]
+            for ii in range(3):
+                all_exprs.extend(
+                    [
+                        cmq_g.betaU_Cart[ii],
+                        cmq_g.dt_betaU_Cart[ii],
+                        cmq_g.Jac_dUCart_dDrfmUD[ii][0],
+                        cmq_g.Jac_dUCart_dDrfmUD[ii][1],
+                        cmq_g.Jac_dUCart_dDrfmUD[ii][2],
+                    ]
+                )
+                for jj in range(ii, 3):
+                    all_exprs.extend(
+                        [cmq_g.gammaDD_Cart[ii][jj], cmq_g.dt_gammaDD_Cart[ii][jj]]
+                    )
+            for expr in all_exprs:
+                for sym in expr.free_symbols:
+                    assert not str(sym).startswith(
+                        "ghatDD"
+                    ), f"Unresolved {sym} in {grfm_coord}"
+
+            eval_syms = set()
+            for row in cmq_g.Jac_dUCart_dDrfmUD:
+                for expr in row:
+                    eval_syms |= expr.free_symbols
+            for row in rfm_g.Jac_dUrfm_dDCartUD:
+                for expr in row:
+                    eval_syms |= expr.free_symbols
+            for ii in range(3):
+                for jj in range(ii, 3):
+                    eval_syms |= cmq_g.gammaDD_Cart[ii][jj].free_symbols
+                    eval_syms |= cmq_g.dt_gammaDD_Cart[ii][jj].free_symbols
+            pt_subs = {
+                sym: base_pt_map[str(sym)]
+                for sym in eval_syms
+                if str(sym) in base_pt_map
+            }
+            F_mat = sp.Matrix(
+                [
+                    [
+                        cmq_g.Jac_dUCart_dDrfmUD[ii][aa].xreplace(pt_subs).evalf()
+                        for aa in range(3)
+                    ]
+                    for ii in range(3)
+                ]
+            )
+            J_num = F_mat.inv()
+            J_direct = sp.Matrix(
+                [
+                    [
+                        rfm_g.Jac_dUrfm_dDCartUD[aa][ii].xreplace(pt_subs).evalf()
+                        for ii in range(3)
+                    ]
+                    for aa in range(3)
+                ]
+            )
+            max_j_err = max(
+                abs(float(J_num[aa, ii] - J_direct[aa, ii]))
+                for aa in range(3)
+                for ii in range(3)
+            )
+            assert (
+                max_j_err < 1e-14
+            ), f"{grfm_coord}: J_num vs Jac_dUrfm_dDCartUD err={max_j_err}"
+            ghat_num = F_mat.T * F_mat
+            pullback_err = max(
+                abs(float((J_num.T * ghat_num * J_num - sp.eye(3))[ii, jj]))
+                for ii in range(3)
+                for jj in range(3)
+            )
+            assert (
+                pullback_err < 1e-14
+            ), f"{grfm_coord}: J^T ghat J != I err={pullback_err}"
+
+            j_inv_subs = dict(pt_subs)
+            for sym in eval_syms:
+                sname = str(sym)
+                if sname.startswith("J_invUD") and len(sname) == 9:
+                    j_inv_subs[sym] = J_num[int(sname[7]), int(sname[8])]
+            H_mat = sp.Matrix(hDD_num_vals)
+            Hrhs_mat = sp.Matrix(hrhs_num_vals)
+            exp4_num = sp.Integer(1) / (cf_num * cf_num)
+            dtexp4_num = sp.Integer(-2) * cfrhs_num / (cf_num * cf_num * cf_num)
+            gamma_ref_mat = exp4_num * (J_direct.T * (ghat_num + H_mat) * J_direct)
+            dt_gamma_ref_mat = dtexp4_num * (
+                J_direct.T * (ghat_num + H_mat) * J_direct
+            ) + exp4_num * (J_direct.T * Hrhs_mat * J_direct)
+            for ii in range(3):
+                for jj in range(ii, 3):
+                    g_val = float(
+                        cmq_g.gammaDD_Cart[ii][jj].xreplace(j_inv_subs).evalf()
+                    )
+                    dg_val = float(
+                        cmq_g.dt_gammaDD_Cart[ii][jj].xreplace(j_inv_subs).evalf()
+                    )
+                    assert (
+                        abs(g_val - float(gamma_ref_mat[ii, jj])) < 1e-14
+                    ), f"{grfm_coord}: gammaDD_Cart[{ii}][{jj}] mismatch"
+                    assert (
+                        abs(dg_val - float(dt_gamma_ref_mat[ii, jj])) < 1e-14
+                    ), f"{grfm_coord}: dt_gammaDD_Cart[{ii}][{jj}] mismatch"
+    finally:
+        par.set_parval_from_str("EvolvedConformalFactor_cf", saved_cf)
+        gri.glb_gridfcs_dict.clear()
+        gri.glb_gridfcs_dict.update(saved_gfs)
+        par.glb_code_params_dict.clear()
+        par.glb_code_params_dict.update(saved_code_params)
+
+    saved_cf_main = str(par.parval_from_str("EvolvedConformalFactor_cf"))
+    try:
+        for cf_opt in ("W", "chi", "phi"):
+            par.set_parval_from_str("EvolvedConformalFactor_cf", cf_opt)
+            for Coord in (
+                "Cartesian",
+                "Spherical",
+                "SinhSpherical",
+                "SinhCylindrical",
+                "SinhSymTP",
+                "GeneralRFM_fisheyeN1",
+                "GeneralRFM_spheroidal_fisheyeN1",
+            ):
+                cce_mq = CCEMetricQuantities(CoordSystem=Coord)
+                results_dict = ve.process_dictionary_of_expressions(
+                    cce_mq.__dict__, fixed_mpfs_for_free_symbols=True
+                )
+                ve.compare_or_generate_trusted_results(
+                    os.path.abspath(__file__),
+                    os.getcwd(),
+                    f"{os.path.splitext(os.path.basename(__file__))[0]}_{Coord}_{cf_opt}",
+                    results_dict,
+                )
+    finally:
+        par.set_parval_from_str("EvolvedConformalFactor_cf", saved_cf_main)

@@ -52,6 +52,7 @@ def _register_CFunction_diagnostics(  # pylint: disable=unused-argument
     enable_psi4_diagnostics: bool = False,
     enable_bhahaha: bool = False,
     enable_raytracing_data_output: bool = False,
+    enable_cce_diagnostics: bool = False,
 ) -> Union[None, pcg.NRPyEnv_type]:
     """
     Construct and register a C function that drives all scheduled diagnostics.
@@ -105,6 +106,9 @@ def _register_CFunction_diagnostics(  # pylint: disable=unused-argument
         output_raytracing_data(...) on output steps. This export writes the
         physical time together with final Cartesian metric and Christoffel
         component data needed directly by the raytracer.
+    :param enable_cce_diagnostics: If True, include an unconditional call to
+        cce_worldtube_data_output(...) outside the diagnostic_gfs allocation
+        block; the CCE driver enforces the cce_output_every cadence independently.
     :return: None if in registration phase (after recording the requested registration),
         else the updated NRPy environment.
 
@@ -253,7 +257,7 @@ def _register_CFunction_diagnostics(  # pylint: disable=unused-argument
     //   MoL_malloc_intermediate_stage_gfs(commondata, &griddata[grid].params, &griddata[grid].gridfuncs);
   }} // END IF: diagnostics output step
 
-  progress_indicator(commondata, griddata);
+  {"cce_worldtube_data_output(commondata, griddata);" + newline if enable_cce_diagnostics else ""}progress_indicator(commondata, griddata);
 """
     cfc.register_CFunction(
         subdirectory="diagnostics",
@@ -281,6 +285,7 @@ def register_all_diagnostics(
     enable_psi4_diagnostics: bool = False,
     enable_bhahaha: bool = False,
     enable_raytracing_data_output: bool = False,
+    enable_cce_diagnostics: bool = False,
 ) -> None:
     """
     Register and stage diagnostics-related C code and helper headers.
@@ -297,8 +302,9 @@ def register_all_diagnostics(
     What this function does NOT do here:
     - It does not copy/register any interpolation-specific helper headers or per-coordinate
       helper functions in this module.
-    - It does not stage/register psi4 or bhahaha helper code in this module; enabling those
-      flags only affects whether the top-level driver emits calls on output steps.
+    - It does not stage/register psi4, bhahaha, or CCE helper code in this module; enabling
+      those flags only affects whether the top-level driver emits calls (callers register
+      those CFunctions separately).
 
     :param project_dir: Target project directory for emitted diagnostics assets.
     :param set_of_CoordSystems: Set of coordinate-system names to generate helpers for.
@@ -323,7 +329,10 @@ def register_all_diagnostics(
     :param enable_raytracing_data_output: If True, register and call the
         stage-1 raytracing-data exporter that writes final Cartesian metric and
         Christoffel data during the evolution.
-    :raises ValueError: If raytracing-data export is enabled for CUDA code generation.
+    :param enable_cce_diagnostics: If True, emit an unconditional call to
+        cce_worldtube_data_output(...) outside the diagnostic_gfs block (driver call only).
+    :raises ValueError: If raytracing-data export or CCE diagnostics is enabled for CUDA
+        code generation, or if CCE diagnostics is enabled with fp_type != "double".
     :raises ValueError: If raytracing-data export is enabled without
         ``enable_rfm_precompute=True``.
     :raises ValueError: If raytracing-data export is enabled without
@@ -383,6 +392,20 @@ def register_all_diagnostics(
                 f"header and coordinate fields before enabling them for {CoordSystem}."
             )
 
+    if enable_cce_diagnostics:
+        parallelization = cast(str, par.parval_from_str("parallelization"))
+        if parallelization == "cuda":
+            raise ValueError(
+                "CCE worldtube diagnostics currently support only host/OpenMP builds "
+                "(parallelization != 'cuda')."
+            )
+        fp_type = cast(str, par.parval_from_str("fp_type"))
+        if fp_type != "double":
+            raise ValueError(
+                "CCE worldtube diagnostics require fp_type == 'double', "
+                f"got fp_type == '{fp_type}'."
+            )
+
     _register_CFunction_diagnostics(
         default_diagnostics_out_every=default_diagnostics_out_every,
         enable_nearest_diagnostics=enable_nearest_diagnostics,
@@ -392,6 +415,7 @@ def register_all_diagnostics(
         enable_psi4_diagnostics=enable_psi4_diagnostics,
         enable_bhahaha=enable_bhahaha,
         enable_raytracing_data_output=enable_raytracing_data_output,
+        enable_cce_diagnostics=enable_cce_diagnostics,
     )
     if enable_raytracing_data_output:
         output_raytracing_data.register_CFunction_output_raytracing_data(

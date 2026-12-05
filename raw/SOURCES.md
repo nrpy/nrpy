@@ -91,6 +91,8 @@ Add an exact local path here only when no aggregate row above covers it.
 | `https://www.cactuscode.org/documentation/usersguide/UsersGuidech9.html` | background | Cactus Users Guide Ch. C1 (`Application thorns`). | living | partial | ETLegacy thorn and CCL terminology. |
 | `https://www.cactuscode.org/documentation/usersguide/UsersGuidech12.html` | background | Cactus Users Guide Ch. D2 (CCL reference). | living | partial | CarpetX CCL file terminology. |
 | `https://einsteintoolkit.org/thornguide/CarpetX/CarpetX/documentation.html` | background | Einstein Toolkit `CarpetX` thorn guide. | living | partial | CarpetX scheduling and gridfunction tags. |
+| `https://arxiv.org/abs/2007.01339` | background | Moxon et al., Phys. Rev. D 102, 044052 (SpECTRE CCE algorithm). | living | partial | SpECTRE CCE worldtube input and characteristic extraction. |
+| `https://arxiv.org/abs/2110.08635` | background | Moxon et al., Phys. Rev. D 107, 064013 (SpECTRE CCE system). | living | partial | SpECTRE CCE metric worldtube format and gauge handling. |
 
 ## Exclusions
 

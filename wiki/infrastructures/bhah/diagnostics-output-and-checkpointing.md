@@ -216,8 +216,19 @@ sequence. Configured automation therefore does not establish file integrity,
 restored values, CUDA restart, multipatch selection, malformed-input rejection,
 allocation failure, or BHaHAHA horizon-history restart behavior.
 
+### SpECTRE CCE Worldtube Output
+
+`diagnostics/CCE/` adds optional SpECTRE CCE worldtube metric output.
+`cce_rfm_to_Cart_metric_single_point.py` registers per-`CoordSystem` kernels under `diagnostics/` mapping native rescaled BSSN/fCCZ4 fields and right-hand sides to Cartesian ADM (`gamma_{ij}`, `beta^i`, `alpha`), time derivatives, and `d(xx^a)/d(x_Cart^i)` (inverting `Jac_dUCart_dDrfmUD` numerically for `GeneralRFM`).
+`cce_worldtube_data_output.py` registers `cce_output_every`, `cce_l_max`, `num_cce_extraction_radii`, and `list_of_cce_extraction_radii[8]`, rejects CUDA or non-`double`, requires `NUMGRIDS == 1`, refreshes `rhs_gfs` with evolution BCs, interpolates native fields via `interpolation_3d_general__uniform_src_grid` on concentric radial stencils over the `phi`-fastest Gauss-Legendre sphere, takes radial derivatives after Cartesian transform, checks positivity and `g^{rr} > 0`, and writes `MetricNodal` HDF5 (`gxx.dat`..`DtLapse.dat`, no Bondi-Sachs/BMS data) with restart truncation to `BHaH_CCE_MetricNodal_cf%.2f_R%04d.h5`.
+`diagnostics.py` calls it outside `diagnostic_gfs` when `enable_cce_diagnostics=True`.
+
+Evidence (descriptive behavior): `BHaH/diagnostics/CCE/cce_rfm_to_Cart_metric_single_point.py`; `BHaH/diagnostics/CCE/cce_worldtube_data_output.py`; `BHaH/diagnostics/diagnostics.py::register_all_diagnostics`.
+
 ## Sources
 
+- [cce_rfm_to_Cart_metric_single_point.py](../../../nrpy/infrastructures/BHaH/diagnostics/CCE/cce_rfm_to_Cart_metric_single_point.py) - `register_CFunction_cce_rfm_to_Cart_metric_single_point`
+- [cce_worldtube_data_output.py](../../../nrpy/infrastructures/BHaH/diagnostics/CCE/cce_worldtube_data_output.py) - `register_CFunction_cce_worldtube_data_output`
 - [diagnostics.py](../../../nrpy/infrastructures/BHaH/diagnostics/diagnostics.py) - `register_all_diagnostics`, `_register_CFunction_diagnostics`
 - [diagnostic_gfs_h_create.py](../../../nrpy/infrastructures/BHaH/diagnostics/diagnostic_gfs_h_create.py) - `diagnostics_gfs_h_create`
 - [diagnostic_gfs_set.py](../../../nrpy/infrastructures/BHaH/general_relativity/diagnostic_gfs_set.py) - `register_CFunction_diagnostic_gfs_set`

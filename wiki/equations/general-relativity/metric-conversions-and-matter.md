@@ -29,9 +29,21 @@ Claim status: contested; contradiction: CONTR-0022.
 
 Evidence (descriptive behavior): `general_relativity/T4munu.py`; `general_relativity/LorentzBoost.py::LorentzBoost._compute_LorentzMatrix`; `tests/g4munu_conversions.py`.
 
+### CCE Worldtube Metric Quantities
+
+`CCE/metric_quantities.py` defines `CCEMetricQuantities`, which maps native rescaled reference-metric BSSN or fCCZ4 fields (`hDD`, `cf`, `vetU`, `alpha`) and their coordinate-time right-hand sides (`h_rhsDD`, `cf_rhs`, `vet_rhsU`, `alpha_rhs`) to the Cartesian 3+1 ADM quantities (`gammaDD_Cart`, `betaU_Cart`, `alpha_Cart`) and exact chain-rule coordinate-time derivatives (`dt_gammaDD_Cart`, `dt_betaU_Cart`, `dt_alpha_Cart`) required by SpECTRE's `MetricNodal` Cauchy-Characteristic Extraction (CCE) worldtube input, without emitting Bondi-Sachs or BMS-frame quantities.
+It supports all three `EvolvedConformalFactor_cf` conventions (`W`, `chi`, `phi`) and uses the exact same-slice right-hand sides so moving-puncture gauges (1+log with slow-start lapse and covariant Gamma-driver shift) require no assumption about the shift or lapse evolution law.
+For `GeneralRFM` coordinate providers (`GeneralRFM_fisheyeN*`, `GeneralRFM_spheroidal_fisheyeN*`), `use_numeric_jacobian_inverse` exposes symbolic placeholders `J_invUD` so generated C kernels evaluate the compact forward Jacobian `Jac_dUCart_dDrfmUD` and invert the 3x3 matrix numerically.
+
+Evidence (scientific/interface requirement): [Moxon et al., arXiv:2007.01339](https://arxiv.org/abs/2007.01339); [Moxon et al., arXiv:2110.08635](https://arxiv.org/abs/2110.08635); `CCE/metric_quantities.py::CCEMetricQuantities`; `CCE/tests/metric_quantities_Cartesian_W.py`.
+
 ## Sources
 
 - [Mewes et al., arXiv:2002.06225v2](https://arxiv.org/pdf/2002.06225v2) - Eqs. (5)-(7), (10)
+- [Moxon et al., arXiv:2007.01339](https://arxiv.org/abs/2007.01339) - SpECTRE CCE algorithm
+- [Moxon et al., arXiv:2110.08635](https://arxiv.org/abs/2110.08635) - SpECTRE CCE worldtube input
+- [metric_quantities.py](../../../nrpy/equations/general_relativity/CCE/metric_quantities.py) - `CCEMetricQuantities`
+- [metric_quantities_Cartesian_W.py](../../../nrpy/equations/general_relativity/CCE/tests/metric_quantities_Cartesian_W.py) - `trusted_dict`
 - [ADM_to_BSSN.py](../../../nrpy/equations/general_relativity/ADM_to_BSSN.py) - `ADM_to_BSSN`, `compute_cf_only`
 - [BSSN_to_ADM.py](../../../nrpy/equations/general_relativity/BSSN_to_ADM.py) - `BSSN_to_ADM`
 - [g4munu_conversions.py](../../../nrpy/equations/general_relativity/g4munu_conversions.py) - `ADM_to_g4DD`, `BSSN_to_g4DD`, `ADM_to_g4UU`, `BSSN_to_g4UU`, `g4DD_to_ADM`, `g4DD_to_BSSN`
