@@ -70,6 +70,8 @@ Add an exact local path here only when no aggregate row above covers it.
 | `https://github.com/zachetienne/nrpytutorial` | background | Historical NRPy+ tutorial notebooks (URL prefix). | living | partial | Computational-physics style, `HarmonicSlicing` name, and Step 2.b chain rule. |
 | `https://arxiv.org/abs/1605.01938` | background | HBR2016 final-spin paper landing page. | living | partial | Final-spin fit background. |
 | `https://arxiv.org/abs/1611.00332` | background | UIB2016 final-state paper landing page. | living | partial | Final-mass/spin fit background. |
+| `https://arxiv.org/abs/2007.01339` | background | Moxon et al., Phys. Rev. D 102, 044052 (SpECTRE CCE algorithm). | living | partial | Cauchy-characteristic extraction method background. |
+| `https://arxiv.org/abs/2110.08635` | background | Moxon et al., Phys. Rev. D 107, 064013 (SpECTRE CCE system). | living | partial | SpECTRE CCE system background. |
 | `https://arxiv.org/abs/2111.02424` | background | arXiv:2111.02424 landing page. | living | partial | Waveform model background. |
 | `https://arxiv.org/abs/2303.18039` | background | SEOBNRv5HM aligned-spin paper landing page. | living | partial | Aligned-spin waveform background. |
 | `https://arxiv.org/abs/2303.18046` | background | SEOBNRv5PHM precessing paper landing page. | living | partial | Precessing waveform background. |
@@ -91,8 +93,6 @@ Add an exact local path here only when no aggregate row above covers it.
 | `https://www.cactuscode.org/documentation/usersguide/UsersGuidech9.html` | background | Cactus Users Guide Ch. C1 (`Application thorns`). | living | partial | ETLegacy thorn and CCL terminology. |
 | `https://www.cactuscode.org/documentation/usersguide/UsersGuidech12.html` | background | Cactus Users Guide Ch. D2 (CCL reference). | living | partial | CarpetX CCL file terminology. |
 | `https://einsteintoolkit.org/thornguide/CarpetX/CarpetX/documentation.html` | background | Einstein Toolkit `CarpetX` thorn guide. | living | partial | CarpetX scheduling and gridfunction tags. |
-| `https://arxiv.org/abs/2007.01339` | background | Moxon et al., Phys. Rev. D 102, 044052 (SpECTRE CCE algorithm). | living | partial | SpECTRE CCE worldtube input and characteristic extraction. |
-| `https://arxiv.org/abs/2110.08635` | background | Moxon et al., Phys. Rev. D 107, 064013 (SpECTRE CCE system). | living | partial | SpECTRE CCE metric worldtube format and gauge handling. |
 
 ## Exclusions
 

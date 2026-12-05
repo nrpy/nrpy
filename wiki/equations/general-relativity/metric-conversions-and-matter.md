@@ -1,6 +1,6 @@
 # Metric Conversions And Matter
 
-> Symbolic conversions between ADM, BSSN, four-metric, and four-Christoffel tensors, `T4munu` stress-energy projections, and Cartesian `LorentzBoost` transforms. · Status: confirmed
+> Symbolic conversions between ADM, BSSN, four-metric, and four-Christoffel tensors, `T4munu` stress-energy projections, Cartesian `LorentzBoost` transforms, and `CCEMetricQuantities` for Cauchy-characteristic extraction (CCE) worldtube output. · Status: confirmed
 > Up: [General Relativity](index.md)
 
 ## Summary
@@ -31,17 +31,17 @@ Evidence (descriptive behavior): `general_relativity/T4munu.py`; `general_relati
 
 ### CCE Worldtube Metric Quantities
 
-`CCE/metric_quantities.py` defines `CCEMetricQuantities`, which maps native rescaled reference-metric BSSN or fCCZ4 fields (`hDD`, `cf`, `vetU`, `alpha`) and their coordinate-time right-hand sides (`h_rhsDD`, `cf_rhs`, `vet_rhsU`, `alpha_rhs`) to the Cartesian 3+1 ADM quantities (`gammaDD_Cart`, `betaU_Cart`, `alpha_Cart`) and exact chain-rule coordinate-time derivatives (`dt_gammaDD_Cart`, `dt_betaU_Cart`, `dt_alpha_Cart`) required by SpECTRE's `MetricNodal` Cauchy-Characteristic Extraction (CCE) worldtube input, without emitting Bondi-Sachs or BMS-frame quantities.
-It supports all three `EvolvedConformalFactor_cf` conventions (`W`, `chi`, `phi`) and uses the exact same-slice right-hand sides so moving-puncture gauges (1+log with slow-start lapse and covariant Gamma-driver shift) require no assumption about the shift or lapse evolution law.
+`CCE/metric_quantities.py` defines `CCEMetricQuantities`, which maps native rescaled reference-metric BSSN or fCCZ4 fields (`hDD`, `cf`, `vetU`, `alpha`) and their coordinate-time right-hand sides (`h_rhsDD`, `cf_rhs`, `vet_rhsU`, `alpha_rhs`) to the Cartesian 3+1 ADM quantities (`gammaDD_Cart`, `betaU_Cart`, `alpha_Cart`) and their exact chain-rule coordinate-time derivatives (`dt_gammaDD_Cart`, `dt_betaU_Cart`, `dt_alpha_Cart`); BHaH writes these values and time derivatives as part of SpECTRE `MetricNodal` worldtube data ([SpECTRE CCE Worldtube Output](../../infrastructures/bhah/diagnostics-output-and-checkpointing.md#spectre-cce-worldtube-output)). No Bondi-Sachs or BMS-frame quantities are computed.
+It supports all three `EvolvedConformalFactor_cf` conventions (`W`, `chi`, `phi`). The `dt_*` values come from the evolved right-hand sides, so the conversion holds for any lapse and shift evolution equations.
 For `GeneralRFM` coordinate providers (`GeneralRFM_fisheyeN*`, `GeneralRFM_spheroidal_fisheyeN*`), `use_numeric_jacobian_inverse` exposes symbolic placeholders `J_invUD` so generated C kernels evaluate the compact forward Jacobian `Jac_dUCart_dDrfmUD` and invert the 3x3 matrix numerically.
 
-Evidence (scientific/interface requirement): [Moxon et al., arXiv:2007.01339](https://arxiv.org/abs/2007.01339); [Moxon et al., arXiv:2110.08635](https://arxiv.org/abs/2110.08635); `CCE/metric_quantities.py::CCEMetricQuantities`; `CCE/tests/metric_quantities_Cartesian_W.py`.
+Evidence (descriptive behavior): `CCE/metric_quantities.py::CCEMetricQuantities`; `CCE/tests/metric_quantities_Cartesian_W.py`.
 
 ## Sources
 
 - [Mewes et al., arXiv:2002.06225v2](https://arxiv.org/pdf/2002.06225v2) - Eqs. (5)-(7), (10)
-- [Moxon et al., arXiv:2007.01339](https://arxiv.org/abs/2007.01339) - SpECTRE CCE algorithm
-- [Moxon et al., arXiv:2110.08635](https://arxiv.org/abs/2110.08635) - SpECTRE CCE worldtube input
+- [Moxon et al., arXiv:2007.01339](https://arxiv.org/abs/2007.01339) - SpECTRE CCE algorithm background
+- [Moxon et al., arXiv:2110.08635](https://arxiv.org/abs/2110.08635) - SpECTRE CCE system background
 - [metric_quantities.py](../../../nrpy/equations/general_relativity/CCE/metric_quantities.py) - `CCEMetricQuantities`
 - [metric_quantities_Cartesian_W.py](../../../nrpy/equations/general_relativity/CCE/tests/metric_quantities_Cartesian_W.py) - `trusted_dict`
 - [ADM_to_BSSN.py](../../../nrpy/equations/general_relativity/ADM_to_BSSN.py) - `ADM_to_BSSN`, `compute_cf_only`

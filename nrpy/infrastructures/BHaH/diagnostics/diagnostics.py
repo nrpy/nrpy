@@ -140,10 +140,10 @@ def _register_CFunction_diagnostics(  # pylint: disable=unused-argument
  * CCE worldtube output: cce_worldtube_data_output(...) is called every step, outside
  * the diagnostics_output_every conditional, and applies its own cadence,
  * commondata->cce_output_every. On CCE output steps it writes worldtube metric data to
- * HDF5 files and recomputes, at the current time, the auxiliary data it needs
- * (SSL_Gaussian_prefactor and the Ricci tensor in auxevol_gfs, when enabled); the
- * evolved gridfunctions y_n_gfs are unchanged."""
-        output_post = "On output steps, all diagnostics gated by diagnostics_output_every execute and may write output."
+ * HDF5 files and runs, at the current time, the evolution's right-hand-side calls, which
+ * may refresh auxiliary data such as SSL_Gaussian_prefactor and the Ricci tensor in
+ * auxevol_gfs; the evolved gridfunctions y_n_gfs are unchanged."""
+        output_post = "On output steps, all diagnostics scheduled by diagnostics_output_every execute and may write output."
         non_output_post = "On non-output steps, only CCE worldtube HDF5 output may occur (on cce_output_every steps); y_n_gfs is unchanged."
     desc = rf"""
  * @file diagnostics.c
@@ -277,8 +277,12 @@ def _register_CFunction_diagnostics(  # pylint: disable=unused-argument
     //   MoL_malloc_intermediate_stage_gfs(commondata, &griddata[grid].params, &griddata[grid].gridfuncs);
   }} // END IF: diagnostics output step
 
-  {"cce_worldtube_data_output(commondata, griddata);" + newline if enable_cce_diagnostics else ""}progress_indicator(commondata, griddata);
 """
+    if enable_cce_diagnostics:
+        body += r"""  // CCE worldtube output runs every step and applies its own cce_output_every cadence.
+  cce_worldtube_data_output(commondata, griddata);
+"""
+    body += "  progress_indicator(commondata, griddata);\n"
     cfc.register_CFunction(
         subdirectory="diagnostics",
         includes=includes,
@@ -351,8 +355,7 @@ def register_all_diagnostics(
         Christoffel data during the evolution.
     :param enable_cce_diagnostics: If True, emit an unconditional call to
         cce_worldtube_data_output(...) outside the diagnostic_gfs block (driver call only).
-    :raises ValueError: If raytracing-data export or CCE diagnostics is enabled for CUDA
-        code generation, or if CCE diagnostics is enabled with fp_type != "double".
+    :raises ValueError: If raytracing-data export is enabled for CUDA code generation.
     :raises ValueError: If raytracing-data export is enabled without
         ``enable_rfm_precompute=True``.
     :raises ValueError: If raytracing-data export is enabled without
@@ -366,20 +369,6 @@ def register_all_diagnostics(
     Doctests:
     None.
     """
-    if enable_cce_diagnostics:
-        parallelization = cast(str, par.parval_from_str("parallelization"))
-        if parallelization == "cuda":
-            raise ValueError(
-                "CCE worldtube diagnostics currently support only host/OpenMP builds "
-                "(parallelization != 'cuda')."
-            )
-        fp_type = cast(str, par.parval_from_str("fp_type"))
-        if fp_type != "double":
-            raise ValueError(
-                "CCE worldtube diagnostics require fp_type == 'double', "
-                f"got fp_type == '{fp_type}'."
-            )
-
     filenames_list_to_copy = []
     if enable_nearest_diagnostics:
         filenames_list_to_copy += ["diagnostics_nearest_common.h"]

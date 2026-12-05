@@ -1,6 +1,6 @@
 # Diagnostics Output And Checkpointing
 
-> Explain BHaH diagnostics scheduling, temporary diagnostic buffers, raytracing export, progress output, and checkpoint/restart files. Status: confirmed.
+> Explain BHaH diagnostics scheduling, temporary diagnostic buffers, raytracing export, CCE worldtube output, progress output, and checkpoint/restart files. · Status: confirmed
 > Up: [BHaH](index.md)
 
 ## Summary
@@ -218,12 +218,15 @@ allocation failure, or BHaHAHA horizon-history restart behavior.
 
 ### SpECTRE CCE Worldtube Output
 
-`diagnostics/CCE/` adds optional SpECTRE CCE worldtube metric output.
-`cce_rfm_to_Cart_metric_single_point.py` registers per-`CoordSystem` kernels under `diagnostics/` mapping native rescaled BSSN/fCCZ4 fields and right-hand sides to Cartesian ADM (`gamma_{ij}`, `beta^i`, `alpha`), time derivatives, and `d(xx^a)/d(x_Cart^i)` (inverting `Jac_dUCart_dDrfmUD` numerically for `GeneralRFM`).
-`cce_worldtube_data_output.py` registers `cce_output_every`, `cce_l_max`, `num_cce_extraction_radii`, and `list_of_cce_extraction_radii[8]`, rejects CUDA or non-`double`, requires `NUMGRIDS == 1`, refreshes `rhs_gfs` with evolution BCs, interpolates native fields via `interpolation_3d_general__uniform_src_grid` on concentric radial stencils over the `phi`-fastest Gauss-Legendre sphere, takes radial derivatives after Cartesian transform, checks positivity and `g^{rr} > 0`, and writes `MetricNodal` HDF5 (`gxx.dat`..`DtLapse.dat`, no Bondi-Sachs/BMS data) with restart truncation to `BHaH_CCE_MetricNodal_cf%.2f_R%04d.h5`.
-`diagnostics.py` calls it outside `diagnostic_gfs` when `enable_cce_diagnostics=True`.
+`diagnostics/CCE/` adds optional SpECTRE Cauchy-characteristic extraction (CCE) worldtube output.
+`cce_rfm_to_Cart_metric_single_point.py` registers per-`CoordSystem` C kernels that evaluate the [CCE metric quantities](../../equations/general-relativity/metric-conversions-and-matter.md#cce-worldtube-metric-quantities) pointwise.
+`cce_worldtube_data_output.py` registers the four CCE CodeParameters and rejects CUDA and non-`double` builds.
+Its C function requires `NUMGRIDS == 1`, recomputes `rhs_gfs` with the evolution's `rhs_string`, interpolates to `fd_order + 1` concentric Gauss-Legendre spheres, and takes radial finite differences of the Cartesian values.
+It aborts on non-finite values or non-positive `alpha`, `gxx`, 2x2 minor, `det(gamma)`, or `g^{rr}`.
+It appends rows to the 30 `MetricNodal` datasets in `BHaH_CCE_MetricNodal_conv_factor%.2f_R%04d.h5` (`R%09.4f` for non-integer radii), truncating them on restart to rows before the current time.
+`_register_CFunction_diagnostics` emits the call outside `diagnostic_gfs` when `enable_cce_diagnostics=True`.
 
-Evidence (descriptive behavior): `BHaH/diagnostics/CCE/cce_rfm_to_Cart_metric_single_point.py`; `BHaH/diagnostics/CCE/cce_worldtube_data_output.py`; `BHaH/diagnostics/diagnostics.py::register_all_diagnostics`.
+Evidence (descriptive behavior): `BHaH/diagnostics/CCE/cce_rfm_to_Cart_metric_single_point.py`; `BHaH/diagnostics/CCE/cce_worldtube_data_output.py`; `BHaH/diagnostics/diagnostics.py::_register_CFunction_diagnostics`.
 
 ## Sources
 

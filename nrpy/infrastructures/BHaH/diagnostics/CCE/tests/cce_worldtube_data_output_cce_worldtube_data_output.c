@@ -6,19 +6,24 @@
 #define M_PI 3.14159265358979323846
 #endif // M_PI
 
-#define BHAH_CCE_MAX_RADII 8
 #define BHAH_CCE_NUM_DATASETS 30
+
+// Map the 10 Cartesian fields (0..5: g_ij, 6..8: beta^i, 9: alpha) to their value,
+// radial-derivative, and time-derivative dataset slots in dataset_names below.
+static const int val_slot[10] = {0, 1, 2, 3, 4, 5, 18, 19, 20, 27};
+static const int dr_slot[10] = {6, 7, 8, 9, 10, 11, 21, 22, 23, 28};
+static const int dt_slot[10] = {12, 13, 14, 15, 16, 17, 24, 25, 26, 29};
 
 /**
  * Compute Gauss-Legendre polar and uniform azimuthal unit vectors on the CCE sphere.
  *
- * Uses double-precision Newton-Raphson root finding (< 1e-15) for the (l_max + 1)
- * Gauss-Legendre roots mu = cos(theta) sorted descending (ascending theta in (0, pi))
- * and uniform phi_j = 2*pi*j / (2*l_max + 1). Writes Cartesian unit normals in
- * SpECTRE's phi-varies-fastest (AngularOrdering::Cce / libsharp) ordering:
+ * Finds the (l_max + 1) Gauss-Legendre roots mu = cos(theta) by double-precision
+ * Newton-Raphson iteration, sorted descending (ascending theta in (0, pi)), and uses
+ * uniform phi_j = 2*pi*j / (2*l_max + 1). Writes Cartesian unit normals in SpECTRE's
+ * phi-varies-fastest (AngularOrdering::Cce / libsharp) ordering:
  * p = i_theta * (2 * l_max + 1) + i_phi.
  *
- * @param l_max Maximum spherical-harmonic degree (l_max >= 4).
+ * @param l_max Maximum spherical-harmonic degree (l_max >= 0).
  * @param[out] rhat_xyz Output array of length 3 * (l_max + 1) * (2 * l_max + 1).
  */
 static void cce_compute_collocation_grid(const int l_max, double *restrict rhat_xyz) {
@@ -27,6 +32,8 @@ static void cce_compute_collocation_grid(const int l_max, double *restrict rhat_
 
   for (int i_th = 0; i_th < n_theta; i_th++) {
     double mu = cos(M_PI * ((double)i_th + 0.75) / ((double)n_theta + 0.5));
+    // From this asymptotic initial guess Newton-Raphson converges in a few iterations;
+    // 64 only caps the loop. The 1e-15 step tolerance is a few ulps of |mu| <= 1.
     for (int iter = 0; iter < 64; iter++) {
       double p_nm1 = 0.0;
       double p_n = 1.0;
@@ -55,9 +62,9 @@ static void cce_compute_collocation_grid(const int l_max, double *restrict rhat_
 } // END FUNCTION: cce_compute_collocation_grid
 
 /**
- * Create, truncate (on restart or crash recovery), and append one row to all 30 MetricNodal datasets.
+ * Create or reopen the MetricNodal HDF5 file, truncate it on restart, and append one row to all 30 datasets.
  *
- * Emits SpECTRE's exact 30 root-level datasets (/gxx.dat .. /DtLapse.dat) with
+ * Writes SpECTRE's 30 root-level datasets (/gxx.dat .. /DtLapse.dat) with
  * (4, N_cols) chunking and variable-length ASCII Legend attributes. On fresh start
  * (is_fresh_start != 0), truncates any preexisting file via H5F_ACC_TRUNC. On restart,
  * inspects dims[0] across all 30 datasets, computes N_keep <= min_d dims_d[0] from
@@ -78,7 +85,7 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
       "/Dtgyz.dat",    "/Dtgzz.dat",    "/Shiftx.dat",   "/Shifty.dat", "/Shiftz.dat",  "/DrShiftx.dat", "/DrShifty.dat", "/DrShiftz.dat",
       "/DtShiftx.dat", "/DtShifty.dat", "/DtShiftz.dat", "/Lapse.dat",  "/DrLapse.dat", "/DtLapse.dat",
   };
-  const int lapse_dataset_idx = 27;
+  const int lapse_dataset_idx = val_slot[9];
   const int n_theta = l_max + 1;
   const int n_phi = 2 * l_max + 1;
   const hsize_t n_cols = (hsize_t)(1 + n_theta * n_phi);
@@ -105,10 +112,11 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
     if (file_id < 0) {
       fprintf(stderr, "Error: H5Fcreate failed for '%s'.\n", filename);
       exit(EXIT_FAILURE);
-    } // END IF: check H5Fcreate
+    } // END IF: H5Fcreate failed
 
     const hsize_t init_dims[2] = {0, n_cols};
     const hsize_t max_dims[2] = {H5S_UNLIMITED, n_cols};
+    // Each output step appends one row, so chunks of 4 rows keep partly filled chunks small.
     const hsize_t chunk_dims[2] = {4, n_cols};
 
     hid_t fspace_init = H5Screate_simple(2, init_dims, max_dims);
@@ -116,24 +124,25 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
     if (fspace_init < 0 || dcpl < 0 || H5Pset_chunk(dcpl, 2, chunk_dims) < 0) {
       fprintf(stderr, "Error: HDF5 chunked dataset property setup failed for '%s'.\n", filename);
       exit(EXIT_FAILURE);
-    } // END IF: check chunk setup
+    } // END IF: chunk property setup failed
 
     hid_t str_type = H5Tcopy(H5T_C_S1);
     if (str_type < 0 || H5Tset_size(str_type, H5T_VARIABLE) < 0 || H5Tset_strpad(str_type, H5T_STR_NULLTERM) < 0 ||
         H5Tset_cset(str_type, H5T_CSET_ASCII) < 0) {
       fprintf(stderr, "Error: HDF5 variable-length ASCII Legend type setup failed.\n");
       exit(EXIT_FAILURE);
-    } // END IF: check Legend string type
+    } // END IF: Legend string type failed
 
     char *legend_buf = NULL;
     const char **legend_ptrs = NULL;
+    // "Theta_%d_Phi_%d" needs at most 26 bytes for l_max < 10^6.
     const size_t label_stride = 32;
     BHAH_MALLOC(legend_buf, ((size_t)n_cols) * label_stride * sizeof(char));
     BHAH_MALLOC(legend_ptrs, ((size_t)n_cols) * sizeof(const char *));
     if (legend_buf == NULL || legend_ptrs == NULL) {
       fprintf(stderr, "Error: Legend buffer allocation failed in cce_write_metric_nodal_h5.\n");
       exit(EXIT_FAILURE);
-    } // END IF: check Legend allocation
+    } // END IF: Legend allocation failed
 
     snprintf(&legend_buf[0], label_stride, "time");
     legend_ptrs[0] = &legend_buf[0];
@@ -150,19 +159,19 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
     if (attr_space < 0) {
       fprintf(stderr, "Error: H5Screate_simple failed for Legend attribute.\n");
       exit(EXIT_FAILURE);
-    } // END IF: check Legend space
+    } // END IF: Legend dataspace creation failed
 
     for (int d = 0; d < BHAH_CCE_NUM_DATASETS; d++) {
       dsets[d] = H5Dcreate2(file_id, dataset_names[d], H5T_NATIVE_DOUBLE, fspace_init, H5P_DEFAULT, dcpl, H5P_DEFAULT);
       if (dsets[d] < 0) {
         fprintf(stderr, "Error: H5Dcreate2 failed for '%s' in '%s'.\n", dataset_names[d], filename);
         exit(EXIT_FAILURE);
-      } // END IF: check H5Dcreate2
+      } // END IF: H5Dcreate2 failed
       hid_t attr_id = H5Acreate2(dsets[d], "Legend", str_type, attr_space, H5P_DEFAULT, H5P_DEFAULT);
       if (attr_id < 0 || H5Awrite(attr_id, str_type, legend_ptrs) < 0 || H5Aclose(attr_id) < 0) {
         fprintf(stderr, "Error: Legend attribute write failed for '%s'.\n", dataset_names[d]);
         exit(EXIT_FAILURE);
-      } // END IF: check Legend write
+      } // END IF: Legend attribute write failed
     } // END LOOP: create 30 datasets
 
     H5Sclose(attr_space);
@@ -177,7 +186,7 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
     if (file_id < 0) {
       fprintf(stderr, "Error: H5Fopen failed for '%s'.\n", filename);
       exit(EXIT_FAILURE);
-    } // END IF: check H5Fopen
+    } // END IF: H5Fopen failed
 
     hsize_t existing_rows[BHAH_CCE_NUM_DATASETS];
     hsize_t n_min = 0;
@@ -186,7 +195,7 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
       if (dsets[d] < 0) {
         fprintf(stderr, "Error: missing dataset '%s' on restart in '%s'.\n", dataset_names[d], filename);
         exit(EXIT_FAILURE);
-      } // END IF: check H5Dopen2
+      } // END IF: dataset missing on restart
       hid_t sp_id = H5Dget_space(dsets[d]);
       hsize_t cur_dims[2] = {0, 0};
       const int ndims = H5Sget_simple_extent_ndims(sp_id);
@@ -195,7 +204,7 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
                 (unsigned long long)n_cols, ndims, (unsigned long long)cur_dims[1]);
         H5Sclose(sp_id);
         exit(EXIT_FAILURE);
-      } // END IF: verify dataset shape
+      } // END IF: dataset shape mismatch
       H5Sclose(sp_id);
       existing_rows[d] = cur_dims[0];
       if (d == 0 || cur_dims[0] < n_min)
@@ -209,7 +218,7 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
       if (time_col == NULL) {
         fprintf(stderr, "Error: time_col allocation failed in cce_write_metric_nodal_h5.\n");
         exit(EXIT_FAILURE);
-      } // END IF: check time_col allocation
+      } // END IF: time_col allocation failed
       hid_t lapse_space = H5Dget_space(dsets[lapse_dataset_idx]);
       const hsize_t start_t[2] = {0, 0};
       const hsize_t count_t[2] = {n_min, 1};
@@ -223,6 +232,8 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
       H5Sclose(mem_t_space);
       H5Sclose(lapse_space);
 
+      // Relative tolerance for matching stored times to curr_time: far above roundoff
+      // in the time coordinate, far below any timestep.
       const double time_tol = 1e-12 * fmax(1.0, fabs(curr_time));
       while (n_keep < n_min && time_col[n_keep] < curr_time - time_tol)
         n_keep++;
@@ -235,7 +246,7 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
         if (H5Dset_extent(dsets[d], trunc_dims) < 0) {
           fprintf(stderr, "Error: H5Dset_extent truncation failed for '%s' in '%s'.\n", dataset_names[d], filename);
           exit(EXIT_FAILURE);
-        } // END IF: check truncation extent
+        } // END IF: truncation failed
       } // END IF: truncate misaligned dataset
     } // END LOOP: synchronize 30 datasets
   } // END ELSE: open existing HDF5 file
@@ -248,43 +259,51 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
   if (mem_row_space < 0) {
     fprintf(stderr, "Error: H5Screate_simple failed for output row.\n");
     exit(EXIT_FAILURE);
-  } // END IF: check row memspace
+  } // END IF: row dataspace creation failed
 
   for (int d = 0; d < BHAH_CCE_NUM_DATASETS; d++) {
     if (H5Dset_extent(dsets[d], new_dims) < 0) {
       fprintf(stderr, "Error: H5Dset_extent append failed for '%s' in '%s'.\n", dataset_names[d], filename);
       exit(EXIT_FAILURE);
-    } // END IF: check append extent
+    } // END IF: append extent failed
     hid_t fspace = H5Dget_space(dsets[d]);
     if (fspace < 0 || H5Sselect_hyperslab(fspace, H5S_SELECT_SET, row_start, NULL, row_count, NULL) < 0 ||
         H5Dwrite(dsets[d], H5T_NATIVE_DOUBLE, mem_row_space, fspace, H5P_DEFAULT, rows_30[d]) < 0 || H5Sclose(fspace) < 0 || H5Dclose(dsets[d]) < 0) {
       fprintf(stderr, "Error: H5Dwrite failed for '%s' in '%s'.\n", dataset_names[d], filename);
       exit(EXIT_FAILURE);
-    } // END IF: check row write
+    } // END IF: row write failed
   } // END LOOP: write 30 rows
 
   H5Sclose(mem_row_space);
   if (H5Fflush(file_id, H5F_SCOPE_GLOBAL) < 0 || H5Fclose(file_id) < 0) {
     fprintf(stderr, "Error: H5Fflush/H5Fclose failed for '%s'.\n", filename);
     exit(EXIT_FAILURE);
-  } // END IF: check file flush and close
+  } // END IF: flush or close failed
 } // END FUNCTION: cce_write_metric_nodal_h5
 
 /**
- * Output SpECTRE MetricNodal worldtube HDF5 metric quantities on scheduled CCE steps.
+ * Write SpECTRE MetricNodal worldtube metric data to HDF5 on scheduled CCE output steps.
  *
- * Preconditions:
- * - commondata->NUMGRIDS == 1 (Phase 1 single-grid scope).
- * - Curvilinear and axisymmetric single-grid runs use Cart_origin == (0, 0, 0) and
- *   even N_phi >= 2 along symmetry axes.
- * - Every extraction radius R_ext in list_of_cce_extraction_radii and its
- *   (2*s + 1) concentric radial FD shells lie strictly inside the grid interior.
+ * 1. Return unless this is a cce_output_every output step; check the runtime parameters.
+ * 2. Recompute rhs_gfs at the current time with the evolution's right-hand-side calls and
+ *    boundary conditions.
+ * 3. Compute the Gauss-Legendre collocation points on the unit sphere.
+ * 4. For each extraction radius: interpolate the native fields and right-hand sides to the
+ *    sphere, transform them to Cartesian 3+1 quantities and their time derivatives, take
+ *    radial derivatives by centered finite differences over 2*fd_half_width + 1 concentric
+ *    shells, check the metric, and append one row to each of the 30 datasets.
+ *
+ * @pre commondata->NUMGRIDS == 1.
+ * @pre Curvilinear and axisymmetric runs use Cart_origin == (0, 0, 0) and an even number,
+ *      at least 2, of azimuthal grid points when the grid contains a symmetry axis.
+ * @pre Every extraction radius and its 2*fd_half_width + 1 radial finite-difference shells
+ *      lie strictly inside the grid interior.
  *
  * @param[in,out] commondata Global simulation metadata and CCE runtime parameters.
  * @param[in,out] griddata Host per-grid parameters, gridfunctions, and boundary structures.
  */
 void cce_worldtube_data_output(commondata_struct *restrict commondata, griddata_struct *restrict griddata) {
-  // Step 0: Cadence early return and discrete storage-capacity checks.
+  // Step 1: Return on non-output steps; check the runtime parameters.
   const REAL currtime = commondata->time;
   const REAL currdt = commondata->dt;
   const REAL cce_outevery = commondata->cce_output_every;
@@ -298,23 +317,25 @@ void cce_worldtube_data_output(commondata_struct *restrict commondata, griddata_
   if (commondata->NUMGRIDS != 1) {
     fprintf(stderr, "Error: cce_worldtube_data_output requires NUMGRIDS == 1 (got %d).\n", commondata->NUMGRIDS);
     exit(EXIT_FAILURE);
-  } // END IF: check single-grid precondition
-  if (l_max < 4) {
-    fprintf(stderr, "Error: cce_l_max must be >= 4 (got %d).\n", l_max);
+  } // END IF: NUMGRIDS != 1
+  if (l_max < 0) {
+    fprintf(stderr, "Error: cce_l_max must be >= 0 (got %d).\n", l_max);
     exit(EXIT_FAILURE);
-  } // END IF: check cce_l_max capacity
-  if (num_radii < 0 || num_radii > BHAH_CCE_MAX_RADII) {
-    fprintf(stderr, "Error: num_cce_extraction_radii=%d out of range [0, %d].\n", num_radii, BHAH_CCE_MAX_RADII);
+  } // END IF: negative cce_l_max
+  const int max_num_radii = 8; // length of list_of_cce_extraction_radii
+  if (num_radii < 0 || num_radii > max_num_radii) {
+    fprintf(stderr, "Error: num_cce_extraction_radii=%d out of range [0, %d].\n", num_radii, max_num_radii);
     exit(EXIT_FAILURE);
-  } // END IF: check extraction-radii capacity
+  } // END IF: radii count out of range
 
-  // Step 1: Same-slice RHS evaluation and full outer+inner boundary conditions.
+  // Step 2: Recompute rhs_gfs at the current time with the evolution's right-hand-side
+  //         calls and boundary conditions.
   const int grid = 0;
   const params_struct *restrict params = &griddata[grid].params;
-
+  const rfm_struct *restrict rfmstruct = griddata[grid].rfmstruct;
+  const bc_struct *restrict bcstruct = &griddata[grid].bcstruct;
   REAL *restrict y_n_gfs = griddata[grid].gridfuncs.y_n_gfs;
   REAL *restrict auxevol_gfs = griddata[grid].gridfuncs.auxevol_gfs;
-
   const size_t Nxx_plus_2NGHOSTS_tot =
       ((size_t)params->Nxx_plus_2NGHOSTS0) * ((size_t)params->Nxx_plus_2NGHOSTS1) * ((size_t)params->Nxx_plus_2NGHOSTS2);
   REAL *restrict rhs_gfs = NULL;
@@ -322,22 +343,17 @@ void cce_worldtube_data_output(commondata_struct *restrict commondata, griddata_
   if (rhs_gfs == NULL) {
     fprintf(stderr, "Error: rhs_gfs allocation failed in cce_worldtube_data_output.\n");
     exit(EXIT_FAILURE);
-  } // END IF: check rhs_gfs allocation
+  } // END IF: rhs_gfs allocation failed
+  Ricci_eval(params, rfmstruct, y_n_gfs, auxevol_gfs);
+  rhs_eval(commondata, params, rfmstruct, auxevol_gfs, y_n_gfs, rhs_gfs);
+  if (strncmp(commondata->outer_bc_type, "radiation", 50) == 0)
+    apply_bcs_outerradiation_and_inner(commondata, params, bcstruct, griddata[grid].xx, gridfunctions_wavespeed, gridfunctions_f_infinity, y_n_gfs,
+                                       rhs_gfs);
 
-  rhs_eval(commondata, params, griddata[grid].xx[0], griddata[grid].xx[1], griddata[grid].xx[2], auxevol_gfs, y_n_gfs, rhs_gfs);
+  if (strncmp(commondata->outer_bc_type, "extrapolation", 50) == 0)
+    apply_bcs_outerextrap_and_inner(commondata, params, bcstruct, rhs_gfs);
 
-  if (strncmp(commondata->outer_bc_type, "radiation", 50) == 0) {
-    apply_bcs_outerradiation_and_inner(commondata, params, &griddata[grid].bcstruct, griddata[grid].xx, gridfunctions_wavespeed,
-                                       gridfunctions_f_infinity, y_n_gfs, rhs_gfs);
-  } else if (strncmp(commondata->outer_bc_type, "extrapolation", 50) == 0) {
-    apply_bcs_outerextrap_and_inner(commondata, params, &griddata[grid].bcstruct, rhs_gfs);
-  } else {
-    fprintf(stderr, "Error: unrecognized outer_bc_type '%s' in cce_worldtube_data_output.\n", commondata->outer_bc_type);
-    BHAH_FREE(rhs_gfs);
-    exit(EXIT_FAILURE);
-  } // END ELSE: unrecognized outer_bc_type
-
-  // Step 2: Collocation grid and per-shell scratch buffers.
+  // Step 3: Collocation grid and per-shell scratch buffers.
   const int fd_half_width = 4;
   const int num_offcenter_shells = 2 * fd_half_width;
   static const double cce_fd_weights[9] = {3.57142857142857132e-03,  -3.80952380952380987e-02, 2.00000000000000011e-01,
@@ -371,16 +387,8 @@ void cce_worldtube_data_output(commondata_struct *restrict commondata, griddata_
   if (rhat_xyz == NULL || dst_xx_center == NULL || dst_xx_off == NULL || interp_y_center_slab == NULL || interp_rhs_center_slab == NULL ||
       interp_y_off_slab == NULL || rows_slab == NULL) {
     fprintf(stderr, "Error: CCE scratch buffer allocation failed.\n");
-    BHAH_FREE(rows_slab);
-    BHAH_FREE(interp_y_off_slab);
-    BHAH_FREE(interp_rhs_center_slab);
-    BHAH_FREE(interp_y_center_slab);
-    BHAH_FREE(dst_xx_off);
-    BHAH_FREE(dst_xx_center);
-    BHAH_FREE(rhat_xyz);
-    BHAH_FREE(rhs_gfs);
     exit(EXIT_FAILURE);
-  } // END IF: check scratch allocations
+  } // END IF: scratch allocation failed
 
   cce_compute_collocation_grid(l_max, rhat_xyz);
 
@@ -405,35 +413,26 @@ void cce_worldtube_data_output(commondata_struct *restrict commondata, griddata_
     rows_30[d] = rows_30_mut[d];
   } // END LOOP: set 30-row pointer table
 
-  // Mapping from 10-field index (0..5: g_ij, 6..8: beta^i, 9: alpha) to 30-dataset slots:
-  // val: [0..5, 18..20, 27], dr: [6..11, 21..23, 28], dt: [12..17, 24..26, 29].
-  static const int val_slot[10] = {0, 1, 2, 3, 4, 5, 18, 19, 20, 27};
-  static const int dr_slot[10] = {6, 7, 8, 9, 10, 11, 21, 22, 23, 28};
-  static const int dt_slot[10] = {12, 13, 14, 15, 16, 17, 24, 25, 26, 29};
+  const double inv_dxx[3] = {1.0 / params->dxx0, 1.0 / params->dxx1, 1.0 / params->dxx2};
 
-  const double inv_dxx[3] = {
-      1.0 / ((double)params->dxx0),
-      1.0 / ((double)params->dxx1),
-      1.0 / ((double)params->dxx2),
-  };
-
+  // Step 4: Loop over extraction radii.
   for (int r_idx = 0; r_idx < num_radii; r_idx++) {
-    const double R_ext = (double)commondata->list_of_cce_extraction_radii[r_idx];
+    const double R_ext = commondata->list_of_cce_extraction_radii[r_idx];
     for (int d = 0; d < BHAH_CCE_NUM_DATASETS; d++)
-      rows_30_mut[d][0] = (double)currtime;
+      rows_30_mut[d][0] = currtime;
 
-    // Step 2a: Map center shell (k = 0) Cartesian coordinates to reference-metric coordinates.
+    // Step 4a: Map center shell (k = 0) Cartesian coordinates to reference-metric coordinates.
     for (int p = 0; p < n_pts; p++) {
       const REAL xCart[3] = {
-          (REAL)(R_ext * rhat_xyz[3 * p + 0]),
-          (REAL)(R_ext * rhat_xyz[3 * p + 1]),
-          (REAL)(R_ext * rhat_xyz[3 * p + 2]),
+          R_ext * rhat_xyz[3 * p + 0],
+          R_ext * rhat_xyz[3 * p + 1],
+          R_ext * rhat_xyz[3 * p + 2],
       };
       int i0i1i2[3];
       Cart_to_xx_and_nearest_i0i1i2_assume_valid(params, xCart, dst_xx_center[p], i0i1i2);
     } // END LOOP: map center shell points
 
-    // Step 2b: Batch-interpolate 11 y_n_gfs and 11 rhs_gfs on center shell.
+    // Step 4b: Batch-interpolate 11 y_n_gfs and 11 rhs_gfs on center shell.
     const int err_y0 = interpolation_3d_general__uniform_src_grid(NGHOSTS, params->dxx0, params->dxx1, params->dxx2, params->Nxx_plus_2NGHOSTS0,
                                                                   params->Nxx_plus_2NGHOSTS1, params->Nxx_plus_2NGHOSTS2, 11, griddata[grid].xx,
                                                                   src_y_ptrs, n_pts, dst_xx_center, dst_y_center);
@@ -442,18 +441,11 @@ void cce_worldtube_data_output(commondata_struct *restrict commondata, griddata_
                                                                     src_rhs_ptrs, n_pts, dst_xx_center, dst_rhs_center);
     if (err_y0 != 0 || err_rhs0 != 0) {
       fprintf(stderr, "Error: center-shell 3D interpolation failed at R_ext=%.6g (err_y=%d, err_rhs=%d).\n", R_ext, err_y0, err_rhs0);
-      BHAH_FREE(rows_slab);
-      BHAH_FREE(interp_y_off_slab);
-      BHAH_FREE(interp_rhs_center_slab);
-      BHAH_FREE(interp_y_center_slab);
-      BHAH_FREE(dst_xx_off);
-      BHAH_FREE(dst_xx_center);
-      BHAH_FREE(rhat_xyz);
-      BHAH_FREE(rhs_gfs);
       exit(EXIT_FAILURE);
-    } // END IF: check center-shell interpolation
+    } // END IF: center-shell interpolation failed
 
-    // Step 2c: Pointwise Cartesian metric + dt transform and exact Jacobian dr_local.
+    // Step 4c: Pointwise Cartesian metric and time-derivative transform, and the local
+    //          radial grid spacing dr_local from the inverse Jacobian.
     double dr_fd = 0.0;
     for (int p = 0; p < n_pts; p++) {
       REAL bssn_11[11];
@@ -467,8 +459,8 @@ void cce_worldtube_data_output(commondata_struct *restrict commondata, griddata_
       REAL J_inv[9];
       cce_rfm_to_Cart_metric_single_point(params, dst_xx_center[p], bssn_11, rhs_11, cart_10, dt_cart_10, J_inv);
       for (int c = 0; c < 10; c++) {
-        rows_30_mut[val_slot[c]][1 + p] = (double)cart_10[c];
-        rows_30_mut[dt_slot[c]][1 + p] = (double)dt_cart_10[c];
+        rows_30_mut[val_slot[c]][1 + p] = cart_10[c];
+        rows_30_mut[dt_slot[c]][1 + p] = dt_cart_10[c];
         rows_30_mut[dr_slot[c]][1 + p] = 0.0;
       } // END LOOP: store center values and dt
 
@@ -477,7 +469,7 @@ void cce_worldtube_data_output(commondata_struct *restrict commondata, griddata_
       const double rz = rhat_xyz[3 * p + 2];
       double sum_sq = 0.0;
       for (int a = 0; a < 3; a++) {
-        const double dxi_dr = rx * ((double)J_inv[3 * a + 0]) + ry * ((double)J_inv[3 * a + 1]) + rz * ((double)J_inv[3 * a + 2]);
+        const double dxi_dr = rx * J_inv[3 * a + 0] + ry * J_inv[3 * a + 1] + rz * J_inv[3 * a + 2];
         const double scaled = dxi_dr * inv_dxx[a];
         sum_sq += scaled * scaled;
       } // END LOOP: Jacobian radial spacing
@@ -486,7 +478,7 @@ void cce_worldtube_data_output(commondata_struct *restrict commondata, griddata_
         dr_fd = dr_local;
     } // END LOOP: center-shell pointwise transform
 
-    // Step 3: Map and batch-interpolate 2*s off-center shells for centered 1D radial FD.
+    // Step 4d: Map and batch-interpolate the 2*fd_half_width off-center shells.
     int shell_idx = 0;
     for (int k = -fd_half_width; k <= fd_half_width; k++) {
       if (k == 0)
@@ -495,9 +487,9 @@ void cce_worldtube_data_output(commondata_struct *restrict commondata, griddata_
       for (int p = 0; p < n_pts; p++) {
         const int off_pt = shell_idx * n_pts + p;
         const REAL xCart[3] = {
-            (REAL)(r_shell * rhat_xyz[3 * p + 0]),
-            (REAL)(r_shell * rhat_xyz[3 * p + 1]),
-            (REAL)(r_shell * rhat_xyz[3 * p + 2]),
+            r_shell * rhat_xyz[3 * p + 0],
+            r_shell * rhat_xyz[3 * p + 1],
+            r_shell * rhat_xyz[3 * p + 2],
         };
         int i0i1i2[3];
         Cart_to_xx_and_nearest_i0i1i2_assume_valid(params, xCart, dst_xx_off[off_pt], i0i1i2);
@@ -510,17 +502,10 @@ void cce_worldtube_data_output(commondata_struct *restrict commondata, griddata_
                                                                     src_y_ptrs, n_off_pts, dst_xx_off, dst_y_off);
     if (err_yoff != 0) {
       fprintf(stderr, "Error: off-center-shell 3D interpolation failed at R_ext=%.6g (err=%d).\n", R_ext, err_yoff);
-      BHAH_FREE(rows_slab);
-      BHAH_FREE(interp_y_off_slab);
-      BHAH_FREE(interp_rhs_center_slab);
-      BHAH_FREE(interp_y_center_slab);
-      BHAH_FREE(dst_xx_off);
-      BHAH_FREE(dst_xx_center);
-      BHAH_FREE(rhat_xyz);
-      BHAH_FREE(rhs_gfs);
       exit(EXIT_FAILURE);
-    } // END IF: check off-center interpolation
+    } // END IF: off-center interpolation failed
 
+    // Step 4e: Accumulate the centered radial finite-difference derivatives.
     const double inv_dr_fd = 1.0 / dr_fd;
     shell_idx = 0;
     for (int k = -fd_half_width; k <= fd_half_width; k++) {
@@ -535,38 +520,31 @@ void cce_worldtube_data_output(commondata_struct *restrict commondata, griddata_
         REAL cart_10[10];
         cce_rfm_to_Cart_metric_single_point(params, dst_xx_off[off_pt], bssn_11, NULL, cart_10, NULL, NULL);
         for (int c = 0; c < 10; c++)
-          rows_30_mut[dr_slot[c]][1 + p] += w_k * ((double)cart_10[c]);
+          rows_30_mut[dr_slot[c]][1 + p] += w_k * cart_10[c];
       } // END LOOP: accumulate radial FD shell
       shell_idx++;
-    } // END LOOP: off-center shells
+    } // END LOOP: accumulate radial FD derivative
 
-    // Step 3b: Pre-write finiteness, Lorentzian signature, and worldtube timelikeness (g^rr > 0).
+    // Step 4f: Check finiteness, a positive-definite spatial metric with positive lapse,
+    //          and a timelike worldtube (g^rr > 0).
     for (int p = 0; p < n_pts; p++) {
       for (int d = 0; d < BHAH_CCE_NUM_DATASETS; d++) {
         if (!isfinite(rows_30_mut[d][1 + p])) {
-          fprintf(stderr, "Error: non-finite CCE output (dataset=%d, pt=%d, R_ext=%.6g, t=%.6g).\n", d, p, R_ext, (double)currtime);
-          BHAH_FREE(rows_slab);
-          BHAH_FREE(interp_y_off_slab);
-          BHAH_FREE(interp_rhs_center_slab);
-          BHAH_FREE(interp_y_center_slab);
-          BHAH_FREE(dst_xx_off);
-          BHAH_FREE(dst_xx_center);
-          BHAH_FREE(rhat_xyz);
-          BHAH_FREE(rhs_gfs);
+          fprintf(stderr, "Error: non-finite CCE output (dataset=%d, pt=%d, R_ext=%.6g, t=%.6g).\n", d, p, R_ext, currtime);
           exit(EXIT_FAILURE);
-        } // END IF: check finite value
+        } // END IF: non-finite output value
       } // END LOOP: check 30 datasets finite
 
-      const double gxx = rows_30_mut[0][1 + p];
-      const double gxy = rows_30_mut[1][1 + p];
-      const double gxz = rows_30_mut[2][1 + p];
-      const double gyy = rows_30_mut[3][1 + p];
-      const double gyz = rows_30_mut[4][1 + p];
-      const double gzz = rows_30_mut[5][1 + p];
-      const double bx = rows_30_mut[18][1 + p];
-      const double by = rows_30_mut[19][1 + p];
-      const double bz = rows_30_mut[20][1 + p];
-      const double alp = rows_30_mut[27][1 + p];
+      const double gxx = rows_30_mut[val_slot[0]][1 + p];
+      const double gxy = rows_30_mut[val_slot[1]][1 + p];
+      const double gxz = rows_30_mut[val_slot[2]][1 + p];
+      const double gyy = rows_30_mut[val_slot[3]][1 + p];
+      const double gyz = rows_30_mut[val_slot[4]][1 + p];
+      const double gzz = rows_30_mut[val_slot[5]][1 + p];
+      const double bx = rows_30_mut[val_slot[6]][1 + p];
+      const double by = rows_30_mut[val_slot[7]][1 + p];
+      const double bz = rows_30_mut[val_slot[8]][1 + p];
+      const double alp = rows_30_mut[val_slot[9]][1 + p];
 
       const double minor2 = gxx * gyy - gxy * gxy;
       const double c_xx = gyy * gzz - gyz * gyz;
@@ -577,46 +555,49 @@ void cce_worldtube_data_output(commondata_struct *restrict commondata, griddata_
       const double c_zz = minor2;
       const double detg = gxx * c_xx + gxy * c_xy + gxz * c_xz;
 
-      int valid_worldtube = (alp > 0.0 && gxx > 0.0 && minor2 > 0.0 && detg > 0.0);
+      const char *failed_test = NULL;
       double g4U_rr = 0.0;
-      if (valid_worldtube) {
-        const double inv_detg = 1.0 / detg;
+      if (!(alp > 0.0)) {
+        failed_test = "alpha > 0";
+      } else if (!(gxx > 0.0)) {
+        failed_test = "gxx > 0";
+      } else if (!(minor2 > 0.0)) {
+        failed_test = "gxx*gyy - gxy^2 > 0";
+      } else if (!(detg > 0.0)) {
+        failed_test = "det(gamma) > 0";
+      } else {
         const double rx = rhat_xyz[3 * p + 0];
         const double ry = rhat_xyz[3 * p + 1];
         const double rz = rhat_xyz[3 * p + 2];
+        const double inv_detg = 1.0 / detg;
         const double gamU_rr =
             inv_detg * (c_xx * rx * rx + c_yy * ry * ry + c_zz * rz * rz + 2.0 * (c_xy * rx * ry + c_xz * rx * rz + c_yz * ry * rz));
         const double beta_r = bx * rx + by * ry + bz * rz;
         g4U_rr = gamU_rr - (beta_r * beta_r) / (alp * alp);
-        valid_worldtube = (g4U_rr > 0.0);
-      } // END IF: evaluate worldtube normal g^rr
-      if (!valid_worldtube) {
+        if (!(g4U_rr > 0.0))
+          failed_test = "g^rr > 0";
+      } // END ELSE: evaluate worldtube normal g^rr
+      if (failed_test != NULL) {
         fprintf(stderr,
-                "Error: CCE worldtube non-Lorentzian or non-timelike at R_ext=%.6g, t=%.6g, pt=%d "
-                "(alpha=%.6g, detg=%.6g, g^rr=%.6g).\n",
-                R_ext, (double)currtime, p, alp, detg, g4U_rr);
-        BHAH_FREE(rows_slab);
-        BHAH_FREE(interp_y_off_slab);
-        BHAH_FREE(interp_rhs_center_slab);
-        BHAH_FREE(interp_y_center_slab);
-        BHAH_FREE(dst_xx_off);
-        BHAH_FREE(dst_xx_center);
-        BHAH_FREE(rhat_xyz);
-        BHAH_FREE(rhs_gfs);
+                "Error: CCE worldtube metric fails %s at R_ext=%.6g, t=%.6g, pt=%d "
+                "(alpha=%.6g, gxx=%.6g, minor2=%.6g, detg=%.6g, g^rr=%.6g).\n",
+                failed_test, R_ext, currtime, p, alp, gxx, minor2, detg, g4U_rr);
         exit(EXIT_FAILURE);
-      } // END IF: abort on invalid worldtube metric
+      } // END IF: invalid worldtube metric
     } // END LOOP: validate worldtube metric
 
-    // Step 4: Format filename and write crash-safe/checkpoint-safe MetricNodal HDF5 row.
+    // Step 4g: Append one MetricNodal row; on restart the writer first truncates all 30
+    //          datasets to the rows written before the current time.
     char filename[256];
     const double r_round = round(R_ext);
+    // Radii within 1e-9 of an integer (parfile roundoff) use the integer file-name form.
     if (fabs(R_ext - r_round) < 1e-9) {
-      snprintf(filename, sizeof(filename), "BHaH_CCE_MetricNodal_cf%.2f_R%04d.h5", (double)commondata->convergence_factor, (int)r_round);
+      snprintf(filename, sizeof(filename), "BHaH_CCE_MetricNodal_conv_factor%.2f_R%04d.h5", commondata->convergence_factor, (int)r_round);
     } else {
-      snprintf(filename, sizeof(filename), "BHaH_CCE_MetricNodal_cf%.2f_R%09.4f.h5", (double)commondata->convergence_factor, R_ext);
+      snprintf(filename, sizeof(filename), "BHaH_CCE_MetricNodal_conv_factor%.2f_R%09.4f.h5", commondata->convergence_factor, R_ext);
     } // END ELSE: non-integer extraction radius
     const int is_fresh_start = (commondata->nn == 0) ? 1 : 0;
-    cce_write_metric_nodal_h5(filename, is_fresh_start, l_max, (double)currtime, rows_30);
+    cce_write_metric_nodal_h5(filename, is_fresh_start, l_max, currtime, rows_30);
   } // END LOOP: over CCE extraction radii
 
   BHAH_FREE(rows_slab);
