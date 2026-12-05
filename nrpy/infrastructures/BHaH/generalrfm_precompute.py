@@ -8,8 +8,14 @@ Design:
   * For GeneralRFM, ghat and derivatives are treated as fixed AUXEVOL gridfunctions.
   * Derived quantities (e.g., Gammahat*) are computed algebraically from ghat
     expressions and are not stored as AUXEVOL gridfunctions.
-  * This module generates a C function that evaluates the analytic expressions
-    (from the GeneralRFM provider) once per gridpoint and stores the results.
+  * Forward fisheye providers evaluate analytic metric expressions once per grid
+    point and store the results.
+  * Inverse spheroidal fisheye numerically inverts the coordinate map at each grid
+    point, including ghost points, using inverse_fisheye_solve__N{n}. It then uses
+    inverse_fisheye_geometry__N{n} to compute the metric and its first two
+    derivatives from inverse-map derivatives through third order, and stores the
+    results. If any coordinate inversion fails, the generated C function calls
+    exit(1) after the parallel grid loop.
 
 Note: CUDA is not yet supported for this precompute path.
 
