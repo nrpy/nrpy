@@ -63,6 +63,16 @@ class Psi4Tetrads:
         ... }
         >>> lapse_shift_symbols.isdisjoint(tetrad_symbols)
         True
+
+    Inverse-fisheye tetrads require no numerical coordinate inversion:
+        >>> from nrpy.equations.generalrfm.inverse_fisheye import InverseFisheyeComponent
+        >>> with contextlib.redirect_stdout(io.StringIO()):
+        ...     inverse_tetrads = Psi4Tetrads("GeneralRFM_inverse_fisheyeN2")
+        >>> any(component.has(InverseFisheyeComponent)
+        ...     for vector in (inverse_tetrads.l4U, inverse_tetrads.n4U,
+        ...                    inverse_tetrads.mre4U, inverse_tetrads.mim4U)
+        ...     for component in vector)
+        False
     """
 
     def __init__(
@@ -125,6 +135,13 @@ class Psi4Tetrads:
             raw_x, raw_y, _ = rfm.xx
             v1U = [-raw_y, raw_x, sp.sympify(0)]
             v2U = provider.cartesian_radial_vector_in_raw_coordinates()
+        elif provider is not None and provider_kind == "inverse_fisheye":
+            # q = lambda(x) x is axisymmetric and strictly increasing along rays.
+            # The azimuthal seed is (-q1, q0, 0); the radial seed is a positive
+            # multiple of q, whose scale cancels in Gram-Schmidt normalization.
+            raw_x, raw_y, raw_z = rfm.xx
+            v1U = [-raw_y, raw_x, sp.sympify(0)]
+            v2U = [raw_x, raw_y, raw_z]
         else:
             # Step 2.d: Construct the Jacobian d x_Cart^i / d xx^j
             # Step 2.e: Invert above Jacobian to get needed d xx^j / d x_Cart^i

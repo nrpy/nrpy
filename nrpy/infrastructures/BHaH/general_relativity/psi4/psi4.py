@@ -54,7 +54,6 @@ def register_CFunction_psi4(
         "diagnostics/diagnostic_gfs.h",
         "intrinsics/simd_intrinsics.h",
     ]
-
     desc = "Compute psi4 at all interior gridpoints"
     name = "psi4"
     cfunc_type = "void"
