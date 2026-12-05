@@ -253,46 +253,6 @@ class ReferenceMetric:
         def compute_Jacobian_and_inverseJacobian_tofrom_Spherical(
             self: ReferenceMetric,
         ) -> Tuple[List[List[sp.Expr]], List[List[sp.Expr]]]:
-            if getattr(self, "general_rfm_provider_name", "") == "inverse_fisheye":
-                x, y, z = sp.symbols("sph_x sph_y sph_z", real=True)
-                physical = [x, y, z]
-                spherical = [
-                    sp.sqrt(x * x + y * y + z * z),
-                    sp.acos(z / sp.sqrt(x * x + y * y + z * z)),
-                    sp.atan2(y, x),
-                ]
-                sub = dict(zip(physical, self.xx_to_Cart))
-                J = [
-                    [
-                        sum(
-                            sp.diff(spherical[i], physical[a]).xreplace(sub)
-                            * self.Jac_dUCart_dDrfmUD[a][j]
-                            for a in range(3)
-                        )
-                        for j in range(3)
-                    ]
-                    for i in range(3)
-                ]
-                # Compose the analytic spherical-to-Cartesian Jacobian with dq/dx.
-                r, theta, phi = sp.symbols("sph_r sph_theta sph_phi", real=True)
-                cartesian = [
-                    r * sp.sin(theta) * sp.cos(phi),
-                    r * sp.sin(theta) * sp.sin(phi),
-                    r * sp.cos(theta),
-                ]
-                sph_sub = dict(zip([r, theta, phi], self.xxSph))
-                K = [
-                    [
-                        sum(
-                            self.Jac_dUrfm_dDCartUD[i][a]
-                            * sp.diff(cartesian[a], coord).xreplace(sph_sub)
-                            for a in range(3)
-                        )
-                        for coord in [r, theta, phi]
-                    ]
-                    for i in range(3)
-                ]
-                return J, K
             # Step 2.a: First construct Jacobian matrix:
             #
             # GeneralRFM providers may define xx->Cart using stabilized helper
@@ -301,7 +261,12 @@ class ReferenceMetric:
             # unevaluated Derivative objects through acos/atan2. Build the
             # spherical Jacobian analytically from dCart/dxx instead.
             provider_jac = None
-            if self.CoordSystem.startswith("GeneralRFM_spheroidal_fisheyeN"):
+            inverse_fisheye = (
+                getattr(self, "general_rfm_provider_name", "") == "inverse_fisheye"
+            )
+            if inverse_fisheye:
+                provider_jac = self.Jac_dUCart_dDrfmUD
+            elif self.CoordSystem.startswith("GeneralRFM_spheroidal_fisheyeN"):
                 provider = getattr(self, "general_rfm_provider", None)
                 provider_jac = getattr(provider, "dCart_dxxUD", None)
 
@@ -328,6 +293,32 @@ class ReferenceMetric:
                             dUSph_dUCartUD[i][mu] * provider_jac[mu][j]
                             for mu in range(3)
                         )
+                if inverse_fisheye:
+                    # q = lambda(x)*x preserves theta and phi. Differentiate
+                    # these angles directly in q to avoid zero times undefined
+                    # Cartesian angular derivatives on the polar axis.
+                    cart_to_raw = dict(zip(self.xx_to_Cart, self.xx))
+                    for i in (1, 2):
+                        for j in range(3):
+                            Jac_dUSph_dDrfmUD[i][j] = dUSph_dUCartUD[i][j].xreplace(
+                                cart_to_raw
+                            )
+                    dUCart_dUSphUD = [
+                        [xCart / rSph, xCart * zCart / rho, -yCart],
+                        [yCart / rSph, yCart * zCart / rho, xCart],
+                        [zCart / rSph, -rho, sp.sympify(0)],
+                    ]
+                    Jac_dUrfm_dDSphUD = [
+                        [
+                            sum(
+                                self.Jac_dUrfm_dDCartUD[i][mu] * dUCart_dUSphUD[mu][j]
+                                for mu in range(3)
+                            )
+                            for j in range(3)
+                        ]
+                        for i in range(3)
+                    ]
+                    return Jac_dUSph_dDrfmUD, Jac_dUrfm_dDSphUD
             else:
                 Jac_dUSph_dDrfmUD = ixp.zerorank2()
                 for i in range(3):
