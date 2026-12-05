@@ -27,7 +27,7 @@ Author: Zachariah B. Etienne
         zachetie **at** gmail **dot* com
 """
 
-from typing import Any, Dict, List
+from typing import List
 
 import sympy as sp
 
@@ -421,11 +421,12 @@ if __name__ == "__main__":
                 pullback_err < 1e-14
             ), f"{grfm_coord}: J^T ghat J != I err={pullback_err}"
 
-            j_inv_subs: Dict[Any, Any] = dict(pt_subs)
-            for sym in eval_syms:
-                sname = str(sym)
-                if sname.startswith("J_invUD") and len(sname) == 9:
-                    j_inv_subs[sym] = J_num[int(sname[7]), int(sname[8])]
+            j_num_subs = {
+                sym: J_num[int(str(sym)[7]), int(str(sym)[8])]
+                for sym in eval_syms
+                if str(sym).startswith("J_invUD") and len(str(sym)) == 9
+            }
+            j_inv_subs = {**pt_subs, **j_num_subs}
             H_mat = sp.Matrix(hDD_num_vals)
             Hrhs_mat = sp.Matrix(hrhs_num_vals)
             exp4_num = sp.Integer(1) / (cf_num * cf_num)

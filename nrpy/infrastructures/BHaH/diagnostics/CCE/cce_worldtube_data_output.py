@@ -279,16 +279,14 @@ def register_CFunction_cce_worldtube_data_output(
 
     if enable_RbarDD_gridfunctions and enable_hDDdD_gridfunctions:
         ricci_block = r"""
-  REAL *restrict scratch_gfs = NULL;
-  BHAH_MALLOC(scratch_gfs, ((size_t)NUM_SCRATCH_GFS) * Nxx_plus_2NGHOSTS_tot * sizeof(REAL));
-  if (scratch_gfs == NULL) {
-    fprintf(stderr, "Error: scratch_gfs allocation failed in cce_worldtube_data_output.\n");
-    BHAH_FREE(rhs_gfs);
-    exit(EXIT_FAILURE);
-  } // END IF: check scratch_gfs allocation
-  hDDdD_eval(params, y_n_gfs, scratch_gfs);
-  Ricci_eval(params, rfmstruct, y_n_gfs, scratch_gfs, auxevol_gfs);
-  BHAH_FREE(scratch_gfs);
+  // hDDdD_eval writes the SCRATCH gridfunctions into rhs_gfs, and Ricci_eval reads them
+  // back. rhs_gfs is dead here: rhs_eval and the boundary conditions below overwrite it
+  // before anything else reads it.
+#if NUM_SCRATCH_GFS > NUM_EVOL_GFS
+#error "hDDdD scratch gridfunctions do not fit in rhs_gfs"
+#endif
+  hDDdD_eval(params, y_n_gfs, rhs_gfs);
+  Ricci_eval(params, rfmstruct, y_n_gfs, rhs_gfs, auxevol_gfs);
 """
     elif enable_RbarDD_gridfunctions:
         ricci_block = """
