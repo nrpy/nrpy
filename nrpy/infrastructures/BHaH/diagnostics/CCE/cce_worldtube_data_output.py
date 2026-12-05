@@ -15,8 +15,8 @@ On scheduled CCE output steps, the generated C function
    their time derivatives, which come from the evolution right-hand sides
    (including Kreiss-Oliger dissipation when enabled);
 4. takes radial derivatives by centered finite differences over
-   ``2*fd_half_width + 1`` concentric shells, where ``fd_half_width`` is half
-   of ``finite_difference::fd_order``;
+   ``fd_order + 1`` concentric shells, where ``fd_order`` is
+   ``finite_difference::fd_order``;
 5. checks that the values are finite, that the spatial metric is positive
    definite with a positive lapse, and that the worldtube is timelike
    (``g^{rr} > 0``);
@@ -30,9 +30,8 @@ Author: Zachariah B. Etienne
         zachetie **at** gmail **dot* com
 """
 
-import sympy as sp
-
 import nrpy.c_function as cfc
+import nrpy.finite_difference as fin
 import nrpy.params as par
 
 # Length of the fixed-size list_of_cce_extraction_radii parfile array; raise it to
@@ -62,7 +61,6 @@ def register_CFunction_cce_worldtube_data_output(
     :raises ValueError: If parallelization is CUDA or fp_type is not double.
 
     Doctests:
-    >>> import nrpy.finite_difference  # registers finite_difference::fd_order
     >>> from nrpy.helpers.generic import clang_format, validate_strings
     >>> from nrpy.infrastructures.BHaH.general_relativity.rhs_eval import MoL_rhs_strings
     >>> saved_cfcs = dict(cfc.CFunction_dict)
@@ -159,13 +157,13 @@ def register_CFunction_cce_worldtube_data_output(
 3. Compute the Gauss-Legendre collocation points on the unit sphere.
 4. For each extraction radius: interpolate the native fields and right-hand sides to the
    sphere, transform them to Cartesian 3+1 quantities and their time derivatives, take
-   radial derivatives by centered finite differences over 2*fd_half_width + 1 concentric
+   radial derivatives by centered finite differences over fd_order + 1 concentric
    shells, check the metric, and append one row to each of the 30 datasets.
 
 @pre commondata->NUMGRIDS == 1.
 @pre Curvilinear and axisymmetric runs use Cart_origin == (0, 0, 0) and an even number,
      at least 2, of azimuthal grid points when the grid contains a symmetry axis.
-@pre Every extraction radius and its 2*fd_half_width + 1 radial finite-difference shells
+@pre Every extraction radius and its fd_order + 1 radial finite-difference shells
      lie strictly inside the grid interior.
 
 @param[in,out] commondata Global simulation metadata and CCE runtime parameters.
@@ -511,20 +509,22 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
         )
         + "\n"
     )
-    # Radial finite-difference weights are exact rationals from SymPy, printed to 17 digits.
-    half_width = int(par.parval_from_str("finite_difference::fd_order")) // 2
-    fd_weights_rat = sp.finite_diff_weights(
-        1, list(range(-half_width, half_width + 1)), 0
-    )[-1][-1]
+    # Centered first-derivative weights and off-center shell offsets (the zero-weight
+    # center is omitted), printed to 17 digits.
+    fd_weights_rat, fd_stencl = fin.compute_fdcoeffs_fdstencl(
+        "dD0", int(par.parval_from_str("finite_difference::fd_order"))
+    )
+    num_offcenter_shells = len(fd_weights_rat)
+    fd_offsets_c = ", ".join(str(offset[0]) for offset in fd_stencl)
     fd_weights_c = ", ".join(f"{float(w):.17e}" for w in fd_weights_rat)
     body += rf"""
   if (strncmp(commondata->outer_bc_type, "extrapolation", 50) == 0)
     apply_bcs_outerextrap_and_inner(commondata, params, bcstruct, rhs_gfs);
 
   // Step 3: Collocation grid and per-shell scratch buffers.
-  const int fd_half_width = {half_width};
-  const int num_offcenter_shells = 2 * fd_half_width;
-  static const double cce_fd_weights[{2 * half_width + 1}] = {{{fd_weights_c}}};
+  const int num_offcenter_shells = {num_offcenter_shells};
+  static const int cce_fd_offsets[{num_offcenter_shells}] = {{{fd_offsets_c}}};
+  static const double cce_fd_weights[{num_offcenter_shells}] = {{{fd_weights_c}}};
   static const int cce_11_gfs[11] = {{
       HDD00GF, HDD01GF, HDD02GF, HDD11GF, HDD12GF, HDD22GF,
       CFGF, VETU0GF, VETU1GF, VETU2GF, ALPHAGF,
@@ -650,12 +650,9 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
         dr_fd = dr_local;
     }} // END LOOP: center-shell pointwise transform
 
-    // Step 4d: Map and batch-interpolate the 2*fd_half_width off-center shells.
-    int shell_idx = 0;
-    for (int k = -fd_half_width; k <= fd_half_width; k++) {{
-      if (k == 0)
-        continue;
-      const double r_shell = R_ext + ((double)k) * dr_fd;
+    // Step 4d: Map and batch-interpolate the num_offcenter_shells off-center shells.
+    for (int shell_idx = 0; shell_idx < num_offcenter_shells; shell_idx++) {{
+      const double r_shell = R_ext + ((double)cce_fd_offsets[shell_idx]) * dr_fd;
       for (int p = 0; p < n_pts; p++) {{
         const int off_pt = shell_idx * n_pts + p;
         const REAL xCart[3] = {{
@@ -666,7 +663,6 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
         int i0i1i2[3];
         Cart_to_xx_and_nearest_i0i1i2_assume_valid(params, xCart, dst_xx_off[off_pt], i0i1i2);
       }} // END LOOP: map off-center shell points
-      shell_idx++;
     }} // END LOOP: build off-center shells
 
     const int err_yoff = interpolation_3d_general__uniform_src_grid(
@@ -681,11 +677,8 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
 
     // Step 4e: Accumulate the centered radial finite-difference derivatives.
     const double inv_dr_fd = 1.0 / dr_fd;
-    shell_idx = 0;
-    for (int k = -fd_half_width; k <= fd_half_width; k++) {{
-      if (k == 0)
-        continue;
-      const double w_k = cce_fd_weights[k + fd_half_width] * inv_dr_fd;
+    for (int shell_idx = 0; shell_idx < num_offcenter_shells; shell_idx++) {{
+      const double w_k = cce_fd_weights[shell_idx] * inv_dr_fd;
       for (int p = 0; p < n_pts; p++) {{
         const int off_pt = shell_idx * n_pts + p;
         REAL bssn_11[11];
@@ -697,7 +690,6 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
         for (int c = 0; c < 10; c++)
           rows_30_mut[dr_slot[c]][1 + p] += w_k * cart_10[c];
       }} // END LOOP: accumulate radial FD shell
-      shell_idx++;
     }} // END LOOP: accumulate radial FD derivative
 
     // Step 4f: Check finiteness, a positive-definite spatial metric with positive lapse,

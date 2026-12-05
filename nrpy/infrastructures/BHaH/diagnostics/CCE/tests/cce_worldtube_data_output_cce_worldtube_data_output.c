@@ -290,13 +290,13 @@ static void cce_write_metric_nodal_h5(const char *restrict filename, const int i
  * 3. Compute the Gauss-Legendre collocation points on the unit sphere.
  * 4. For each extraction radius: interpolate the native fields and right-hand sides to the
  *    sphere, transform them to Cartesian 3+1 quantities and their time derivatives, take
- *    radial derivatives by centered finite differences over 2*fd_half_width + 1 concentric
+ *    radial derivatives by centered finite differences over fd_order + 1 concentric
  *    shells, check the metric, and append one row to each of the 30 datasets.
  *
  * @pre commondata->NUMGRIDS == 1.
  * @pre Curvilinear and axisymmetric runs use Cart_origin == (0, 0, 0) and an even number,
  *      at least 2, of azimuthal grid points when the grid contains a symmetry axis.
- * @pre Every extraction radius and its 2*fd_half_width + 1 radial finite-difference shells
+ * @pre Every extraction radius and its fd_order + 1 radial finite-difference shells
  *      lie strictly inside the grid interior.
  *
  * @param[in,out] commondata Global simulation metadata and CCE runtime parameters.
@@ -354,11 +354,10 @@ void cce_worldtube_data_output(commondata_struct *restrict commondata, griddata_
     apply_bcs_outerextrap_and_inner(commondata, params, bcstruct, rhs_gfs);
 
   // Step 3: Collocation grid and per-shell scratch buffers.
-  const int fd_half_width = 4;
-  const int num_offcenter_shells = 2 * fd_half_width;
-  static const double cce_fd_weights[9] = {3.57142857142857132e-03,  -3.80952380952380987e-02, 2.00000000000000011e-01,
-                                           -8.00000000000000044e-01, 0.00000000000000000e+00,  8.00000000000000044e-01,
-                                           -2.00000000000000011e-01, 3.80952380952380987e-02,  -3.57142857142857132e-03};
+  const int num_offcenter_shells = 8;
+  static const int cce_fd_offsets[8] = {-4, -3, -2, -1, 1, 2, 3, 4};
+  static const double cce_fd_weights[8] = {3.57142857142857132e-03, -3.80952380952380987e-02, 2.00000000000000011e-01, -8.00000000000000044e-01,
+                                           8.00000000000000044e-01, -2.00000000000000011e-01, 3.80952380952380987e-02, -3.57142857142857132e-03};
   static const int cce_11_gfs[11] = {
       HDD00GF, HDD01GF, HDD02GF, HDD11GF, HDD12GF, HDD22GF, CFGF, VETU0GF, VETU1GF, VETU2GF, ALPHAGF,
   };
@@ -478,12 +477,9 @@ void cce_worldtube_data_output(commondata_struct *restrict commondata, griddata_
         dr_fd = dr_local;
     } // END LOOP: center-shell pointwise transform
 
-    // Step 4d: Map and batch-interpolate the 2*fd_half_width off-center shells.
-    int shell_idx = 0;
-    for (int k = -fd_half_width; k <= fd_half_width; k++) {
-      if (k == 0)
-        continue;
-      const double r_shell = R_ext + ((double)k) * dr_fd;
+    // Step 4d: Map and batch-interpolate the num_offcenter_shells off-center shells.
+    for (int shell_idx = 0; shell_idx < num_offcenter_shells; shell_idx++) {
+      const double r_shell = R_ext + ((double)cce_fd_offsets[shell_idx]) * dr_fd;
       for (int p = 0; p < n_pts; p++) {
         const int off_pt = shell_idx * n_pts + p;
         const REAL xCart[3] = {
@@ -494,7 +490,6 @@ void cce_worldtube_data_output(commondata_struct *restrict commondata, griddata_
         int i0i1i2[3];
         Cart_to_xx_and_nearest_i0i1i2_assume_valid(params, xCart, dst_xx_off[off_pt], i0i1i2);
       } // END LOOP: map off-center shell points
-      shell_idx++;
     } // END LOOP: build off-center shells
 
     const int err_yoff = interpolation_3d_general__uniform_src_grid(NGHOSTS, params->dxx0, params->dxx1, params->dxx2, params->Nxx_plus_2NGHOSTS0,
@@ -507,11 +502,8 @@ void cce_worldtube_data_output(commondata_struct *restrict commondata, griddata_
 
     // Step 4e: Accumulate the centered radial finite-difference derivatives.
     const double inv_dr_fd = 1.0 / dr_fd;
-    shell_idx = 0;
-    for (int k = -fd_half_width; k <= fd_half_width; k++) {
-      if (k == 0)
-        continue;
-      const double w_k = cce_fd_weights[k + fd_half_width] * inv_dr_fd;
+    for (int shell_idx = 0; shell_idx < num_offcenter_shells; shell_idx++) {
+      const double w_k = cce_fd_weights[shell_idx] * inv_dr_fd;
       for (int p = 0; p < n_pts; p++) {
         const int off_pt = shell_idx * n_pts + p;
         REAL bssn_11[11];
@@ -522,7 +514,6 @@ void cce_worldtube_data_output(commondata_struct *restrict commondata, griddata_
         for (int c = 0; c < 10; c++)
           rows_30_mut[dr_slot[c]][1 + p] += w_k * cart_10[c];
       } // END LOOP: accumulate radial FD shell
-      shell_idx++;
     } // END LOOP: accumulate radial FD derivative
 
     // Step 4f: Check finiteness, a positive-definite spatial metric with positive lapse,

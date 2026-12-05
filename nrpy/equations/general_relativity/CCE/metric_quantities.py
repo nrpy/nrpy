@@ -380,16 +380,13 @@ if __name__ == "__main__":
                 for sym in eval_syms
                 if str(sym) in base_pt_map
             }
-            F_mat = sp.Matrix(
-                [
-                    [
-                        cmq_g.Jac_dUCart_dDrfmUD[ii][aa].xreplace(pt_subs)
-                        for aa in range(3)
-                    ]
-                    for ii in range(3)
-                ]
-            )
-            J_num = F_mat.inv(method="ADJ")
+            F_list = [
+                [cmq_g.Jac_dUCart_dDrfmUD[ii][aa].xreplace(pt_subs) for aa in range(3)]
+                for ii in range(3)
+            ]
+            F_mat = sp.Matrix(F_list)
+            J_num_list, _ = ixp.generic_matrix_inverter3x3(F_list)
+            J_num = sp.Matrix(J_num_list)
             J_direct = sp.Matrix(
                 [
                     [

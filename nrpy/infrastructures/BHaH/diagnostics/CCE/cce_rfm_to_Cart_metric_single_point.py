@@ -12,9 +12,10 @@ enabled), and optionally the 9 row-major inverse-Jacobian entries
 ``J^a_i = d(xx^a)/d(x_Cart^i)`` used to compute local physical radial spacing.
 
 For ``GeneralRFM_fisheyeN*`` and ``GeneralRFM_spheroidal_fisheyeN*``, the C
-kernel evaluates the compact forward Jacobian ``Jac_dUCart_dDrfmUD`` and
-performs an inline 3x3 numeric matrix inversion to avoid expanding large
-symbolic inverse-Jacobian trees.
+kernel evaluates the compact forward Jacobian ``Jac_dUCart_dDrfmUD`` into
+local variables and inverts it numerically in C, using
+``ixp.generic_matrix_inverter3x3`` on placeholder symbols, to avoid expanding
+large symbolic inverse-Jacobian trees.
 
 Author: Zachariah B. Etienne
         zachetie **at** gmail **dot* com
@@ -29,6 +30,7 @@ import sympy as sp
 import nrpy.c_codegen as ccg
 import nrpy.c_function as cfc
 import nrpy.helpers.parallel_codegen as pcg
+import nrpy.indexedexp as ixp
 from nrpy.helpers.expression_utils import (
     generate_definition_header,
     get_params_commondata_symbols_from_expr_list,
@@ -124,41 +126,27 @@ def register_CFunction_cce_rfm_to_Cart_metric_single_point(
   const REAL alpha = bssn_11[10];
 """
     if cmq.use_numeric_jacobian_inverse:
-        body += r"""
-  // Evaluate compact forward Jacobian F^i_a = d(x_Cart^i)/d(xx^a) and invert numerically in 3x3.
-  REAL F_mat[9];
+        F_fwdUD = ixp.declarerank2("F_fwdUD", symmetry="nosym")
+        F_fwd_names = [f"F_fwdUD{i}{a}" for i in range(3) for a in range(3)]
+        J_inv_names = [f"J_invUD{a}{i}" for a in range(3) for i in range(3)]
+        body += rf"""
+  // Evaluate compact forward Jacobian F^i_a = d(x_Cart^i)/d(xx^a), then invert it in 3x3.
+  REAL {", ".join(F_fwd_names)};
+  REAL {", ".join(J_inv_names)};
 """
         body += ccg.c_codegen(
             jac_fwd_exprs,
-            [f"F_mat[{idx}]" for idx in range(9)],
+            F_fwd_names,
             enable_fd_codegen=False,
             verbose=False,
         )
-        body += r"""
-  const REAL F00 = F_mat[0], F01 = F_mat[1], F02 = F_mat[2];
-  const REAL F10 = F_mat[3], F11 = F_mat[4], F12 = F_mat[5];
-  const REAL F20 = F_mat[6], F21 = F_mat[7], F22 = F_mat[8];
-  const REAL cof00 = F11 * F22 - F12 * F21;
-  const REAL cof01 = -(F10 * F22 - F12 * F20);
-  const REAL cof02 = F10 * F21 - F11 * F20;
-  const REAL cof10 = -(F01 * F22 - F02 * F21);
-  const REAL cof11 = F00 * F22 - F02 * F20;
-  const REAL cof12 = -(F00 * F21 - F01 * F20);
-  const REAL cof20 = F01 * F12 - F02 * F11;
-  const REAL cof21 = -(F00 * F12 - F02 * F10);
-  const REAL cof22 = F00 * F11 - F01 * F10;
-  const REAL detF = F00 * cof00 + F01 * cof01 + F02 * cof02;
-  const REAL inv_detF = ((REAL)1.0) / detF;
-  const REAL J_invUD00 = cof00 * inv_detF;
-  const REAL J_invUD01 = cof10 * inv_detF;
-  const REAL J_invUD02 = cof20 * inv_detF;
-  const REAL J_invUD10 = cof01 * inv_detF;
-  const REAL J_invUD11 = cof11 * inv_detF;
-  const REAL J_invUD12 = cof21 * inv_detF;
-  const REAL J_invUD20 = cof02 * inv_detF;
-  const REAL J_invUD21 = cof12 * inv_detF;
-  const REAL J_invUD22 = cof22 * inv_detF;
-"""
+        J_inv_from_F, _ = ixp.generic_matrix_inverter3x3(F_fwdUD)
+        body += ccg.c_codegen(
+            [J_inv_from_F[a][i] for a in range(3) for i in range(3)],
+            J_inv_names,
+            enable_fd_codegen=False,
+            verbose=False,
+        )
     body += ccg.c_codegen(
         metric_exprs,
         [f"cart_10[{i}]" for i in range(10)],
