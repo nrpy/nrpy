@@ -374,55 +374,47 @@ class InitialData_Spherical:
 
         # Step 2: Set the radial coefficients: A, B, C (even parity; modes 20, 22) and
         #         K_rad, L_rad (odd parity; mode 21; not the extrinsic curvature K_{ij}).
-        def radial_out(F: List[sp.Expr]) -> List[sp.Expr]:
+        #         The ingoing coefficients equal the outgoing ones with r -> -r
+        #         (F evaluated at v = t + r), times -1 for the odd K_rad and L_rad.
+        def radial(F: List[sp.Expr], rr: sp.Expr) -> List[sp.Expr]:
             return [
-                24 * Amp * (F[2] / r**3 + 3 * F[1] / r**4 + 3 * F[0] / r**5),
+                24 * Amp * (F[2] / rr**3 + 3 * F[1] / rr**4 + 3 * F[0] / rr**5),
                 -4
                 * Amp
-                * (F[3] / r**2 + 3 * F[2] / r**3 + 6 * F[1] / r**4 + 6 * F[0] / r**5),
+                * (
+                    F[3] / rr**2
+                    + 3 * F[2] / rr**3
+                    + 6 * F[1] / rr**4
+                    + 6 * F[0] / rr**5
+                ),
                 2
                 * Amp
                 * (
-                    F[4] / r
-                    + 2 * F[3] / r**2
-                    + 3 * F[2] / r**3
-                    + 3 * F[1] / r**4
-                    + 3 * F[0] / r**5
+                    F[4] / rr
+                    + 2 * F[3] / rr**2
+                    + 3 * F[2] / rr**3
+                    + 3 * F[1] / rr**4
+                    + 3 * F[0] / rr**5
                 ),
-                -4 * Amp * (F[2] / r**2 + 3 * F[1] / r**3 + 3 * F[0] / r**4),
+                -4 * Amp * (F[2] / rr**2 + 3 * F[1] / rr**3 + 3 * F[0] / rr**4),
                 2
                 * Amp
-                * (F[3] / r + 2 * F[2] / r**2 + 3 * F[1] / r**3 + 3 * F[0] / r**4),
-            ]
-
-        def radial_in(p: List[sp.Expr]) -> List[sp.Expr]:
-            return [
-                24 * Amp * (-p[2] / r**3 + 3 * p[1] / r**4 - 3 * p[0] / r**5),
-                4
-                * Amp
-                * (-p[3] / r**2 + 3 * p[2] / r**3 - 6 * p[1] / r**4 + 6 * p[0] / r**5),
-                2
-                * Amp
-                * (
-                    -p[4] / r
-                    + 2 * p[3] / r**2
-                    - 3 * p[2] / r**3
-                    + 3 * p[1] / r**4
-                    - 3 * p[0] / r**5
-                ),
-                4 * Amp * (p[2] / r**2 - 3 * p[1] / r**3 + 3 * p[0] / r**4),
-                2
-                * Amp
-                * (p[3] / r - 2 * p[2] / r**2 + 3 * p[1] / r**3 - 3 * p[0] / r**4),
+                * (F[3] / rr + 2 * F[2] / rr**2 + 3 * F[1] / rr**3 + 3 * F[0] / rr**4),
             ]
 
         # Step 2.a: Select the branch; the regular wave is outgoing + ingoing.
+        # A, B, C are even under r -> -r; K_rad, L_rad are odd.
+        in_sign = [1, 1, 1, -1, -1]
+
+        def radial_in(p: List[sp.Expr]) -> List[sp.Expr]:
+            return [s * c for s, c in zip(in_sign, radial(p, -r))]
+
         if branch == "outgoing":
-            A, B, C, K_rad, L_rad = radial_out(F)
+            A, B, C, K_rad, L_rad = radial(F, r)
         elif branch == "ingoing":
             A, B, C, K_rad, L_rad = radial_in(p)
         else:
-            A, B, C, K_rad, L_rad = [o + i for o, i in zip(radial_out(F), radial_in(p))]
+            A, B, C, K_rad, L_rad = [o + i for o, i in zip(radial(F, r), radial_in(p))]
 
         # Step 3: Set the 3-metric gamma_{ij} = eta_{ij} + h_{ij},
         #         where eta_{ij} = diag(1, r^2, r^2 sin^2 theta).
