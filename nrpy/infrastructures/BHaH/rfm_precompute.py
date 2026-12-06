@@ -193,7 +193,9 @@ class ReferenceMetricPrecompute:
         return " * ".join(size_terms) if size_terms else "(size_t)1"
 
     # --------------------------- per-symbol processing (single-pass emit) ---------------------------
-    def _process_expression(self, symbol: sp.Expr, expr: sp.Expr) -> None:
+    def _process_expression(
+        self, symbol: sp.Expr, expr: sp.Expr, 
+    ) -> None:
         # Dependency detection:
         dependencies = [expr.has(self.rfm.xx[i]) for i in range(self.N_DIMS)]
 
@@ -250,8 +252,21 @@ class ReferenceMetricPrecompute:
         kernel_param_vals: str,
         host_param_copies: str,
     ) -> None:
-        # CUDA kernel (1D)
-        self._kernels_parts.append(f"""
+        parallelization = par.parval_from_str("parallelization")
+        if parallelization == "hybrid":
+            self._defines_parts.append(f"""
+/* {symbol_name}: 1D precompute */
+  {{
+    LOOP(i{ax}, 0, params->Nxx_plus_2NGHOSTS{ax}) {{
+      const REAL xx{ax} = x{ax}[i{ax}];
+      rfmstruct->{symbol_name}[i{ax}] = {expr_cc};
+    }} END_LOOP;
+  }}
+
+""")
+        else:
+            # CUDA kernel (1D)
+            self._kernels_parts.append(f"""
 #ifdef __CUDACC__
 __global__ static void rfm_precompute_defines__{symbol_name}(
     const size_t N,
@@ -267,10 +282,10 @@ __global__ static void rfm_precompute_defines__{symbol_name}(
 #endif // __CUDACC__
 """)
 
-        launch_setup = _emit_launch_setup_1d("N")
+            launch_setup = _emit_launch_setup_1d("N")
 
-        # Host loop + CUDA branch (1D)
-        self._defines_parts.append(f"""
+            # Host loop + CUDA branch (1D)
+            self._defines_parts.append(f"""
 /* {symbol_name}: 1D precompute */
 if (params->is_host) {{
   {{
@@ -397,7 +412,9 @@ if (params->is_host) {{
 # --------------------------------------------------------------------------
 # Public entry: register malloc/defines/free for all CoordSystems
 # --------------------------------------------------------------------------
-def register_CFunctions_rfm_precompute(set_of_CoordSystems: Set[str]) -> None:
+def register_CFunctions_rfm_precompute(
+    set_of_CoordSystems: Set[str] 
+) -> None:
     """
     Register C functions for reference-metric precomputation.
 
@@ -421,15 +438,31 @@ def register_CFunctions_rfm_precompute(set_of_CoordSystems: Set[str]) -> None:
         )
 
         # --- malloc/free bodies from single member-spec list (host/device macro swap) ---
-        host_malloc_lines = "\n".join(
-            f"BHAH_MALLOC__PtrMember(rfmstruct, {m}, sizeof(REAL) * ({sz}));"
-            for m, sz in rfm_precompute.member_specs
-        )
-        device_malloc_lines = "\n".join(
-            f"BHAH_MALLOC_DEVICE__PtrMember(rfmstruct, {m}, sizeof(REAL) * ({sz}));"
-            for m, sz in rfm_precompute.member_specs
-        )
-        malloc_body = f"""
+        parallelization = par.parval_from_str("parallelization")
+        if parallelization == "hybrid":
+            malloc_lines = "#ifdef __CUDACC__\nrfm_struct* tmp_rfmstruct = (rfm_struct *)malloc(sizeof(rfm_struct));\n#endif\n"
+            malloc_lines += "\n".join(f"""
+#ifdef __CUDACC__
+  REAL* {m} = NULL;
+  BHAH_MALLOC_DEVICE({m}, sizeof(REAL) * ({sz}));
+  tmp_rfmstruct->{m} = {m};
+#else
+BHAH_MALLOC__PtrMember(rfmstruct, {m}, sizeof(REAL) * ({sz}));
+#endif
+""" for m, sz in rfm_precompute.member_specs)
+            malloc_lines += "#ifdef __CUDACC__\nBHAH_COPY_TO_DEVICE(rfmstruct, tmp_rfmstruct, sizeof(rfm_struct));\nfree(tmp_rfmstruct);\n#endif\n"
+            malloc_body = f"""
+{malloc_lines}"""
+        else:
+            host_malloc_lines = "\n".join(
+                f"BHAH_MALLOC__PtrMember(rfmstruct, {m}, sizeof(REAL) * ({sz}));"
+                for m, sz in rfm_precompute.member_specs
+            )
+            device_malloc_lines = "\n".join(
+                f"BHAH_MALLOC_DEVICE__PtrMember(rfmstruct, {m}, sizeof(REAL) * ({sz}));"
+                for m, sz in rfm_precompute.member_specs
+            )
+            malloc_body = f"""
 // rfm_precompute_malloc: allocate rfmstruct arrays on host or device
 if (params->is_host) {{
 {host_malloc_lines}
@@ -439,15 +472,35 @@ IFCUDARUN({{
 }});
 }} // END IF params->is_host
 """
-        host_free_lines = "\n".join(
-            f"BHAH_FREE__PtrMember(rfmstruct, {m});"
-            for m, _ in rfm_precompute.member_specs
-        )
-        device_free_lines = "\n".join(
-            f"BHAH_FREE_DEVICE__PtrMember(rfmstruct, {m});"
-            for m, _ in rfm_precompute.member_specs
-        )
-        free_body = f"""
+
+        if parallelization == "hybrid":
+            free_lines = """
+#ifdef __CUDACC__
+  rfm_struct tmp_rfmstruct;
+  BHAH_COPY_FROM_DEVICE(&tmp_rfmstruct, rfmstruct, sizeof(rfm_struct));
+#endif
+"""
+            free_lines += "\n".join(f"""
+#ifdef __CUDACC__
+  BHAH_FREE_DEVICE(tmp_rfmstruct.{m});
+#else
+BHAH_FREE__PtrMember(rfmstruct, {m});
+#endif
+""" for m, _ in rfm_precompute.member_specs)
+            free_body = f"""
+{free_lines}
+"""
+        else:
+            host_free_lines = "\n".join(
+                f"BHAH_FREE__PtrMember(rfmstruct, {m});"
+                for m, _ in rfm_precompute.member_specs
+            )
+
+            device_free_lines = "\n".join(
+                f"BHAH_FREE_DEVICE__PtrMember(rfmstruct, {m});"
+                for m, _ in rfm_precompute.member_specs
+            )
+            free_body = f"""
 // rfm_precompute_free: free rfmstruct arrays from host or device
 if (params->is_host) {{
 {host_free_lines}
@@ -472,6 +525,24 @@ IFCUDARUN({{
             "malloc": malloc_body,
             "defines": rfm_precompute.rfm_struct__define,
             "free": free_body,
+        }
+
+        # --- decorators ---
+        malloc_decorators = ""
+        free_decorators = ""
+        if parallelization == "hybrid":
+            defines_decorators = r"""
+#ifdef __CUDACC__
+__device__
+#endif
+"""
+        else:
+            defines_decorators = ""
+
+        decorators_dict = {
+            "malloc": malloc_decorators,
+            "defines": defines_decorators,
+            "free": free_decorators,
         }
 
         desc_dict = {
@@ -531,6 +602,10 @@ IFCUDARUN({{
             if prefunc and not prefunc.endswith("\n"):
                 prefunc += "\n"
 
+            cfunc_decorators = decorators_dict.get(func_name, "")
+            if cfunc_decorators and not cfunc_decorators.endswith("\n"):
+                cfunc_decorators += "\n"
+
             cfc.register_CFunction(
                 prefunc=prefunc,
                 includes=includes,
@@ -540,6 +615,7 @@ IFCUDARUN({{
                 name=function_name,
                 params=params_sig,
                 include_CodeParameters_h=False,
+                cfunc_decorators=cfunc_decorators,
                 body=final_body,
             )
 

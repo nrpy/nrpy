@@ -65,6 +65,88 @@ _CUDA_HELPERS_BLOCK = r"""
 
 #define BHAH_MEMCPY_HOST_TO_DEVICE(dest_ptr, src_ptr, sz) cudaMemcpy(dest_ptr, src_ptr, sz, cudaMemcpyHostToDevice);
 
+/* Device-side helper: record the first error and its payload. */
+__device__ static inline
+int bhahaha_gpu_set_error(int *error_flag, int code)
+{
+  /* First error wins: change code from 0 to 'code' atomically. */
+  return atomicCAS(error_flag, 0, code);
+}
+
+#ifndef CUDART_VERSION
+#error CUDART_VERSION Undefined!
+#elif (CUDART_VERSION < 9000)
+#error BHaHAHA requires CUDA 9.0
+#elif (CUDART_VERSION < 12020)
+#define CUDA_ONE_THREAD(call_group) if (blockIdx.x*blockDim.x + threadIdx.x == 0) {
+#define END_CUDA_ONE_THREAD }
+#elif (CUDART_VERSION >= 12020)
+#define CUDA_ONE_THREAD(call_group) cooperative_groups::invoke_one((call_group), [&]() {
+#define END_CUDA_ONE_THREAD });
+#else
+#error  urecognized CUDART_VERSION
+#endif
+
+#define THREADSPERBLOCK 64
+#define COOPERATIVE_KERNEL_NO_SHARED_MEMORY(kernel_name, kernel_args)                                                                               \
+    cudaLaunchCooperativeKernel((void*)(kernel_name), gridDim, THREADSPERBLOCK, (kernel_args));
+
+#define COOPERATIVE_KERNEL_SHARED_MEMORY(kernel_name, kernel_args, kernel_threads_per_block, kernel_sharesize)                                                                \
+    cudaLaunchCooperativeKernel((void*)(kernel_name), gridDim, (kernel_threads_per_block), (kernel_args), (kernel_sharesize));
+
+#define GET_COOPERATIVE_KERNEL(_1, _2, _3, NAME, ...) NAME
+#define COOPERATIVE_KERNEL(kernel_name, ...)                          \
+  do {                                                                \
+    int dev;                                                          \
+    cudaGetDevice(&dev);                                              \
+    cudaDeviceProp deviceProp;                                        \
+    cudaGetDeviceProperties(&deviceProp, dev);                        \
+    if (!deviceProp.cooperativeLaunch) { \
+      fprintf(stderr, "*** Cannot launch cooperative kernels *** FAILED - ABORTING\n"); \
+      exit(1); \
+    } \
+    int gridDim = deviceProp.multiProcessorCount;                     \
+    GET_COOPERATIVE_KERNEL(__VA_ARGS__, COOPERATIVE_KERNEL_SHARED_MEMORY, 0, COOPERATIVE_KERNEL_NO_SHARED_MEMORY)(kernel_name, __VA_ARGS__)         \
+    cudaCheckErrors(cudaKernel, #kernel_name);                        \
+    cudaDeviceSynchronize();                                          \
+    cudaCheckErrors(cudaKernel, #kernel_name);                        \
+  } while (0); 
+
+/**
+ * Function that leverages CUDA's atomicCAS to compute the minimum between 
+ * a double stored at the initial address and a new double. Akin to CUDA's 
+ * atomicMin function but for doubles, this function returns the previous 
+ * value stored at the original address.
+ */
+__device__ static REAL atomicMin_double(REAL* address, REAL val)
+{
+  unsigned long long int* address_as_ull = (unsigned long long int*) address;
+  unsigned long long int old = *address_as_ull, assumed;
+  do {
+    assumed = old;
+    old = atomicCAS(address_as_ull, assumed, 
+        __double_as_longlong(fmin(val, __longlong_as_double(assumed))));
+  } while (assumed != old);
+  return __longlong_as_double(old);
+}
+
+/**
+ * Function that leverages CUDA's atomicCAS to compute the maximium between 
+ * a double stored at the initial address and a new double. Akin to CUDA's 
+ * atomicMax function but for doubles, this function returns the previous 
+ * value stored at the original address.
+ */
+__device__ static REAL atomicMax_double(REAL* address, REAL val)
+{
+  unsigned long long int* address_as_ull = (unsigned long long int*) address;
+  unsigned long long int old = *address_as_ull, assumed;
+  do {
+    assumed = old;
+    old = atomicCAS(address_as_ull, assumed, 
+        __double_as_longlong(fmax(val, __longlong_as_double(assumed))));
+  } while (assumed != old);
+  return __longlong_as_double(old);
+}
 """
 # endregion
 
@@ -414,7 +496,7 @@ def output_device_headers(
     :return: Header filename.
     """
     parallelization = par.parval_from_str("parallelization")
-    if parallelization != "cuda":
+    if parallelization != "cuda" and parallelization != "hybrid":
         return ""
 
     gpu_defines = CUDA_BHaH_device_defines_h(
@@ -427,15 +509,16 @@ def output_device_headers(
         set_parity_on_auxevol=set_parity_on_auxevol,
     )
 
-    BHaH_CUDA_global_defines_h(
-        project_dir,
-        gpu_defines.combined_decl_dict,
-    )
+    if parallelization == "cuda":
+        BHaH_CUDA_global_defines_h(
+            project_dir,
+            gpu_defines.combined_decl_dict,
+        )
 
-    BHaH_CUDA_global_init_h(
-        project_dir,
-        gpu_defines.combined_decl_dict,
-    )
+        BHaH_CUDA_global_init_h(
+            project_dir,
+            gpu_defines.combined_decl_dict,
+        )
     return gpu_defines.bhah_CUDA_defines_filename
 
 

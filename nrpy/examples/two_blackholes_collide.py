@@ -363,6 +363,7 @@ if num_fisheye_transitions is not None:
     for parname, value in fisheye_param_defaults.items():
         par.adjust_CodeParam_default(parname, value)
 if enable_bhahaha:
+    par.adjust_CodeParam_default("bah_verbosity_level", 1)
     # Set BHaHAHA defaults to reasonable values.
     par.adjust_CodeParam_default(
         "bah_initial_grid_z_center", [default_BH1_z_posn, default_BH2_z_posn, 0.0]
@@ -462,6 +463,7 @@ BHaH.Makefile_helpers.output_CFunctions_function_prototypes_and_construct_Makefi
     addl_libraries=(
         [f"-L{BHaHAHA_subdir}", f"-l{BHaHAHA_subdir}"] if enable_bhahaha else []
     ),
+    hybrid_compile=enable_bhahaha,
 )
 
 print(

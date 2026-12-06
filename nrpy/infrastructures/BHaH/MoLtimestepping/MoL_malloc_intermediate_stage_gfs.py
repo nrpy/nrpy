@@ -82,7 +82,7 @@ def register_CFunction_MoL_malloc_intermediate_stage_gfs(
         Butcher_dict, MoL_method=MoL_method
     )
     allocator_macro = (
-        "BHAH_MALLOC_DEVICE" if parallelization == "cuda" else "BHAH_MALLOC"
+        "BHAH_MALLOC_DEVICE" if parallelization == "cuda" else "BHAH_MALLOC_HYBRID" if parallelization == "hybrid" else "BHAH_MALLOC" 
     )
     for gridfunctions in intermediate_stage_gfs_gridfunctions_list:
         body += f"{allocator_macro}(gridfuncs->{gridfunctions}, sizeof(REAL) * NUM_EVOL_GFS * Nxx_plus_2NGHOSTS_tot);\n"
