@@ -5,8 +5,10 @@ This script runs a fixed set of spin configurations and compares the
 recovered orbital and spin reference with a separate numerical calculation.
 It also checks that attachment times, ringing frequencies, and damping
 times remain consistent, and that the waveform samples are finite and
-ordered in time. An optional baseline executable checks that the
-aligned-spin waveform output remains unchanged.
+ordered in time. A link-time tripwire checks that the aligned-spin executable
+omits PN spin evolution. Optional independently prepared upstream executables
+check that aligned-spin and projected-attachment waveform outputs agree when
+the equations and code-generation corrections are matched.
 
 The production calculation uses the eighth-order Runge-Kutta
 Prince-Dormand method (RK8PD, an embedded 8/9 pair). The reference calculation
@@ -14,7 +16,8 @@ uses the fourth/fifth-order Runge-Kutta-Fehlberg pair (RKF45). These checks
 assess numerical consistency within the existing model; accuracy against
 numerical-relativity waveforms requires separate validation.
 
-Use a project generated with ``--projected-attachment-diagnostics``.
+Use a project generated with ``--waveform-configuration projected-attachment
+--projected-attachment-diagnostics`` and a separate aligned-spin project.
 Each external program has an execution-time limit and an output-file-size
 limit. Temporary inputs and outputs are removed even when a check fails.
 
@@ -344,6 +347,18 @@ int main(int argc, const char *argv[]) {
 } // END FUNCTION: independent numerical reference
 """
 
+PN_TRIPWIRE_SOURCE = r"""
+#include "BHaH_defines.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+void __wrap_SEOBNRv5_quasi_precessing_spin_dynamics(commondata_struct *restrict commondata) {
+  (void)commondata;
+  fprintf(stderr, "NRPY_PN_TRIPWIRE: SEOBNRv5_quasi_precessing_spin_dynamics called\n");
+  exit(EXIT_FAILURE);
+} // END FUNCTION: reject PN spin evolution
+"""
+
 
 def run_checked(
     arguments: Sequence[str],
@@ -392,6 +407,44 @@ def run_checked(
             stream.seek(max(0, stderr.stat().st_size - 4096))
             detail = stream.read(4096).decode("utf-8", errors="replace")
         raise RuntimeError(f"{arguments[0]} returned {returncode}: {detail}")
+
+
+def compile_pn_tripwire(project: Path, work: Path, name: str) -> Path:
+    """
+    Relink the generated main and all its objects with a PN-call tripwire.
+
+    :param project: Built project supplying its own commondata header and objects.
+    :param work: Temporary directory for the C source, executable, and compiler output.
+    :param name: Distinct filename stem for the current or baseline executable.
+    :return: Executable that fails immediately if PN spin dynamics is called.
+    """
+    source = work / f"{name}.c"
+    source.write_text(PN_TRIPWIRE_SOURCE, encoding="utf-8")
+    executable = work / name
+    objects = sorted(str(path) for path in project.rglob("*.o"))
+    run_checked(
+        [
+            os.environ.get("CC", "gcc"),
+            "-std=gnu99",
+            "-O2",
+            "-Wall",
+            "-I",
+            str(project),
+            str(source),
+            *objects,
+            "-Wl,--wrap=SEOBNRv5_quasi_precessing_spin_dynamics",
+            "-lgsl",
+            "-lgslcblas",
+            "-lm",
+            "-fopenmp",
+            "-o",
+            str(executable),
+        ],
+        work,
+        work / f"{name}.compile.out",
+        work / f"{name}.compile.err",
+    )
+    return executable
 
 
 def parse_records(
@@ -709,17 +762,27 @@ def check_phase_overlap(
     return residual
 
 
-def main(project: Path, baseline: Optional[Path]) -> None:
+def main(
+    project: Path,
+    aligned_project: Path,
+    baseline: Optional[Path] = None,
+    projected_baseline: Optional[Path] = None,
+) -> None:
     """
     Compile the independent reference and check deterministic projected inputs.
 
-    :param project: Generated diagnostic SEBOBv2 project.
-    :param baseline: Optional unchanged scalar-control project.
+    :param project: Generated projected-attachment SEBOBv2 project with diagnostics.
+    :param aligned_project: Generated aligned-spin SEBOBv2 project.
+    :param baseline: Optional independently prepared upstream scalar-control project.
+    :param projected_baseline: Optional prepared upstream projected project using runtime selection.
     :raises RuntimeError: If numerical reference, generated output, or a control fails.
     """
     project = project.resolve()
+    aligned_project = aligned_project.resolve()
     if baseline is not None:
         baseline = baseline.resolve()
+    if projected_baseline is not None:
+        projected_baseline = projected_baseline.resolve()
     with tempfile.TemporaryDirectory(prefix="sebobv2-projected-") as directory:
         work = Path(directory)
         source = work / "independent_reference.c"
@@ -749,24 +812,114 @@ def main(project: Path, baseline: Optional[Path]) -> None:
             work / "compile.out",
             work / "compile.err",
         )
+        tripwire = compile_pn_tripwire(aligned_project, work, "aligned-pn-tripwire")
+        baseline_tripwire: Optional[Path] = None
+        if baseline is not None:
+            baseline_tripwire = compile_pn_tripwire(
+                baseline, work, "baseline-pn-tripwire"
+            )
         for name, q, spin1, spin2, omega in CASE_DATA:
-            fields: Dict[str, Union[float, bool]] = {
+            common_fields = {
                 "mass_ratio": q,
-                "chi1": spin1[2],
-                "chi2": spin2[2],
                 "initial_omega": omega,
                 "total_mass": 50.0,
                 "dt": 2.4627455127717882e-05,
-                "use_projected_attachment": True,
             }
+            vector_fields = dict(common_fields)
+            scalar_fields = dict(common_fields, chi1=spin1[2], chi2=spin2[2])
             for body, spin in ((1, spin1), (2, spin2)):
                 for axis, value in zip("xyz", spin):
-                    fields[f"chi{body}_{axis}"] = value
+                    vector_fields[f"chi{body}_{axis}"] = value
             parameter_file = work / f"{name}.par"
             parameter_file.write_text(
-                "".join(f"{key} = {value}\n" for key, value in fields.items()),
+                "".join(f"{key} = {value}\n" for key, value in vector_fields.items()),
                 encoding="utf-8",
             )
+            if name == "default":
+                rejection = work / "cli-rejection.err"
+                rejected_output = work / "cli-rejection.out"
+                for arguments in (
+                    [
+                        str(parameter_file),
+                        "1",
+                        "0.4",
+                        "-0.3",
+                        "0.01118",
+                        "50",
+                        "2.4627455127717882e-05",
+                    ],
+                    # A missing file must not reach the shared parser when argc > 2.
+                    [str(work / "missing.par"), "1"],
+                ):
+                    run_checked(
+                        [str(project / "sebobv2"), *arguments],
+                        work,
+                        rejected_output,
+                        rejection,
+                        expected_status=1,
+                    )
+                    expected_error = b"Error: projected attachment requires vector spin inputs from a parameter file; scalar chi1 and chi2 command-line overrides are not supported.\n"
+                    if (
+                        rejection.read_bytes() != expected_error
+                        or rejected_output.read_bytes() != b""
+                    ):
+                        raise RuntimeError("Projected CLI rejection changed")
+                for configuration, current_project, valid_fields, wrong_spin_fields in (
+                    (
+                        "aligned",
+                        aligned_project,
+                        scalar_fields,
+                        tuple(f"chi{body}_{axis}" for body in (1, 2) for axis in "xyz"),
+                    ),
+                    ("projected", project, vector_fields, ("chi1", "chi2")),
+                ):
+                    for field in (
+                        "use_projected_attachment",
+                        "projected_attachment_active",
+                        "mass_rato",
+                        *wrong_spin_fields,
+                    ):
+                        invalid_fields: Dict[str, Union[float, bool]] = {
+                            **valid_fields,
+                            field: (
+                                True
+                                if field
+                                in (
+                                    "use_projected_attachment",
+                                    "projected_attachment_active",
+                                )
+                                else 0.1
+                            ),
+                        }
+                        invalid_file = work / f"{configuration}-{field}.par"
+                        invalid_file.write_text(
+                            "".join(
+                                f"{key} = {value}\n"
+                                for key, value in invalid_fields.items()
+                            ),
+                            encoding="utf-8",
+                        )
+                        run_checked(
+                            [str(current_project / "sebobv2"), str(invalid_file)],
+                            work,
+                            rejected_output,
+                            rejection,
+                            expected_status=1,
+                        )
+                        expected_error = (
+                            f"Error: Unrecognized parameter {field}.\n".encode("utf-8")
+                        )
+                        if (
+                            rejection.read_bytes() != expected_error
+                            or rejected_output.read_bytes() != b""
+                        ):
+                            raise RuntimeError(
+                                f"{configuration}: {field} rejection changed"
+                            )
+                print(
+                    "Projected CLI and both parameter-file lists reject invalid inputs before waveform output",
+                    flush=True,
+                )
             output, diagnostic = work / f"{name}.out", work / f"{name}.err"
             run_checked(
                 [str(project / "sebobv2"), str(parameter_file)],
@@ -878,51 +1031,91 @@ def main(project: Path, baseline: Optional[Path]) -> None:
                 f"{name}: {len(waveform)} finite increasing IMR rows; spin error {spin_error:.3e}; NQC residual {max(residuals):.3e}; IMR phase residual {phase_residual:.3e}",
                 flush=True,
             )
-            if name == "default":
-                rejection = work / "cli-rejection.err"
-                run_checked(
-                    [
-                        str(project / "sebobv2"),
-                        str(parameter_file),
-                        "1",
-                        "0.4",
-                        "-0.3",
-                        "0.01118",
-                        "50",
-                        "2.4627455127717882e-05",
-                    ],
-                    work,
-                    work / "cli-rejection.out",
-                    rejection,
-                    expected_status=1,
-                )
-                expected_error = "Error: projected attachment requires vector spin inputs from a parameter file; scalar chi1 and chi2 command-line overrides are not supported.\n"
-                if rejection.read_text(encoding="utf-8") != expected_error:
-                    raise RuntimeError("Projected CLI rejection changed")
-            if baseline is not None:
-                fields["use_projected_attachment"] = False
-                parameter_file.write_text(
-                    "".join(f"{key} = {value}\n" for key, value in fields.items()),
+            if projected_baseline is not None:
+                # Only the old executable accepts scalar spins and the runtime flag.
+                legacy_fields: Dict[str, Union[float, bool]] = {
+                    **vector_fields,
+                    "chi1": spin1[2],
+                    "chi2": spin2[2],
+                    "use_projected_attachment": True,
+                }
+                legacy_file = work / f"{name}.projected-baseline.par"
+                legacy_file.write_text(
+                    "".join(
+                        f"{key} = {value}\n" for key, value in legacy_fields.items()
+                    ),
                     encoding="utf-8",
                 )
-                scalar = work / f"{name}.scalar"
+                trusted_projected = work / f"{name}.projected-trusted"
+                run_checked(
+                    [str(projected_baseline / "sebobv2"), str(legacy_file)],
+                    work,
+                    trusted_projected,
+                    work / "projected-trusted.err",
+                )
+                if output.read_bytes() != trusted_projected.read_bytes():
+                    raise RuntimeError(
+                        f"{name}: projected output differs from the prepared upstream executable"
+                    )
+                print(f"{name}: projected control byte-identical", flush=True)
+            scalar_file = work / f"{name}.scalar.par"
+            scalar_file.write_text(
+                "".join(f"{key} = {value}\n" for key, value in scalar_fields.items()),
+                encoding="utf-8",
+            )
+            scalar = work / f"{name}.scalar"
+            run_checked(
+                [str(aligned_project / "sebobv2"), str(scalar_file)],
+                work,
+                scalar,
+                work / "scalar.err",
+            )
+            read_waveform(scalar)
+            tripwire_output = work / f"{name}.tripwire"
+            run_checked(
+                [str(tripwire), str(scalar_file)],
+                work,
+                tripwire_output,
+                work / "tripwire.err",
+            )
+            if tripwire_output.read_bytes() != scalar.read_bytes():
+                raise RuntimeError(
+                    f"{name}: PN tripwire changed aligned waveform output"
+                )
+            print(f"{name}: aligned PN tripwire byte-identical", flush=True)
+            if name == "default" and baseline_tripwire is not None:
+                control_output = work / "baseline-tripwire.out"
+                control_error = work / "baseline-tripwire.err"
+                run_checked(
+                    [str(baseline_tripwire), str(scalar_file)],
+                    work,
+                    control_output,
+                    control_error,
+                    expected_status=1,
+                )
+                if (
+                    control_error.read_bytes()
+                    != b"NRPY_PN_TRIPWIRE: SEOBNRv5_quasi_precessing_spin_dynamics called\n"
+                    or control_output.read_bytes() != b""
+                ):
+                    raise RuntimeError(
+                        "Old scalar executable did not trigger the PN tripwire"
+                    )
+                print(
+                    "PN tripwire positive control: old scalar executable called PN dynamics before waveform output",
+                    flush=True,
+                )
+            if baseline is not None:
                 trusted = work / f"{name}.trusted"
                 run_checked(
-                    [str(project / "sebobv2"), str(parameter_file)],
-                    work,
-                    scalar,
-                    work / "scalar.err",
-                )
-                run_checked(
-                    [str(baseline / "sebobv2"), str(parameter_file)],
+                    [str(baseline / "sebobv2"), str(scalar_file)],
                     work,
                     trusted,
                     work / "trusted.err",
                 )
-                read_waveform(scalar)
                 if scalar.read_bytes() != trusted.read_bytes():
                     raise RuntimeError(
-                        f"{name}: scalar output changed from the unchanged executable"
+                        f"{name}: scalar output differs from the prepared upstream executable"
                     )
                 print(f"{name}: scalar control byte-identical", flush=True)
 
@@ -937,8 +1130,47 @@ if __name__ == "__main__":
     argument_parser = argparse.ArgumentParser(
         description="Check projected SEBOBv2 generated-executable numerics."
     )
-    argument_parser.add_argument("--project", type=Path)
-    argument_parser.add_argument("--baseline", type=Path)
+    argument_parser.add_argument(
+        "--project",
+        type=Path,
+        help="Built projected-attachment project with diagnostics.",
+    )
+    argument_parser.add_argument(
+        "--aligned-project",
+        type=Path,
+        help="Built aligned-spin project; required with --project.",
+    )
+    argument_parser.add_argument(
+        "--baseline",
+        type=Path,
+        help="Optional prepared upstream scalar comparison project.",
+    )
+    argument_parser.add_argument(
+        "--projected-baseline",
+        type=Path,
+        help="Optional prepared upstream projected project accepting the runtime flag.",
+    )
     cli_args = argument_parser.parse_args()
-    if cli_args.project is not None:
-        main(cli_args.project, cli_args.baseline)
+    if any(
+        path is not None
+        for path in (
+            cli_args.project,
+            cli_args.aligned_project,
+            cli_args.baseline,
+            cli_args.projected_baseline,
+        )
+    ):
+        if cli_args.project is None:
+            argument_parser.error(
+                "--project and --aligned-project are required when comparison paths are supplied"
+            )
+        if cli_args.aligned_project is None:
+            argument_parser.error(
+                "--aligned-project is required when --project is supplied"
+            )
+        main(
+            cli_args.project,
+            cli_args.aligned_project,
+            cli_args.baseline,
+            cli_args.projected_baseline,
+        )

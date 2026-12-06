@@ -17,6 +17,7 @@ from typing import Union, cast
 import nrpy.c_codegen as ccg
 import nrpy.c_function as cfc
 import nrpy.helpers.parallel_codegen as pcg
+import nrpy.params as par
 from nrpy.equations.seobnr.BOB_v2_waveform_quantities_kankani_etal import (
     BOB_v2_waveform_quantities,
 )
@@ -30,6 +31,16 @@ def register_CFunction_BOB_v2_setup_peak_attachment() -> Union[None, pcg.NRPyEnv
     if pcg.pcg_registration_phase():
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None
+
+    par.register_CodeParameters(
+        "REAL",
+        __name__,
+        ["t_p_BOB"],
+        [0.0],
+        commondata=True,
+        add_to_parfile=False,
+        add_to_set_CodeParameters_h=False,
+    )
 
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
     prefunc = """

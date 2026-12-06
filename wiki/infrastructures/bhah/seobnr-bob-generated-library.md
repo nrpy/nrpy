@@ -5,211 +5,296 @@
 
 ## Summary
 
-The BHaH SEOBNR/BOB infrastructure turns symbolic SEOBNR and BOB equation
-modules into a standalone C executable or library-like generated project. The
-assembly is not a grid evolution: it builds a `commondata_struct`, registers
-GSL-backed root finding, ODE integration, spline interpolation, dynamics,
-inspiral waveform, merger waveform, NQC, rotation, and output helpers, emits
-headers and a Makefile with GSL flags, and fills `commondata` arrays for
-dynamics and waveform samples.
+The BHaH SEOBNR/BOB modules generate C functions for GSL root finding, orbital
+and spin evolution, waveform interpolation, NQC, ringdown, and rotations.
+Headers define `commondata` arrays; a GSL-linked Makefile builds the executable.
 
 ## Detail
 
 ### Initial Conditions And Post-Adiabatic/ODE Dynamics
 
-The aligned-spin SEOBNRv5 example registers a compact waveform generation sequence. Its
-generated `main` initializes `commondata`, parses parfile and command-line
-inputs, computes coefficients, solves conservative and dissipative initial
-conditions, integrates dynamics, generates inspiral waveform samples, applies
-NQC corrections, builds the IMR waveform, optionally prints waveform rows, and
-frees the `commondata` arrays. The SEBOBv2 example extends that route with
-quasi-precessing spin coefficients and spin dynamics, post-adiabatic
-integration, higher-mode inspiral storage, optional coprecessing-rotation
-sandbox output, SEBOBv2 NQC corrections, BOBv2 merger waveform generation, and
-explicit cleanup of many GSL spline accelerators stored in `commondata`.
+Generated `main` initializes/parses `commondata`, computes coefficients and
+initial conditions, integrates dynamics, generates modes, applies NQC, assembles
+IMR strain, and frees arrays. Projected SEBOBv2 adds PN spins after coefficient
+initialization. Both
+[SEBOBv2 configurations](../../examples/waveform-jax-pn-generators.md#sebobv2-generation-and-runtime-inputs)
+use aligned-spin orbital kernels; projected generation prepares a `10M`
+reference after orbital integration and before special-amplitude coefficients.
 
-Initial-condition and root-finding helpers are ordinary generated C functions
-around GSL. `register_CFunction_SEOBNRv5_aligned_spin_initial_conditions_conservative`
-builds a two-variable `gsl_multiroot_function_fdf`, seeds `r` and `pphi` from
-`initial_omega`, calls the multidimensional root wrapper, and writes the result
-to `commondata`. The nodf and dissipative initial-condition routes use the same
-support family, while `root_finding_1d` and `root_finding_multidimensional`
-provide reusable GSL wrappers used later by post-adiabatic and NQC stages.
-The radial-momentum condition used by the dissipative initial conditions forms
-`dLdr = -dHreal_dr_dr / dHreal_dr_dpphi` from locally evaluated values of the
-aligned-spin Hamiltonian's non-circular second derivatives. Both carry
-`1/nu**2` (see [Aligned-Spin Hamiltonian](../../equations/seobnr/aligned-spin-hamiltonian.md)), so that
-normalization cancels in the ratio.
+Evidence (descriptive behavior): `sebobv2.py::generate_project`, `register_CFunction_main_c`.
 
-Evidence (descriptive behavior): `BHaH/seobnr/initial_conditions/SEOBNRv5_aligned_spin_radial_momentum_condition.py::register_CFunction_SEOBNRv5_aligned_spin_radial_momentum_condition`.
+Conservative initial conditions seed `r`, `pphi` from `initial_omega` for
+GSL multiroot. The residual is `dHreal_dr_circ` and
+`dHreal_dpphi_circ - initial_omega`; the derivative-based solver uses the
+circular Hessian as its Jacobian. The dissipative radial-momentum condition
+uses `dLdr = -dHreal_dr_dr/dHreal_dr_dpphi` and
+`rdot_dyn = xi*dHreal_dprstar`, with the [canonical normalization](../../equations/seobnr/aligned-spin-hamiltonian.md#energy-and-canonical-derivatives).
 
-Dynamics generation is split into equation kernels and integration managers.
-`register_CFunction_SEOBNRv5_aligned_spin_pa_integration` first sets the final
-radius `final_r = max(10, (2.7 + chi_eff (1 - 4 nu)) r_ISCO)`. If the starting
-radius `commondata->r` satisfies `initial_r <= final_r`, the radial grid
-from `initial_r` down to `final_r` is empty, so the function calls
-`SEOBNRv5_aligned_spin_initial_conditions_dissipative` to set `commondata->prstar`
-at the conservative `r` and `pphi`, then calls
-`SEOBNRv5_aligned_spin_ode_integration` on the resulting initial conditions in
-`commondata` and returns without a post-adiabatic stage or time offset.
+Evidence (descriptive behavior): `SEOBNRv5_aligned_spin_Hamiltonian_circular_orbit.py`; `SEOBNRv5_aligned_spin_Hamiltonian_circular_orbit_dRHS.py`; `SEOBNRv5_aligned_spin_radial_momentum_condition.py`.
 
-Evidence (descriptive behavior): `BHaH/seobnr/dynamics/SEOBNRv5_aligned_spin_pa_integration.py::register_CFunction_SEOBNRv5_aligned_spin_pa_integration`.
+Post-adiabatic integration sets
+`final_r = max(10, (2.7 + chi_eff*(1-4*nu))*r_ISCO)`. For
+`initial_r <= final_r`, it sets dissipative `prstar` at the conservative
+`r`, `pphi`, calls ODE integration, and returns without a PA stage or time
+offset. Otherwise alternating one-dimensional solves update `pphi` and
+`prstar` on a radial grid; radial differentiation and integration supply time
+and phase before joining the ODE trajectory. The ODE uses
+`gsl_odeiv2_step_rk8pd`, adaptive control, merger-side stopping, and spline
+peak refinement. Augmented arrays are `dynamics_low`, `dynamics_fine`, and
+`dynamics_raw`.
 
-Otherwise it builds a radial grid,
-solves alternating post-adiabatic `pphi` and `prstar` updates with one-dimensional
-root finding, differentiates radial arrays, integrates time and phase, calls
-`SEOBNRv5_aligned_spin_ode_integration`, merges post-adiabatic and ODE dynamics,
-and stores augmented quantities in `commondata->dynamics_low`,
-`dynamics_fine`, and `dynamics_raw`. `register_CFunction_SEOBNRv5_aligned_spin_ode_integration`
-uses `gsl_odeiv2_step_rk8pd`, adaptive control, and
-`SEOBNRv5_aligned_spin_right_hand_sides`; it tracks merger-side stop conditions,
-splits coarse and fine dynamics, and refines peak times through spline helpers.
+Evidence (descriptive behavior): `SEOBNRv5_aligned_spin_pa_integration.py::register_CFunction_SEOBNRv5_aligned_spin_pa_integration`; `SEOBNRv5_aligned_spin_ode_integration.py::register_CFunction_SEOBNRv5_aligned_spin_ode_integration`.
 
 ### Inspiral Modes, Resampling, And IMR/NQC Assembly
 
-The inspiral waveform layer consumes stored dynamics rather than re-integrating.
-`register_CFunction_SEOBNRv5_aligned_spin_waveform_from_dynamics` allocates
-`waveform_low` and `waveform_fine`, loads each dynamics row into a local
-`NUMVARS` array, calls `SEOBNRv5_aligned_spin_waveform`, and stores complex
-strain modes by `IDX_WF`. SEBOBv2 uses the higher-mode variants in the same
-subtree and defines mode indices such as `STRAIN22`, `STRAIN21`, `STRAIN33`,
-`STRAIN32`, `STRAIN44`, `STRAIN43`, and `STRAIN55` in generated
-`BHaH_defines.h`.
+Stored dynamics supply `waveform_low`/`waveform_fine` through `IDX_WF` and
+`STRAIN22` through `STRAIN55`; see the [inspiral/IMR mode lists](../../examples/waveform-jax-pn-generators.md#inspiral-rotation-sandbox).
 
-The SEBOBv2 example calls `SEOBNRv5_aligned_spin_special_coefficients` between
-post-adiabatic integration and waveform generation.
-`register_Cfunction_SEOBNRv5_aligned_spin_special_amplitude_coefficients` builds
-cubic splines of the fine dynamics, locates the `(2,2)` attachment time from the
-ISCO crossing, and evaluates the `(2,1)`, `(4,3)`, and `(5,5)` factors `rho` and
-modes `h` with the coefficients still zero. It forms `K = |h| / |rho|` and
-chooses `c_21`, `c_43`, and `c_55` so that each mode amplitude equals the
-NR-fit amplitude `hNR` (with the amplitude floors in the routine), then stores
-the three coefficients in `commondata`. At exact `chiA = 0`, equal masses
-(`fabs(delta) <= 1e-14`, the equal-mass branch of the odd-mode factors) give
-zero `rho` and `h` for these three modes, so `K` is `0/0`. The routine applies
-the same zero coefficients throughout `fabs(chiA) < 1e-14`: the selected
-equal-mass factors can depend on nonzero `chiA`, but do not use `c_21`, `c_43`,
-or `c_55`. It therefore skips the three divisions and leaves the registered
-defaults `c_21 = c_43 = c_55 = 0`. The odd inspiral modes stay in
-`waveform_low` and `waveform_fine`; `waveform_IMR` holds only `(2,2)`, so its
-other mode slots are not evidence about the odd modes.
+Before waveform generation, special-amplitude coefficients use cubic splines
+of fine dynamics and attachment data. For `(2,1)`, `(4,3)`, `(5,5)`, they
+evaluate `rho`, `h` with zero coefficients, form `K = |h|/|rho|`, and choose
+`c_21`, `c_43`, `c_55` to match the floored NR-fit amplitudes. Equal masses
+(`fabs(delta) <= 1e-14`) and exact `chiA = 0` give `0/0`; throughout
+`fabs(chiA) < 1e-14` in that branch, the routine skips these divisions and
+leaves the coefficients zero. The selected equal-mass factors do not use them,
+even if `chiA` is slightly nonzero. Odd-mode data remain in the inspiral
+arrays; unused `waveform_IMR` slots say nothing about those modes.
 
-Evidence (descriptive behavior): `BHaH/seobnr/inspiral_waveform/SEOBNRv5_aligned_spin_special_amplitude_coefficients.py::register_Cfunction_SEOBNRv5_aligned_spin_special_amplitude_coefficients`.
+Evidence (descriptive behavior): `SEOBNRv5_aligned_spin_special_amplitude_coefficients.py::c_21`, `c_43`, `c_55`.
 
-Merger and IMR assembly sit above the inspiral arrays. Both
-`SEOBNRv5_aligned_spin_IMR_waveform` and `SEBOBv2_IMR_waveform` convert the
-input `dt` to the geometric-unit spacing `dT` and call
-`SEOBNRv5_aligned_spin_interpolate_modes`, which resamples the `(2,2)` inspiral
-strain by cubic spline at `t_first + i dT`, with
-`floor((t_last - t_first) / dT) + 1` samples between the first and last
-inspiral times. Floating-point rounding can place `t_first + i dT` for the
-final sample past `t_last`; that sample is set to `t_last`, so its spacing
-differs from `dT` by roundoff only. Each routine sets `idx_match` to the index
-of the last resampled time at or before `t_attach`, but never to the final
-sample: when `t_attach` is at or after the final resampled time, `idx_match` is
-the second-to-last sample. The resampled time at `idx_match` is `t_match`, and
-ringdown samples follow at `t_match + (i + 1) dT`, so `waveform_IMR` keeps the
-requested spacing. The inspiral part of `waveform_IMR` copies samples
-`0..idx_match` only.
+Both IMR routines convert input `dt` to geometric `dT` and call
+`SEOBNRv5_aligned_spin_interpolate_modes`. Cubic resampling of `(2,2)` uses
+`t_first + i*dT`, with `n = floor((t_last-t_first)/dT)+1`; a final time
+rounded past `t_last` is set to `t_last`. `idx_match` is the last resampled
+index at or before `t_attach`, capped at `n-2`. Only `0..idx_match` is copied
+into IMR inspiral; ringdown follows `t_match = time[idx_match]` at
+`t_match + (i+1)*dT`. Spacing is uniform up to roundoff.
 
-Evidence (descriptive behavior): `BHaH/seobnr/inspiral_waveform/SEOBNRv5_aligned_spin_interpolate_modes.py::register_CFunction_SEOBNRv5_aligned_spin_interpolate_modes`; `BHaH/seobnr/SEOBNRv5_aligned_spin_IMR_waveform.py::register_CFunction_SEOBNRv5_aligned_spin_IMR_waveform`.
+Evidence (descriptive behavior): `SEOBNRv5_aligned_spin_interpolate_modes.py`; `SEOBNRv5_aligned_spin_IMR_waveform.py`; `SEBOBv2_IMR_waveform.py`.
 
-Although the final resampled sample is never copied into the inspiral part of
-`waveform_IMR`, it still enters the ringdown. When `idx_match` is the
-second-to-last sample, the BOB ringdown branch of both routines sets the
-ringdown phase offset `phase_match = h22_phase_new[idx_match + 1]`, the final
-sample's unwrapped phase, and the aligned-spin routine takes the sign of the
-ringdown phase from `h22_phase_new[idx_match + 1] - h22_phase_new[idx_match]`.
-In the native SEOBNRv5 merger-ringdown branch of the aligned-spin routine, the
-cubic spline that sets the amplitude, phase, and their time derivatives at
-`t_match` covers samples `max(idx_match, 5) - 5` through
-`min(n, idx_match + 5) - 1`, where `n` is the number of resampled samples, so
-it includes the final sample whenever `idx_match >= n - 5`. The endpoint
-override changes the final sample only at roundoff level, so in these cases
-the ringdown differs by roundoff from one attached to an unmodified final
-sample. This use of the final sample
-is intended behavior. When a generated `main` calls `commondata_io` (the
-examples' `output_commondata` option), the final sample is also written to
-`commondata.bin` with the rest of `waveform_inspiral`.
+The final resampled point still affects ringdown. At `idx_match = n-2`, both
+BOB branches take `phase_match = h22_phase_new[idx_match+1]`, and the aligned
+routine takes the phase sign from the difference with `h22_phase_new[idx_match]`.
+The native SEOBNRv5 attachment spline covers `max(idx_match,5)-5` through
+`min(n,idx_match+5)-1`, including the endpoint when `idx_match >= n-5`.
+Endpoint adjustment therefore changes these ringdowns only by roundoff.
+`commondata_io`, when requested, also writes that point in `waveform_inspiral`
+to `commondata.bin`.
 
-Evidence (descriptive behavior): `BHaH/seobnr/SEOBNRv5_aligned_spin_IMR_waveform.py::register_CFunction_SEOBNRv5_aligned_spin_IMR_waveform`; `BHaH/seobnr/SEBOBv2_IMR_waveform.py::register_CFunction_SEBOBv2_IMR_waveform`.
+Evidence (descriptive behavior): `SEOBNRv5_aligned_spin_IMR_waveform.py::register_CFunction_SEOBNRv5_aligned_spin_IMR_waveform`; `SEBOBv2_IMR_waveform.py::register_CFunction_SEBOBv2_IMR_waveform`.
 
-After resampling, the aligned-spin routine allocates ringdown arrays, then
-selects either native
-SEOBNRv5 merger-ringdown or BOB ringdown based on the registration flag before
-concatenating inspiral and ringdown into `commondata->waveform_IMR`.
-`SEBOBv2_IMR_waveform` follows the same assembly shape but calls
-`BOB_v2_waveform_from_times` and stores the current `(2,2)` SEBOBv2 output.
-The BOBv2 helper evaluates amplitude and wrapped phase at requested times,
-unwraps phase with `SEOBNRv5_aligned_spin_unwrap`, and zero-references the
-phase at the first ringdown sample.
+The aligned routine selects native SEOBNRv5 or BOB ringdown at generation.
+SEBOBv2 calls `BOB_v2_waveform_from_times`, which evaluates amplitude and
+wrapped phase, unwraps it, and zero-references phase at the first ringdown
+sample before IMR concatenation.
 
 ### Projected-Spin Attachment And NQC Corrections
 
-NQC correction functions solve attachment systems and mutate the inspiral
-waveform arrays before IMR assembly. When parfile `bool` `use_projected_attachment`
-(registered by `SEOBNRv5_quasi_precessing_spin_coefficients.py`, default `False`)
-is enabled in `sebobv2`, `SEOBNRv5_projected_attachment_reference` runs immediately
-after `SEOBNRv5_aligned_spin_pa_integration` (before special-amplitude coefficients
-and NQC) to record the `10M` orbital and PN spin reference state in `commondata`—continuing
-the initialized EOB equations and PN spins backward when the trajectory starts
-inside `10M`. `SEBOBv2_NQC_corrections` allocates basis, radius, frequency,
-amplitude, and phase arrays; locates the ISCO/attachment time; configures BOB peak
-data (using the projected reference when active); builds cropped spline systems
-around the attachment point; solves amplitude and phase correction systems with
-GSL matrices; and applies the corrections to low and fine waveform samples.
-The aligned-spin and higher-mode BOB NQC modules follow the same infrastructure
-role for other approximant choices.
+`SEOBNRv5_projected_attachment_reference` stores the `10M` orbital and spin
+state, continuing the initialized EOB equations and PN spins backward if needed.
+Generation argument `enable_projected_attachment` selects special-amplitude
+use of this state for remnant quantities, PN projections at the ISCO for
+`Delta_t`, and attachment projections for internal `chi1`, `chi2`. That
+function registers and sets internal `projected_attachment_active`; NQC reads
+it to preserve prepared `t_attach` or locate aligned attachment from
+`r_ISCO`, `Delta_t`. Neither this state nor the function's local
+`use_projected_attachment` constant is a parfile input.
 
-Evidence (descriptive behavior): `BHaH/seobnr/SEOBNRv5_quasi_precessing_spin_coefficients.py`; `BHaH/seobnr/SEOBNRv5_projected_attachment_reference.py`; `BHaH/seobnr/nqc_corrections/SEBOBv2_NQC_corrections.py`.
+Evidence (descriptive behavior): `SEOBNRv5_projected_attachment_reference.py`; `SEOBNRv5_aligned_spin_special_amplitude_coefficients.py`; `SEBOBv2_NQC_corrections.py`.
 
-### Precessing Rotations And Project Build
+NQC allocates basis, radius, frequency, amplitude, and phase arrays, configures
+BOB peak data, builds cropped attachment splines, solves GSL amplitude/phase
+systems, and corrects low/fine inspiral samples. `BOB_v2_setup_peak_attachment`
+registers internal `t_p_BOB` for both configurations and sets it from
+`t_attach` and the news-to-strain peak lag.
 
-Precessing support is present as generated library helpers, not a complete
-native precessing IMR replacement in these examples. `SEOBNRv5_coprecessing_angles`
-builds physical Euler-angle arrays from spin dynamics, and
-`SEOBNRv5_coprecessing_rotations` rotates coprecessing inspiral modes into
-observer polarizations using the registered mode arrays. Shared rotation and
-spin-weighted spherical-harmonic support live in BHaH helper modules and are
-cited when those generated functions are assembled.
+Evidence (descriptive behavior): `SEBOBv2_NQC_corrections.py::register_CFunction_SEBOBv2_NQC_corrections`; `BOB_v2_setup_peak_attachment.py::register_CFunction_BOB_v2_setup_peak_attachment`.
 
-Project assembly is explicit. `sebobv2.py` (which also accepts
-`--projected-attachment-diagnostics` to emit `NRPY_REFERENCE`, `NRPY_SPINS`,
-`NRPY_ATTACH`, `NRPY_FINE`, `NRPY_NQC`, `NRPY_CORRECTED`, and `NRPY_IMR`
-`stderr` records) writes commondata-only `set_CodeParameters*.h` parameter-access
-headers, registers `commondata_struct_set_to_default`, emits the parfile/parser
-with the 6 scalar CLI inputs, copies `spline_struct.h`, adds GSL and complex-number
-includes to `BHaH_defines.h`, defines SEOBNR array index macros and mode
-constants, registers the generated `main`, and constructs a Makefile with
-`gsl-config --cflags` and `gsl-config --libs`. CI builds current and trusted
-SEOB/SEBOB executables for 10-input consistency checks and runs
-`sebobv2_projected_attachment_check.py` against `--projected-attachment-diagnostics`
-builds.
+### PN Evolution And Frequency Sampling
+
+`register_CFunction_SEOBNRv5_quasi_precessing_spin_dynamics` centrally registers
+the RHS, angular-momentum evaluator, sampler, integrator, and cleanup.
+Generation defaults are `enable_mean_axis=False`, `ode_atol=1e-12`,
+`ode_rtol=1e-11`, `initial_step_divisor=5.0`; the requested initial step is
+`2*pi/(initial_omega*initial_step_divisor)`, subject to adaptive GSL reduction.
+Coefficient initialization supplies `m1=q/(1+q)`, `m2=1/(1+q)`.
+[Precessing Dynamics](../../equations/seobnr/precessing-dynamics.md) defines PN
+units, raw longitudinal motion, tangent mean-axis rates, and reduced `Q_65`.
+
+RK8PD starts at axis `e_z` and supplied `chi_A`. Mean generation normalizes a
+local axis for tangent/spin/chirp rates without overwriting the ODE state in
+RHS evaluation or storage. Direct RHS registration also defaults to raw.
+
+Evidence (descriptive behavior): `SEOBNRv5_quasi_precessing_spin_dynamics.py::register_CFunction_SEOBNRv5_quasi_precessing_spin_dynamics`; `SEOBNRv5_quasi_precessing_spin_equations.py::register_CFunction_SEOBNRv5_quasi_precessing_spin_equations`.
+
+Both variants retain 16 GSL natural-cubic series on common accepted frequency
+knots: four projections, six spin components, three normalized `lnhat`
+components, and three reduced `L` components. Raw generation evaluates `L`
+before normalizing stored `lnhat`; sampling returns all spline values
+literally. Interpolated dot products need not equal interpolated projections,
+and interpolated raw-control `lnhat` need not be unit.
+
+Mean generation evaluates stored `L` on the normalized axis and adds
+`spin_domega[9*k + 0..8]` at each retained knot: axis, `chi1`, then `chi2`
+rates divided by `omega_dot`. Slopes use stored unit axes and accepted spins
+after final-knot removal. Its `L` and projection series are derived diagnostics;
+the nine vector series supply common interpolation values. `spin_domega` is
+initialized to `NULL` and unallocated in raw generation.
+
+Evidence (descriptive behavior): `SEOBNRv5_quasi_precessing_spin_dynamics.py::spline_names`, `spin_domega`; `SEOBNRv5_quasi_precessing_spin_sample.py::enable_mean_axis`.
+
+### Shared Spin-State Sampler And Cleanup
+
+The sampler registers a value type in `BHaH_defines.h` after `REAL`:
+
+```c
+typedef struct {
+  REAL chi1[3], chi2[3], lnhat[3], L[3];
+  REAL chi1_lnhat, chi2_lnhat, chi1_l, chi2_l;
+} SEOBNRv5_spin_state;
+
+void SEOBNRv5_quasi_precessing_spin_sample(
+    commondata_struct *restrict commondata, const REAL omega,
+    SEOBNRv5_spin_state *restrict spin);
+```
+
+`spline_struct.h` defines only GSL `spline_data`. `spin->L = Q_65/(M*mu)`;
+physical total-mass-unit angular momentum is `nu*spin->L`. Calls update
+`commondata` interpolation accelerators.
+
+Evidence (descriptive behavior): `SEOBNRv5_quasi_precessing_spin_sample.py::SEOBNRv5_spin_state`; `BHaH_defines_h.py::output_BHaH_defines_h`; `spline_struct.h::spline_data`.
+
+Mean sampling selects four consecutive retained knots containing the enclosing
+interval, shifting at the endpoints or using all initialized knots if fewer.
+One value-and-slope Hermite polynomial per vector component uses common nodes
+and weights for all nine components; degree is at most seven (`2*N-1` for
+`N` knots). Offsets are centered on the query and scaled by interval width,
+with slope weights restoring that width. For smooth components and exact
+values/slopes, four-knot value error is eighth order in stencil span.
+
+Only the returned axis is normalized. Eq. (65) `L` and both projection
+families use those same sampled spins, axis, and query frequency. Spins are
+not renormalized, including zero-spin inputs; magnitudes retain numerical error.
+
+Evidence (descriptive behavior): `SEOBNRv5_quasi_precessing_spin_sample.py::register_CFunction_SEOBNRv5_quasi_precessing_spin_sample`; `SEOBNRv5_quasi_precessing_spin_angular_momentum.py::register_CFunction_SEOBNRv5_quasi_precessing_spin_angular_momentum`.
+
+Mean sampling assumes initialized shared arrays with at least two strictly
+increasing, numerically resolved frequency knots, nonzero `omega_dot` at slope
+knots, finite nonzero interpolated axis and reconstructed `L`, and representable
+arithmetic. It explicitly rejects nonfinite or out-of-support `omega` with its
+named diagnostic and `EXIT_FAILURE`; both exact endpoints are allowed, without
+clamping or extrapolation. Raw sampling retains direct GSL calls and caller
+support assumptions.
+
+Evidence (descriptive behavior): `SEOBNRv5_quasi_precessing_spin_sample.py::enable_mean_axis` frequency check.
+
+PN stops include superluminal `v`, decreasing frequency, an increment below
+`1e-9` at `r = omega**(-2/3) < 6`, or `omega > 0.35`, subject to the time
+ceiling. Frequency-peak/tiny-increment stops or a final time increment below
+`1e-12` remove the last sample. Thus `omega_spin_max` is step-dependent, not
+a solved event frequency. `SEOBNRv5_quasi_precessing_spin_dynamics_free` frees
+all spline/accelerator and slope storage and resets pointers to `NULL`.
+Release live PN allocations before reintegration; projected `main` calls this
+cleanup. Numerical assertions are defined by the [PN checker](../../validation/generated-project-ci.md#pn-spin-sampling-checker).
+
+Evidence (descriptive behavior): `SEOBNRv5_quasi_precessing_spin_dynamics.py::SEOBNRv5_quasi_precessing_spin_dynamics_free`; `sebobv2.py::register_CFunction_main_c`.
+
+### Prescribed Frames And Mode Rotation
+
+`register_CFunction_SEOBNRv5_coprecessing_frame` emits
+
+```c
+int SEOBNRv5_coprecessing_frame(
+    const size_t nsteps, const REAL *restrict time_array,
+    const REAL *restrict axis_x_array, const REAL *restrict axis_y_array,
+    const REAL *restrict axis_z_array, const REAL initial_quaternion[4],
+    REAL *restrict quaternion_array);
+```
+
+Inputs are `t/M`, unit J-frame axes, and a unit scalar-first Hamilton quaternion
+mapping `e_z` to the first axis and fixing axial gauge. Output is sample-major
+`(w,x,y,z)` at `4*i..4*i+3`. Shorter-arc neighbor transport seeds two axial
+corrections from not-a-knot time-spline differentiation/integration. A constant
+right rotation restores initial gauge; consecutive signs are continuous.
+Below four samples, zero spline second derivatives give piecewise-linear
+knots. No frequency is input.
+
+Times must be finite, strictly increasing, and numerically resolved; axes must
+be finite unit vectors with resolved, nonantipodal neighbors and representable
+intermediates. Status does not validate those assumptions. Zero samples access
+no arrays and return 0. Allocation failure or size overflow returns 1, frees
+workspace, and leaves output untouched; success returns 0.
+
+Evidence (descriptive behavior): `SEOBNRv5_coprecessing_angles.py::register_CFunction_SEOBNRv5_coprecessing_frame`.
+
+Separately register `SEOBNRv5_J_frame(J_f_x,J_f_y,J_f_z,B)` for `B[3][3]`.
+`register_CFunction_SEOBNRv5_coprecessing_rotations(modes=...)` emits
+`SEOBNRv5_coprecessing_rotations(nsteps,J_f_x,J_f_y,J_f_z,quat_JP_array,hP_array,hI_array)`
+and `SEOBNRv5_observer_strain(nsteps,iota,varphi_0,hI_array,h_plus_I_array,h_cross_I_array)`.
+Complex arrays are caller-allocated, sample-major, without time columns, and
+distinct from `IDX_WF`. `hP` follows selected input order; `hI` follows full
+signed l,m order (default strides seven and 32; `(2,2)` alone gives one and
+five). [Rotation conventions](../../equations/seobnr/precessing-rotations-and-ringdown.md#complete-inertial-modes-and-observer-strain)
+define composition, implicit partners, complex `m=0`, and observer strain.
+
+Evidence (descriptive behavior): `SEOBNRv5_coprecessing_rotations.py::register_CFunction_SEOBNRv5_J_frame`, `register_CFunction_SEOBNRv5_coprecessing_rotations`.
+
+### PN Inspiral Adapter And Project Assembly
+
+Angles, projected reference, and special-amplitude functions use the shared
+spin sampler, retaining caller-side support checks, near-boundary adjustments,
+and axis normalization. The reference's earlier PN continuation is separate
+from in-support sampling. The optional raw-spline diagnostic dump bypasses the
+sampler. SEBOBv2 registers raw PN defaults only for projected attachment; the
+mean option is available through registrars, without another waveform CLI choice.
+
+Evidence (descriptive behavior): `SEOBNRv5_coprecessing_angles.py`; `SEOBNRv5_projected_attachment_reference.py`; `SEOBNRv5_aligned_spin_special_amplitude_coefficients.py`; `sebobv2.py::generate_project`.
+
+The PN adapter requires separate frame and J-basis registration. On low-plus-fine
+inspiral samples it queries spins by orbital frequency, fixes J at attachment,
+transforms axes into J, then constructs frames in time. Initial gauge is
+`Q0 = B^T J_frame(LN_I(0))`, giving `R_IP(0)=I` when `LN_I(0)=e_z`.
+Internal `quat_JP` holds four components per `nsteps_low+nsteps_fine` sample;
+`alpha_JP`, `beta_JP`, `gamma_JP` are diagnostic Z-Y-Z arrays. Repeated calls
+replace them. The existing J-norm `<1e-15` fallback to `e_z` does not establish
+a physical frame for transitional precession at J=0.
+
+Evidence (descriptive behavior): `SEOBNRv5_coprecessing_angles.py::register_CFunction_SEOBNRv5_coprecessing_angles`.
+
+The [sandbox](../../examples/waveform-jax-pn-generators.md#inspiral-rotation-sandbox)
+uses the adapter before NQC; `main` frees quaternion/Euler arrays. Emission
+writes commondata-only `set_CodeParameters*.h`, defaults, selected parfile/parser,
+`spline_struct.h`, GSL/complex includes and mode macros in `BHaH_defines.h`,
+`main`, and Makefile flags from `gsl-config --cflags`/`--libs`.
 
 ## Sources
 
-- [seobnrv5_aligned_spin_inspiral.py](../../../nrpy/examples/seobnrv5_aligned_spin_inspiral.py) - `register_CFunction_main_c`, `SEOBNRv5_aligned_spin_IMR_waveform`
-- [sebobv2.py](../../../nrpy/examples/sebobv2.py) - `--projected-attachment-diagnostics`, `register_CFunction_main_c`, `SEBOBv2_IMR_waveform`, `supplemental_defines_dict`
-- [SEOBNRv5_quasi_precessing_spin_coefficients.py](../../../nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_quasi_precessing_spin_coefficients.py) - `register_CFunction_SEOBNRv5_quasi_precessing_spin_coefficients` (`use_projected_attachment`)
-- [SEOBNRv5_projected_attachment_reference.py](../../../nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_projected_attachment_reference.py) - `register_CFunction_SEOBNRv5_projected_attachment_reference`
-- [SEOBNRv5_aligned_spin_initial_conditions_conservative.py](../../../nrpy/infrastructures/BHaH/seobnr/initial_conditions/SEOBNRv5_aligned_spin_initial_conditions_conservative.py) - `register_CFunction_SEOBNRv5_aligned_spin_initial_conditions_conservative`
-- [SEOBNRv5_aligned_spin_radial_momentum_condition.py](../../../nrpy/infrastructures/BHaH/seobnr/initial_conditions/SEOBNRv5_aligned_spin_radial_momentum_condition.py) - `register_CFunction_SEOBNRv5_aligned_spin_radial_momentum_condition`
-- [root_finding_1d.py](../../../nrpy/infrastructures/BHaH/seobnr/utils/root_finding_1d.py) - `register_CFunction_root_finding_1d`
-- [root_finding_multidimensional.py](../../../nrpy/infrastructures/BHaH/seobnr/utils/root_finding_multidimensional.py) - `register_CFunction_root_finding_multidimensional`
-- [SEOBNRv5_aligned_spin_pa_integration.py](../../../nrpy/infrastructures/BHaH/seobnr/dynamics/SEOBNRv5_aligned_spin_pa_integration.py) - `register_CFunction_SEOBNRv5_aligned_spin_pa_integration`
-- [SEOBNRv5_aligned_spin_ode_integration.py](../../../nrpy/infrastructures/BHaH/seobnr/dynamics/SEOBNRv5_aligned_spin_ode_integration.py) - `register_CFunction_SEOBNRv5_aligned_spin_ode_integration`
-- [SEOBNRv5_aligned_spin_waveform_from_dynamics.py](../../../nrpy/infrastructures/BHaH/seobnr/inspiral_waveform/SEOBNRv5_aligned_spin_waveform_from_dynamics.py) - `register_CFunction_SEOBNRv5_aligned_spin_waveform_from_dynamics`
-- [SEOBNRv5_aligned_spin_special_amplitude_coefficients.py](../../../nrpy/infrastructures/BHaH/seobnr/inspiral_waveform/SEOBNRv5_aligned_spin_special_amplitude_coefficients.py) - `register_Cfunction_SEOBNRv5_aligned_spin_special_amplitude_coefficients`
-- [SEOBNRv5_aligned_spin_interpolate_modes.py](../../../nrpy/infrastructures/BHaH/seobnr/inspiral_waveform/SEOBNRv5_aligned_spin_interpolate_modes.py) - `register_CFunction_SEOBNRv5_aligned_spin_interpolate_modes`
-- [SEOBNRv5_aligned_spin_IMR_waveform.py](../../../nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_aligned_spin_IMR_waveform.py) - `register_CFunction_SEOBNRv5_aligned_spin_IMR_waveform`
-- [SEBOBv2_IMR_waveform.py](../../../nrpy/infrastructures/BHaH/seobnr/SEBOBv2_IMR_waveform.py) - `register_CFunction_SEBOBv2_IMR_waveform`
-- [BOB_v2_waveform_from_times.py](../../../nrpy/infrastructures/BHaH/seobnr/merger_waveform/BOB_v2_waveform_from_times.py) - `register_CFunction_BOB_v2_waveform_from_times`
-- [SEBOBv2_NQC_corrections.py](../../../nrpy/infrastructures/BHaH/seobnr/nqc_corrections/SEBOBv2_NQC_corrections.py) - `register_CFunction_SEBOBv2_NQC_corrections`
-- [SEOBNRv5_coprecessing_angles.py](../../../nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_coprecessing_angles.py) - `register_CFunction_SEOBNRv5_coprecessing_angles`
-- [SEOBNRv5_coprecessing_rotations.py](../../../nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_coprecessing_rotations.py) - `register_CFunction_SEOBNRv5_coprecessing_rotations`
-- [spin_weight_minus2_spherical_harmonics.py](../../../nrpy/infrastructures/BHaH/special_functions/spin_weight_minus2_spherical_harmonics.py) - `register_CFunction_spin_weight_minus2_sph_harmonics`, `spin_weight_minus2_sph_harmonics`
+- [Aligned generator](../../../nrpy/examples/seobnrv5_aligned_spin_inspiral.py) - main registration
+- [sebobv2.py](../../../nrpy/examples/sebobv2.py) - `generate_project`, `register_CFunction_main_c`
+- [Spin coefficients](../../../nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_quasi_precessing_spin_coefficients.py) - normalized masses
+- [Projected reference](../../../nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_projected_attachment_reference.py) - `10M` state
+- [Conservative initial conditions](../../../nrpy/infrastructures/BHaH/seobnr/initial_conditions/SEOBNRv5_aligned_spin_initial_conditions_conservative.py) - GSL setup
+- [Circular residual](../../../nrpy/infrastructures/BHaH/seobnr/initial_conditions/SEOBNRv5_aligned_spin_Hamiltonian_circular_orbit.py)
+- [Circular Jacobian](../../../nrpy/infrastructures/BHaH/seobnr/initial_conditions/SEOBNRv5_aligned_spin_Hamiltonian_circular_orbit_dRHS.py)
+- [Radial-momentum condition](../../../nrpy/infrastructures/BHaH/seobnr/initial_conditions/SEOBNRv5_aligned_spin_radial_momentum_condition.py)
+- [PA integration](../../../nrpy/infrastructures/BHaH/seobnr/dynamics/SEOBNRv5_aligned_spin_pa_integration.py)
+- [Orbital ODE integration](../../../nrpy/infrastructures/BHaH/seobnr/dynamics/SEOBNRv5_aligned_spin_ode_integration.py)
+- [Inspiral from dynamics](../../../nrpy/infrastructures/BHaH/seobnr/inspiral_waveform/SEOBNRv5_aligned_spin_waveform_from_dynamics.py)
+- [Special-amplitude coefficients](../../../nrpy/infrastructures/BHaH/seobnr/inspiral_waveform/SEOBNRv5_aligned_spin_special_amplitude_coefficients.py)
+- [Inspiral resampling](../../../nrpy/infrastructures/BHaH/seobnr/inspiral_waveform/SEOBNRv5_aligned_spin_interpolate_modes.py)
+- [Aligned IMR](../../../nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_aligned_spin_IMR_waveform.py)
+- [SEBOBv2 IMR](../../../nrpy/infrastructures/BHaH/seobnr/SEBOBv2_IMR_waveform.py)
+- [BOBv2 ringdown](../../../nrpy/infrastructures/BHaH/seobnr/merger_waveform/BOB_v2_waveform_from_times.py)
+- [BOBv2 peak attachment](../../../nrpy/infrastructures/BHaH/seobnr/merger_waveform/BOB_v2_setup_peak_attachment.py)
+- [SEBOBv2 NQC](../../../nrpy/infrastructures/BHaH/seobnr/nqc_corrections/SEBOBv2_NQC_corrections.py)
+- [PN dynamics](../../../nrpy/infrastructures/BHaH/seobnr/dynamics/SEOBNRv5_quasi_precessing_spin_dynamics.py) - central registration, knots, slopes, stopping, cleanup
+- [PN RHS](../../../nrpy/infrastructures/BHaH/seobnr/dynamics/SEOBNRv5_quasi_precessing_spin_equations.py) - raw and mean
+- [Spin sampler](../../../nrpy/infrastructures/BHaH/seobnr/dynamics/SEOBNRv5_quasi_precessing_spin_sample.py) - type, splines, Hermite reconstruction
+- [PN angular momentum](../../../nrpy/infrastructures/BHaH/seobnr/dynamics/SEOBNRv5_quasi_precessing_spin_angular_momentum.py) - reduced Eq. (65)
+- [BHaH_defines_h.py](../../../nrpy/infrastructures/BHaH/BHaH_defines_h.py) - type emission after `REAL`
+- [Frame constructor and PN adapter](../../../nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_coprecessing_angles.py)
+- [J-basis, mode, and observer registrars](../../../nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_coprecessing_rotations.py)
 - [spline_struct.h](../../../nrpy/infrastructures/BHaH/seobnr/spline_struct.h) - `spline_data`
-- [sebobv2_projected_attachment_check.py](../../../nrpy/examples/tests/sebobv2_projected_attachment_check.py) - `check_handoff`, `check_matching`, `check_phase_overlap`, `main`
 
 ## See Also
 
