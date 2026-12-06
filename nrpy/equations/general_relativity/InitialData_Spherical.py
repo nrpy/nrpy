@@ -11,6 +11,7 @@ Author: Zachariah B. Etienne
 from typing import List, Tuple, cast
 
 import sympy as sp
+from typing_extensions import Literal
 
 # NRPy: This module depends on the parameter EvolvedConformalFactor_cf,
 #        which is defined in BSSN.BSSN_quantities
@@ -321,7 +322,9 @@ class InitialData_Spherical:
     # fmt: on
 
     def TeukolskyWave(
-        self, branch: str = "regular", mode: int = 20
+        self,
+        branch: Literal["outgoing", "ingoing", "regular"] = "regular",
+        mode: int = 20,
     ) -> Tuple[
         List[List[sp.Expr]], List[List[sp.Expr]], sp.Expr, List[sp.Expr], List[sp.Expr]
     ]:

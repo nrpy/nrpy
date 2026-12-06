@@ -17,7 +17,7 @@ linearized Teukolsky-wave modes `TeukolskyWave`, `TeukolskyWave21`, and
 
 ## Detail
 
-### `InitialData_Cartesian`: `BrillLindquist` And `Kasner` 
+### `InitialData_Cartesian`: `BrillLindquist` And `Kasner`
 
 `InitialData_Cartesian` initializes `gammaDD`, `KDD`, `alpha`, `betaU`, `BU`,
 and the Cartesian symbols `x`, `y`, and `z`. `BrillLindquist` registers two
@@ -32,7 +32,7 @@ For arbitrary exponents its vacuum Hamiltonian residual is
 
 Evidence (descriptive behavior): `general_relativity/InitialData_Cartesian.py::kasner_adm_quantities`; corroboration: direct contraction of the returned diagonal `gammaDD` and `KDD` gives the displayed Hamiltonian residual; trusted expression samples do not enforce physical parameter conditions.
 
-### `InitialData_Spherical`: `UIUCBlackHole`, `StaticTrumpet`, And `OffsetKerrSchild` 
+### `InitialData_Spherical`: `UIUCBlackHole`, `StaticTrumpet`, And `OffsetKerrSchild`
 
 `InitialData_Spherical` initializes the same ADM outputs with spherical symbols
 `r`, `th`, and `ph`. `UIUCBlackHole` registers `M` and `chi` and returns the
@@ -55,7 +55,7 @@ NRPy option-name mapping and its distinction from `BHSHarmonicSlicing`.
 
 Evidence (scientific/interface requirement): `arXiv:1712.07658v2`, Eqs. (65), (67), and (69); corroboration: `general_relativity/InitialData_Spherical.py::StaticTrumpet`, for the lapse/conformal-factor identity only; none separate for the paper-defined evolution pairing.
 
-### Gauge Handling And `TeukolskyWave` 
+### Gauge Handling And `TeukolskyWave`
 
 Gauge handling is explicit. If an initial-data family does not define gauge
 quantities, or if `override_gauge_with_standard=True`, the provider sets
@@ -81,6 +81,8 @@ Teukolsky-wave modes, each trusted file records only the default
 the `outgoing` and `ingoing` branches nor the `override_gauge_with_standard`
 rejection. The separate `ADM_to_BSSN_StaticTrumpet` trusted file covers the
 handoff from spherical ADM initial data into BSSN variables.
+
+Evidence (descriptive behavior): `general_relativity/InitialData_Spherical.py::__main__` (its `compare_or_generate_trusted_results` loop over each `IDtype`); corroboration: `InitialData_Spherical_TeukolskyWave.py::trusted_dict`.
 
 Two similarly named binary-puncture paths are outside these two provider
 classes. [Conformally Flat Elliptic](../conformally-flat-elliptic.md) documents the
