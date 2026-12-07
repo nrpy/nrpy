@@ -1488,9 +1488,9 @@ def output_timestepping_ci(
         before starting services or evolution. Set enable_set_cfl_timestep=False in
         the global grid generator, but still register cfl_limited_timestep and
         ds_min_single_pt for each coordinate system using numerical_grids_and_timestep.
-        Alternatively, register the analytic bound using
-        inverse_fisheye.register_CFunction_cfl_limited_timestep; it does not need
-        ds_min_single_pt. Generate coordinate-system wrappers as usual.
+        Generate coordinate-system wrappers as usual. For the analytic inverse-fisheye
+        bound, set enable_set_cfl_timestep=True and use_inverse_fisheye_cfl_bound=True
+        in the global grid generator and leave enable_distributed_cfl=False.
     """
     project_Path = Path(project_dir)
     project_Path.mkdir(parents=True, exist_ok=True)
@@ -2199,9 +2199,9 @@ def output_timestepping_h_cpp_ci_register_CFunctions(
         before starting services or evolution. Set enable_set_cfl_timestep=False in
         the global grid generator, but still register cfl_limited_timestep and
         ds_min_single_pt for each coordinate system using numerical_grids_and_timestep.
-        Alternatively, register the analytic bound using
-        inverse_fisheye.register_CFunction_cfl_limited_timestep; it does not need
-        ds_min_single_pt. Generate coordinate-system wrappers as usual.
+        Generate coordinate-system wrappers as usual. For the analytic inverse-fisheye
+        bound, set enable_set_cfl_timestep=True and use_inverse_fisheye_cfl_bound=True
+        in the global grid generator and leave enable_distributed_cfl=False.
     :raises ValueError: If distributed CFL is enabled without the required CFL functions.
 
     Doctests:
@@ -2224,19 +2224,14 @@ def output_timestepping_h_cpp_ci_register_CFunctions(
     Distributed CFL requires registered cfl_limited_timestep, ds_min_single_pt. Register the CFL functions before generating timestepping files; disabling global CFL setup does not register them.
     """
     if enable_distributed_cfl:
-        has_analytic_cfl = any(
-            name.startswith("cfl_limited_timestep__rfm__")
-            for name in cfc.CFunction_dict
-        )
         missing_functions = []
-        if not has_analytic_cfl:
-            if "cfl_limited_timestep" not in cfc.CFunction_dict:
-                missing_functions.append("cfl_limited_timestep")
-            if not any(
-                name == "ds_min_single_pt" or name.startswith("ds_min_single_pt__rfm__")
-                for name in cfc.CFunction_dict
-            ):
-                missing_functions.append("ds_min_single_pt")
+        if "cfl_limited_timestep" not in cfc.CFunction_dict:
+            missing_functions.append("cfl_limited_timestep")
+        if not any(
+            name == "ds_min_single_pt" or name.startswith("ds_min_single_pt__rfm__")
+            for name in cfc.CFunction_dict
+        ):
+            missing_functions.append("ds_min_single_pt")
         if missing_functions:
             raise ValueError(
                 "Distributed CFL requires registered "
