@@ -14,7 +14,7 @@ Author: Nishita Jadoo
         njadoo **at** uidaho **dot* edu
 """
 
-from typing import List, Set, Tuple, cast
+from typing import List, Set
 
 import sympy as sp
 
@@ -59,12 +59,11 @@ def register_CFunctions(num_transitions: int) -> None:
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
     calc_type = "DOUBLE" if par.parval_from_str("fp_type") == "float" else "REAL"
     radius = sp.Symbol("rho", real=True, nonnegative=True)
-    coeffs = model.kernel_coefficients(radius, 0)
+    cutoff, inside, exterior = model.kernel_radial_branches(radius, 0)
     R_symbol, w_symbol = model.R_list[0], model.w_list[0]
     generic_R, generic_w = sp.Symbol("R", positive=True), sp.Symbol("w", positive=True)
     replacements = {R_symbol: generic_R, w_symbol: generic_w}
     branch_bodies: List[str] = []
-    branch_conditions: List[str] = []
     options = {
         "fp_type": (
             "double" if calc_type == "DOUBLE" else par.parval_from_str("fp_type")
@@ -84,14 +83,10 @@ def register_CFunctions(num_transitions: int) -> None:
         "coefficient[0] = 1;",
         f"{calc_type} inv_p2_power = inv_p2;",
     ]
-    for k, coefficient in enumerate(model.kernel_taylor_coefficients(0)[1:], 1):
-        expression = coefficient.xreplace(replacements).xreplace(
-            {sp.exp(-4 * generic_R / generic_w): z_symbol}
-        )
-        numerator = sp.cancel(expression * (1 + z_symbol) ** (2 * k) / z_symbol)
+    for k, numerator in enumerate(model.kernel_taylor_numerators(z_symbol), 1):
         taylor_lines.append(
             ccg.c_codegen(
-                z_symbol * sp.horner(numerator, z_symbol) * sp.Symbol("inv_p2_power"),
+                z_symbol * numerator * sp.Symbol("inv_p2_power"),
                 f"coefficient[{k}]",
                 enable_cse=False,
                 **options,
@@ -119,16 +114,9 @@ def register_CFunctions(num_transitions: int) -> None:
         ]
     )
     # Keep each kernel expression inside its Taylor, interior, or exterior C branch.
-    for branch in range(3):
-        condition = cast(Tuple[sp.Expr, sp.Expr], coeffs[0].args[branch])[1]
-        branch_conditions.append(sp.ccode(condition.xreplace(replacements)))
-        if branch == 0:
-            branch_bodies.append("\n".join(taylor_lines))
-            continue
-        expressions = [
-            cast(Tuple[sp.Expr, sp.Expr], coeff.args[branch])[0].xreplace(replacements)
-            for coeff in coeffs
-        ]
+    branch_bodies.append("\n".join(taylor_lines))
+    for branch in (inside, exterior):
+        expressions = [expr.xreplace(replacements) for expr in branch]
         value_code = ccg.c_codegen(expressions[0], "f[0]", **options)
         gradient_code = ccg.c_codegen(expressions[:2], ["f[0]", "f[1]"], **options)
         metric_code = ccg.c_codegen(
@@ -160,10 +148,11 @@ else {{
 static inline void inverse_fisheye_layer{suffix}(
     const {calc_type} R, const {calc_type} w, const {calc_type} rho,
     const int derivative_order, {calc_type} f[4]) {{
-  if ({branch_conditions[0]}) {{
+  {ccg.c_codegen(cutoff.xreplace(replacements), f"const {calc_type} cutoff", **options)}
+  if (rho < cutoff) {{
     {branch_bodies[0]}
   }} // END IF: Taylor radius branch
-  else if ({branch_conditions[1]}) {{
+  else if (rho < R) {{
     {branch_bodies[1]}
   }} // END ELSE IF: interior radius branch
   else {{

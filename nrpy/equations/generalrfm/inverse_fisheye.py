@@ -425,30 +425,37 @@ class GeneralRFMInverseFisheye:
         :param layer: Zero-based transition index.
         :return: Coefficients of powers of (rho/s)**2 through order 12.
         """
-        R, w = self.R_list[layer], self.w_list[layer]
-        s = w / 2
+        z = sp.exp(-4 * self.R_list[layer] / self.w_list[layer])
         y = sp.Symbol("y", positive=True)
-        z = sp.exp(-2 * R / s)
+        return [sp.Integer(1)] + [
+            z * numerator.xreplace({y: z}) / (1 + z) ** (2 * k)
+            for k, numerator in enumerate(self.kernel_taylor_numerators(y), 1)
+        ]
+
+    @staticmethod
+    def kernel_taylor_numerators(y: sp.Symbol) -> List[sp.Expr]:
+        """
+        Return the Horner numerators of the nonconstant Taylor coefficients.
+
+        :param y: Symbol representing exp(-4*R/w).
+        :return: Numerators before multiplication by y/(1+y)**(2*k).
+        """
         # d^n tanh(u)/du^n = y*A_n(y)/(1+y)^(n+1), y=exp(-2*u).
         # For even n, A_n is divisible by (1-y), which cancels tanh(u).
         polynomial = sp.Poly(4, y)
-        coefficients: List[sp.Expr] = [sp.Integer(1)]
+        numerators: List[sp.Expr] = []
         for order in range(1, 25):
             if order % 2 == 0:
                 quotient = polynomial.exquo(sp.Poly(1 - y, y))
                 normalized = quotient.set_domain(sp.QQ).mul_ground(
                     1 / sp.factorial(order + 1)
                 )
-                coefficients.append(
-                    z
-                    * sp.horner(normalized.as_expr(), y).xreplace({y: z})
-                    / (1 + z) ** order
-                )
+                numerators.append(sp.horner(normalized.as_expr(), y))
             polynomial = -2 * (
                 sp.Poly(1 - order * y, y) * polynomial
                 + sp.Poly(y * (1 + y), y) * polynomial.diff()
             )
-        return coefficients
+        return numerators
 
     def kernel_coefficients(self, radius: sp.Symbol, layer: int) -> List[sp.Expr]:
         """
@@ -465,9 +472,44 @@ class GeneralRFMInverseFisheye:
         """
         R, w = self.R_list[layer], self.w_list[layer]
         s = w / 2
+        coefficients = self.kernel_taylor_coefficients(layer)
+        cutoff, inside, exact = self.kernel_radial_branches(radius, layer)
+        q = sp.Symbol("q", nonnegative=True)
+        result: List[sp.Expr] = []
+        for order in range(4):
+            series: sp.Expr = sp.Integer(0)
+            for index in reversed(range(order, len(coefficients))):
+                coefficient = (
+                    coefficients[index]
+                    * sp.factorial(index)
+                    / sp.factorial(index - order)
+                    / s ** (2 * order)
+                )
+                series = series * q + coefficient
+            series = series.xreplace({q: (radius / s) ** 2})
+            result.append(
+                sp.Piecewise(
+                    (series, radius < cutoff),
+                    (inside[order], radius < R),
+                    (exact[order], True),
+                )
+            )
+        return result
+
+    def kernel_radial_branches(
+        self, radius: sp.Symbol, layer: int
+    ) -> Tuple[sp.Expr, List[sp.Expr], List[sp.Expr]]:
+        """
+        Construct the kernel expressions used outside the Taylor region.
+
+        :param radius: Nonnegative ellipsoidal radius.
+        :param layer: Zero-based transition index.
+        :return: Taylor cutoff and interior and exterior kernel derivatives.
+        """
+        R, w = self.R_list[layer], self.w_list[layer]
+        s = w / 2
         z = sp.exp(-2 * R / s)
         th = sp.tanh(R / s)
-        coefficients = self.kernel_taylor_coefficients(layer)
         # Stable value; unlike differentiating Min/Max this keeps derivatives smooth.
         G = _G_kernel(radius, R, s)
         tp, tm = sp.tanh((radius + R) / s), sp.tanh((radius - R) / s)
@@ -509,27 +551,7 @@ class GeneralRFMInverseFisheye:
             / (8 * radius**7),
         ]
         cutoff = sp.Min(2 * s, sp.Max(7 * s / 20, R / 4))
-        q = sp.Symbol("q", nonnegative=True)
-        result: List[sp.Expr] = []
-        for order in range(4):
-            series: sp.Expr = sp.Integer(0)
-            for index in reversed(range(order, len(coefficients))):
-                coefficient = (
-                    coefficients[index]
-                    * sp.factorial(index)
-                    / sp.factorial(index - order)
-                    / s ** (2 * order)
-                )
-                series = series * q + coefficient
-            series = series.xreplace({q: (radius / s) ** 2})
-            result.append(
-                sp.Piecewise(
-                    (series, radius < cutoff),
-                    (inside[order], radius < R),
-                    (exact[order], True),
-                )
-            )
-        return result
+        return cutoff, inside, exact
 
 
 if __name__ == "__main__":
