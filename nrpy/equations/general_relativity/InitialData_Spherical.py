@@ -414,7 +414,40 @@ class InitialData_Spherical:
         elif branch == "ingoing":
             A, B, C, K_rad, L_rad = radial_in(p)
         else:
-            A, B, C, K_rad, L_rad = [o + i for o, i in zip(radial(F, r), radial_in(p))]
+            # Step 2.b: Closed form of the regular wave; loses precision as r -> 0.
+            closed_form = [o + i for o, i in zip(radial(F, r), radial_in(p))]
+
+            # Step 2.c: Taylor series in r about the origin. Expand
+            #           F^(n)(t -/+ r) = sum_m G[n+m] (-/+r)^m / m!,
+            #           where G[k] = d^k F/dt^k at time t; the negative powers of r
+            #           cancel exactly, and powers through r^N_series are kept.
+            N_series = 24
+            G = sp.symbols(f"G0:{N_series + 10}")
+            F_shift = [
+                sum(G[n + m] * (-r) ** m / sp.factorial(m) for m in range(N_series + 6))
+                for n in range(5)
+            ]
+            p_shift = [
+                sum(G[n + m] * r**m / sp.factorial(m) for m in range(N_series + 6))
+                for n in range(5)
+            ]
+            G_values = {
+                G[k]: sp.diff(t * sp.exp(-lam * t**2), t, k) for k in range(len(G))
+            }
+            series = []
+            for out_coeff, in_coeff in zip(radial(F_shift, r), radial_in(p_shift)):
+                poly = sp.Poly(sp.expand((out_coeff + in_coeff) * r**5), r).as_dict()
+                series.append(
+                    sp.Add(
+                        *[
+                            coeff * r ** (power - 5)
+                            for (power,), coeff in poly.items()
+                            if 5 <= power <= N_series + 5
+                        ]
+                    ).subs(G_values)
+                )
+
+            A, B, C, K_rad, L_rad = closed_form  # Piece 3 switches to the series
 
         # Step 3: Set the 3-metric gamma_{ij} = eta_{ij} + h_{ij},
         #         where eta_{ij} = diag(1, r^2, r^2 sin^2 theta).
