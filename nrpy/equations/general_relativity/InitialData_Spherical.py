@@ -8,9 +8,10 @@ Author: Zachariah B. Etienne
         zachetie **at** gmail **dot* com
 """
 
-from typing import List, Tuple, cast
+from typing import Any, Dict, List, Tuple, cast
 
 import sympy as sp
+from mpmath import mp, mpf  # type: ignore
 from typing_extensions import Literal
 
 # NRPy: This module depends on the parameter EvolvedConformalFactor_cf,
@@ -18,6 +19,7 @@ from typing_extensions import Literal
 import nrpy.indexedexp as ixp
 import nrpy.params as par
 from nrpy.equations.general_relativity.ADM_to_BSSN import ADM_to_BSSN
+from nrpy.equations.grhd.Min_Max_and_Piecewise_Expressions import max_noif, min_noif
 
 
 class InitialData_Spherical:
@@ -447,7 +449,22 @@ class InitialData_Spherical:
                     ).subs(G_values)
                 )
 
-            A, B, C, K_rad, L_rad = closed_form  # Piece 3 switches to the series
+            # Step 2.d: Series near the origin, closed form elsewhere, combined without
+            #           branches or division (see the formula in the docstring note).
+            r_s = 1 / (2 * sp.sqrt(lam))
+            r_lo = min_noif(r, r_s)
+            r_hi = max_noif(r, r_s)
+            nrpyAbs_to_Abs: Dict[Any, Any] = {sp.Function("nrpyAbs"): sp.Abs}
+            A, B, C, K_rad, L_rad = [
+                (
+                    S.subs(r, r_lo)
+                    + (Cf.subs(r, r_s) - S.subs(r, r_s))
+                    * (r_lo / r_s) ** (N_series + 2)
+                    + Cf.subs(r, r_hi)
+                    - Cf.subs(r, r_s)
+                ).subs(nrpyAbs_to_Abs)
+                for S, Cf in zip(series, closed_form)
+            ]
 
         # Step 3: Set the 3-metric gamma_{ij} = eta_{ij} + h_{ij},
         #         where eta_{ij} = diag(1, r^2, r^2 sin^2 theta).
@@ -498,6 +515,7 @@ if __name__ == "__main__":
     import os
     import sys
 
+    import nrpy.reference_metric as refmetric
     import nrpy.validate_expressions.validate_expressions as ve
 
     results = doctest.testmod()
@@ -566,27 +584,26 @@ if __name__ == "__main__":
             assert sp.simplify(gammaDD_out[i][j].subs(point) - gammaDD_bench[i][j]) == 0
             assert sp.simplify(KDD_out[i][j].subs(point) - KDD_bench[i][j]) == 0
 
-    # Step 1.b: Structural checks for each mode, regular branch, evaluated with the same fixed
-    #           numerical inputs as the trusted results (randomly sampled inputs can lose
-    #           too much precision to these expressions' 1/r^5 terms). With
+    # Step 1.b: Structural checks for each mode, evaluated with the same fixed numerical
+    #           inputs as the trusted results (randomly sampled inputs can lose too much
+    #           precision to the closed form's 1/r^5 terms). These inputs fall in the
+    #           near-origin series region, so the checks run on both the returned regular
+    #           branch and its closed form, outgoing + ingoing. With
     #           h_{ij} = gamma_{ij} - eta_{ij} and the parity matrix P = diag(1, -1, 1):
-    #           gauge, symmetry, zero amplitude and amplitude linearity,
-    #           regular = outgoing + ingoing, K_{ij}(t0 = 0) = 0 (time-symmetric slice),
-    #           trace-free eta^{ij} h_{ij} = 0, and the mode's angular symmetry:
-    #           mode 20 independent of phi; mode 22 unchanged under phi -> phi + pi and
-    #           odd under phi -> phi + pi/2; tensor parity
+    #           symmetry, zero amplitude and amplitude linearity,
+    #           K_{ij}(t0 = 0) = 0 (time-symmetric slice), trace-free eta^{ij} h_{ij} = 0,
+    #           and the mode's angular symmetry: mode 20 independent of phi; mode 22
+    #           unchanged under phi -> phi + pi and odd under phi -> phi + pi/2; tensor parity
     #           P h(r, pi - theta, phi + pi) P = +h (modes 20, 22) or -h (mode 21).
-    # Christoffel symbols of the diagonal eta_{ij}, used in Step 1.c:
-    # Gamma^i_{jk} = 1/2 eta^{ii} (eta_{ij,k} + eta_{ik,j} - eta_{jk,i}).
-    GammaUDD = ixp.zerorank3()
-    for i in range(3):
-        for j in range(3):
-            for k in range(3):
-                GammaUDD[i][j][k] = (
-                    sp.diff(etaDD[i][j], xx[k])
-                    + sp.diff(etaDD[i][k], xx[j])
-                    - sp.diff(etaDD[j][k], xx[i])
-                ) / (2 * etaDD[i][i])
+    rfm = refmetric.reference_metric["Spherical"]
+    rfm_xx_to_xx = dict(zip(rfm.xx, xx))
+    GammaUDD = [
+        [
+            [rfm.GammahatUDD[i][j][k].subs(rfm_xx_to_xx) for k in range(3)]
+            for j in range(3)
+        ]
+        for i in range(3)
+    ]
 
     parity = [1, -1, 1]
     flip = {xx[1]: sp.pi - xx[1], xx[2]: xx[2] + sp.pi}
@@ -595,74 +612,108 @@ if __name__ == "__main__":
         assert alpha_TW == 1 and betaU_TW == [0, 0, 0] and BU_TW == [0, 0, 0]
         gammaDD_out, KDD_out = TW.TeukolskyWave(branch="outgoing", mode=mode_TW)[:2]
         gammaDD_in, KDD_in = TW.TeukolskyWave(branch="ingoing", mode=mode_TW)[:2]
+        hDD_reg = [
+            [gammaDD_reg[i][j] - etaDD[i][j] for j in range(3)] for i in range(3)
+        ]
+        hDD_closed = [
+            [gammaDD_out[i][j] + gammaDD_in[i][j] - 2 * etaDD[i][j] for j in range(3)]
+            for i in range(3)
+        ]
+        KDD_closed = [
+            [KDD_out[i][j] + KDD_in[i][j] for j in range(3)] for i in range(3)
+        ]
         parity_sign = -1 if mode_TW == 21 else 1
-        trace_h: sp.Expr = sp.sympify(0)
-        for i in range(3):
-            trace_h += (gammaDD_reg[i][i] - etaDD[i][i]) / etaDD[i][i]
-            for j in range(3):
-                hDD_ij = gammaDD_reg[i][j] - etaDD[i][j]
-                KDD_ij = KDD_reg[i][j]
-                assert ve.check_zero(
-                    hDD_ij - (gammaDD_reg[j][i] - etaDD[j][i]),
-                    fixed_mpfs_for_free_symbols=True,
-                )
-                assert ve.check_zero(
-                    KDD_ij - KDD_reg[j][i], fixed_mpfs_for_free_symbols=True
-                )
-                for expr in (hDD_ij, KDD_ij):
+        for hDD_chk, KDD_chk in ((hDD_reg, KDD_reg), (hDD_closed, KDD_closed)):
+            trace_h: sp.Expr = sp.sympify(0)
+            for i in range(3):
+                trace_h += hDD_chk[i][i] / etaDD[i][i]
+                for j in range(i, 3):
                     assert ve.check_zero(
-                        expr.subs(TW_Amp, 0), fixed_mpfs_for_free_symbols=True
+                        hDD_chk[i][j] - hDD_chk[j][i], fixed_mpfs_for_free_symbols=True
                     )
                     assert ve.check_zero(
-                        expr.subs(TW_Amp, 2 * TW_Amp) - 2 * expr,
-                        fixed_mpfs_for_free_symbols=True,
+                        KDD_chk[i][j] - KDD_chk[j][i], fixed_mpfs_for_free_symbols=True
                     )
                     assert ve.check_zero(
-                        parity[i] * parity[j] * expr.subs(flip, simultaneous=True)
-                        - parity_sign * expr,
-                        fixed_mpfs_for_free_symbols=True,
+                        KDD_chk[i][j].subs(TW_t0, 0), fixed_mpfs_for_free_symbols=True
                     )
-                    if mode_TW == 20:
+                    for expr in (hDD_chk[i][j], KDD_chk[i][j]):
                         assert ve.check_zero(
-                            sp.diff(expr, xx[2]), fixed_mpfs_for_free_symbols=True
+                            expr.subs(TW_Amp, 0), fixed_mpfs_for_free_symbols=True
                         )
-                    if mode_TW == 22:
                         assert ve.check_zero(
-                            expr.subs(xx[2], xx[2] + sp.pi) - expr,
+                            expr.subs(TW_Amp, 2 * TW_Amp) - 2 * expr,
                             fixed_mpfs_for_free_symbols=True,
                         )
                         assert ve.check_zero(
-                            expr.subs(xx[2], xx[2] + sp.pi / 2) + expr,
+                            parity[i] * parity[j] * expr.subs(flip, simultaneous=True)
+                            - parity_sign * expr,
                             fixed_mpfs_for_free_symbols=True,
                         )
-                assert ve.check_zero(
-                    gammaDD_reg[i][j]
-                    - gammaDD_out[i][j]
-                    - gammaDD_in[i][j]
-                    + etaDD[i][j],
-                    fixed_mpfs_for_free_symbols=True,
-                )
-                assert ve.check_zero(
-                    KDD_ij - KDD_out[i][j] - KDD_in[i][j],
-                    fixed_mpfs_for_free_symbols=True,
-                )
-                assert ve.check_zero(
-                    KDD_ij.subs(TW_t0, 0), fixed_mpfs_for_free_symbols=True
-                )
-        assert ve.check_zero(trace_h, fixed_mpfs_for_free_symbols=True)
-
-        # Step 1.c: Check that h_{ij} is divergence-free, eta^{jj} D_j h_{ij} = 0,
-        #           where D_j h_{ij} = h_{ij,j} - Gamma^l_{ji} h_{lj} - Gamma^l_{jj} h_{il}.
+                        if mode_TW == 20:
+                            assert ve.check_zero(
+                                sp.diff(expr, xx[2]), fixed_mpfs_for_free_symbols=True
+                            )
+                        if mode_TW == 22:
+                            assert ve.check_zero(
+                                expr.subs(xx[2], xx[2] + sp.pi) - expr,
+                                fixed_mpfs_for_free_symbols=True,
+                            )
+                            assert ve.check_zero(
+                                expr.subs(xx[2], xx[2] + sp.pi / 2) + expr,
+                                fixed_mpfs_for_free_symbols=True,
+                            )
+            assert ve.check_zero(trace_h, fixed_mpfs_for_free_symbols=True)
+        # Step 1.c: Check that the outgoing and ingoing h_{ij} (whose sum is the closed
+        #           form of the regular branch) are each divergence-free,
+        #           eta^{jj} D_j h_{ij} = 0, where
+        #           D_j h_{ij} = h_{ij,j} - Gamma^l_{ji} h_{lj} - Gamma^l_{jj} h_{il}.
+        for gammaDD_branch in (gammaDD_out, gammaDD_in):
+            for i in range(3):
+                div_hD: sp.Expr = sp.sympify(0)
+                for j in range(3):
+                    hDD_covdD = sp.diff(gammaDD_branch[i][j] - etaDD[i][j], xx[j])
+                    for l in range(3):
+                        hDD_covdD -= GammaUDD[l][j][i] * (
+                            gammaDD_branch[l][j] - etaDD[l][j]
+                        ) + GammaUDD[l][j][j] * (gammaDD_branch[i][l] - etaDD[i][l])
+                    div_hD += hDD_covdD / etaDD[j][j]
+                assert ve.check_zero(div_hD, fixed_mpfs_for_free_symbols=True)
+        # Step 1.d: Check the regular branch against its closed form. Outside the switch
+        #           radius r_s = 1/(2 sqrt(lambda)) (here r = 2) they agree exactly. At r = 0
+        #           every component is finite. Just inside the switch (r = 0.49,
+        #           lambda = 1, t0 = 0.3), where the series truncation error is largest, they
+        #           agree to 1e-13 (components are O(1) to O(100) for Amp = lambda = 1),
+        #           evaluated with 50 digits.
+        TW_args = [xx[0], xx[1], xx[2], TW_Amp, TW_lambda, TW_t0]
         for i in range(3):
-            div_hD: sp.Expr = sp.sympify(0)
-            for j in range(3):
-                hDD_covdD = sp.diff(gammaDD_reg[i][j] - etaDD[i][j], xx[j])
-                for l in range(3):
-                    hDD_covdD -= GammaUDD[l][j][i] * (
-                        gammaDD_reg[l][j] - etaDD[l][j]
-                    ) + GammaUDD[l][j][j] * (gammaDD_reg[i][l] - etaDD[i][l])
-                div_hD += hDD_covdD / etaDD[j][j]
-            assert ve.check_zero(div_hD, fixed_mpfs_for_free_symbols=True)
+            for j in range(i, 3):
+                for reg_ij, closed_ij in (
+                    (hDD_reg[i][j], hDD_closed[i][j]),
+                    (KDD_reg[i][j], KDD_closed[i][j]),
+                ):
+                    assert ve.check_zero(
+                        (reg_ij - closed_ij).subs(xx[0], 2),
+                        fixed_mpfs_for_free_symbols=True,
+                    )
+                    with mp.workdps(50):
+                        reg_num = sp.lambdify(TW_args, reg_ij, "mpmath")
+                        closed_num = sp.lambdify(TW_args, closed_ij, "mpmath")
+                        angles_amp_lambda_t0 = (
+                            mpf("0.7"),
+                            mpf("1.1"),
+                            mpf(1),
+                            mpf(1),
+                            mpf("0.3"),
+                        )
+                        assert mp.isfinite(reg_num(mpf(0), *angles_amp_lambda_t0))
+                        assert (
+                            abs(
+                                reg_num(mpf("0.49"), *angles_amp_lambda_t0)
+                                - closed_num(mpf("0.49"), *angles_amp_lambda_t0)
+                            )
+                            < 1e-13
+                        )
 
     # Step 2: Check that the standard-gauge override is rejected for every mode.
     for ID_type in ["TeukolskyWave", "TeukolskyWave21", "TeukolskyWave22"]:
@@ -674,5 +725,5 @@ if __name__ == "__main__":
             raise AssertionError(f"{ID_type} must reject the standard-gauge override.")
 
     print(
-        "*** PASS *** TeukolskyWave closed-form spot check and analytic identities validated."
+        "*** PASS *** TeukolskyWave spot check, analytic identities, and origin series validated."
     )
