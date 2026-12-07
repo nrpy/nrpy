@@ -71,13 +71,24 @@ lapse, zero shift, and zero `BU`, and reject
 
 Evidence (descriptive behavior): `general_relativity/InitialData_Spherical.py::__init__` and `TeukolskyWave` (the deciding module's `__main__` checks the gauge values and the override rejection for all three modes).
 
+The default `branch="regular"` wave is outgoing plus ingoing; its closed form
+cancels `1/r^5` through `1/r` terms and loses floating-point precision as
+`r -> 0`. `TeukolskyWave` therefore uses the Taylor series in `r` through
+`r^24` for `r < 1/(2*sqrt(TW_lambda))` and the closed form exactly beyond it,
+combined without branches, so the returned regular-branch expressions are
+finite at `r = 0`. The `outgoing` and `ingoing` branches remain singular at
+`r = 0`.
+
+Evidence (descriptive behavior): `general_relativity/InitialData_Spherical.py::TeukolskyWave` (the deciding module's `__main__` checks finiteness at `r = 0`, exact agreement with the closed form beyond the switch radius, and agreement to `1e-13` just inside it).
+
 ### Trusted Files And Binary-Puncture Paths
 
 The trusted files validate the public object state for each supported family:
 Cartesian Brill-Lindquist and Kasner, plus spherical UIUCBlackHole,
 StaticTrumpet, OffsetKerrSchild, and the three Teukolsky-wave modes. For the
 Teukolsky-wave modes, each trusted file records only the default
-`branch="regular"` object state at fixed numerical inputs; it covers neither
+`branch="regular"` object state at fixed numerical inputs, which fall inside
+the near-origin series region; it covers neither
 the `outgoing` and `ingoing` branches nor the `override_gauge_with_standard`
 rejection. The separate `ADM_to_BSSN_StaticTrumpet` trusted file covers the
 handoff from spherical ADM initial data into BSSN variables.
