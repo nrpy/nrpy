@@ -323,28 +323,29 @@ for (int a=0; a<3; a++) for (int b=0; b<3; b++) for (int c=0; c<3; c++) {{
     F3[a][b][c][d]=(a==b)*W[c][d]+(a==c)*W[b][d]+(a==d)*W[b][c]+x[a]*U[b][c][d];
 }}
 // H = d^2 x / dq^2, T = d^3 x / dq^3 by implicit differentiation.
-REAL H[3][3][3]={{0}}, T[3][3][3][3]={{0}};
-for (int a=0; a<3; a++) for (int i=0; i<3; i++) for (int j=0; j<3; j++)
-  for (int b=0; b<3; b++) for (int c=0; c<3; c++) for (int d=0; d<3; d++)
-    H[a][i][j]-=K[a][b]*F2[b][c][d]*K[c][i]*K[d][j];
-// The H*K terms depend on c,d and the derivative indices, but not on a,b.
-REAL HK[3][3][3][3][3];
-for (int c=0; c<3; c++) for (int d=0; d<3; d++)
+// Contract the output index first. Reuse KF2K in the H and T equations.
+REAL KF2K[3][3][3]={{0}}, H[3][3][3]={{0}}, T[3][3][3][3]={{0}};
+for (int a=0; a<3; a++) {{
+  REAL KF2[3][3]={{0}};
+  for (int c=0; c<3; c++) for (int d=0; d<3; d++)
+    for (int b=0; b<3; b++) KF2[c][d]+=K[a][b]*F2[b][c][d];
+  for (int c=0; c<3; c++) for (int j=0; j<3; j++)
+    for (int d=0; d<3; d++) KF2K[a][c][j]+=KF2[c][d]*K[d][j];
+  for (int i=0; i<3; i++) for (int j=0; j<3; j++)
+    for (int c=0; c<3; c++) H[a][i][j]-=KF2K[a][c][j]*K[c][i];
+}} // END LOOP: second inverse derivatives
+for (int a=0; a<3; a++) {{
+  REAL KF3[3][3][3]={{0}}, KF3K[3][3][3]={{0}}, KF3KK[3][3][3]={{0}};
+  for (int c=0; c<3; c++) for (int d=0; d<3; d++) for (int e=0; e<3; e++)
+    for (int b=0; b<3; b++) KF3[c][d][e]+=K[a][b]*F3[b][c][d][e];
+  for (int c=0; c<3; c++) for (int d=0; d<3; d++) for (int k=0; k<3; k++)
+    for (int e=0; e<3; e++) KF3K[c][d][k]+=KF3[c][d][e]*K[e][k];
+  for (int c=0; c<3; c++) for (int j=0; j<3; j++) for (int k=0; k<3; k++)
+    for (int d=0; d<3; d++) KF3KK[c][j][k]+=KF3K[c][d][k]*K[d][j];
   for (int i=0; i<3; i++) for (int j=0; j<3; j++) for (int k=0; k<3; k++)
-    HK[c][d][i][j][k]=H[c][i][j]*K[d][k]+H[c][i][k]*K[d][j]+H[c][j][k]*K[d][i];
-// Accumulate each T component in b,c,d,e order. Reuse products across the three k values.
-for (int a=0; a<3; a++) for (int b=0; b<3; b++) for (int c=0; c<3; c++) for (int d=0; d<3; d++) {{
-  const REAL KF2=K[a][b]*F2[b][c][d];
-  REAL KF3[3];
-  for (int e=0; e<3; e++) KF3[e]=K[a][b]*F3[b][c][d][e];
-  for (int i=0; i<3; i++) for (int j=0; j<3; j++) {{
-    for (int k=0; k<3; k++)
-      T[a][i][j][k]-=KF2*HK[c][d][i][j][k];
-    for (int e=0; e<3; e++) {{
-      const REAL factor=KF3[e]*K[c][i]*K[d][j];
-      for (int k=0; k<3; k++) T[a][i][j][k]-=factor*K[e][k];
-    }}
-  }} // END LOOP: inverse derivative indices
+    for (int c=0; c<3; c++)
+      T[a][i][j][k]-=KF3KK[c][j][k]*K[c][i]+KF2K[a][c][k]*H[c][i][j]
+                     +KF2K[a][c][j]*H[c][i][k]+KF2K[a][c][i]*H[c][j][k];
 }} // END LOOP: third inverse derivatives
 for (int i=0; i<3; i++) for (int j=0; j<3; j++) {{
   g[i][j]=0;
