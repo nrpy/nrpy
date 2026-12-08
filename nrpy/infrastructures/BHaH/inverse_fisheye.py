@@ -57,6 +57,22 @@ def register_CFunctions(num_transitions: int) -> None:
                 commondata=True,
             )
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
+    desc = """Evaluate the inverse-fisheye scale and its physical Cartesian derivatives.
+
+@param[in] params Normalized inverse-fisheye layer parameters.
+@param[in] x Physical Cartesian position.
+@param derivative_order Requested derivative order: 0 (value), 1 (gradient), or 3 (through third order).
+@param[out] lambda Scale in q = lambda*x.
+@param[out] v Physical Cartesian gradient, written for derivative_order >= 1.
+@param[out] W Physical Cartesian Hessian, written for derivative_order == 3.
+@param[out] U Third physical Cartesian derivatives, written for derivative_order == 3.
+
+@note Unrequested derivative arrays are untouched and may be NULL.
+"""
+    cfunc_type = "void"
+    name = "inverse_fisheye_scale" + suffix
+    params = "const params_struct *restrict params, const REAL x[3], const int derivative_order, REAL *lambda, REAL v[3], REAL W[3][3], REAL U[3][3][3]"
+
     calc_type = "DOUBLE" if par.parval_from_str("fp_type") == "float" else "REAL"
     radius = sp.Symbol("rho", real=True, nonnegative=True)
     cutoff, inside, exterior = model.kernel_radial_branches(radius, 0)
@@ -210,25 +226,27 @@ if (derivative_order == 3)
 """
     cfc.register_CFunction(
         includes=includes,
-        desc="""Evaluate the inverse-fisheye scale and its physical Cartesian derivatives.
-
-@param[in] params Normalized inverse-fisheye layer parameters.
-@param[in] x Physical Cartesian position.
-@param derivative_order Requested derivative order: 0 (value), 1 (gradient), or 3 (through third order).
-@param[out] lambda Scale in q = lambda*x.
-@param[out] v Physical Cartesian gradient, written for derivative_order >= 1.
-@param[out] W Physical Cartesian Hessian, written for derivative_order == 3.
-@param[out] U Third physical Cartesian derivatives, written for derivative_order == 3.
-
-@note Unrequested derivative arrays are untouched and may be NULL.
-""",
-        cfunc_type="void",
-        name="inverse_fisheye_scale" + suffix,
-        params="const params_struct *restrict params, const REAL x[3], const int derivative_order, REAL *lambda, REAL v[3], REAL W[3][3], REAL U[3][3][3]",
+        desc=desc,
+        cfunc_type=cfunc_type,
+        name=name,
+        params=params,
         include_CodeParameters_h=False,
         prefunc=prefunc,
         body=body,
     )
+
+    desc = """Solve the monotone scalar inverse along a physical ray using bracketed Newton iteration.
+
+@param[in] params Normalized inverse-fisheye layer parameters.
+@param[in] q Computational Cartesian position.
+@param[out] x Recovered physical Cartesian position; valid only on success.
+@return 0 on convergence (including the origin), 1 for invalid scale, nonfinite residual, bracket collapse, or iteration exhaustion.
+
+@note Newton steps outside the bracket fall back to bisection; at most 100 iterations are attempted.
+"""
+    cfunc_type = "int"
+    name = "inverse_fisheye_solve" + suffix
+    params = "const params_struct *restrict params, const REAL q[3], REAL x[3]"
 
     body = rf"""
 const REAL qnorm = hypot(hypot(q[0], q[1]), q[2]);
@@ -264,21 +282,30 @@ return 1;
 """
     cfc.register_CFunction(
         includes=includes,
-        desc="""Solve the monotone scalar inverse along a physical ray using bracketed Newton iteration.
-
-@param[in] params Normalized inverse-fisheye layer parameters.
-@param[in] q Computational Cartesian position.
-@param[out] x Recovered physical Cartesian position; valid only on success.
-@return 0 on convergence (including the origin), 1 for invalid scale, nonfinite residual, bracket collapse, or iteration exhaustion.
-
-@note Newton steps outside the bracket fall back to bisection; at most 100 iterations are attempted.
-""",
-        cfunc_type="int",
-        name="inverse_fisheye_solve" + suffix,
-        params="const params_struct *restrict params, const REAL q[3], REAL x[3]",
+        desc=desc,
+        cfunc_type=cfunc_type,
+        name=name,
+        params=params,
         include_CodeParameters_h=False,
         body=body,
     )
+
+    desc = """Evaluate inverse-map Jacobians and computational metric derivatives at physical x.
+
+@param[in] params Normalized inverse-fisheye layer parameters.
+@param[in] x Physical Cartesian position.
+@param derivatives Whether to compute the reference metric and its first two derivatives as well as Jacobians.
+@param[out] J Jacobian dq[a]/dx[i].
+@param[out] K Inverse Jacobian dx[a]/dq[i].
+@param[out] g Reference metric in computational coordinates, written only when derivatives is true.
+@param[out] dg First computational-coordinate derivatives of g, written only when derivatives is true.
+@param[out] ddg Second computational-coordinate derivatives of g, written only when derivatives is true.
+
+@note When derivatives is false, g, dg, and ddg are untouched and may be NULL.
+"""
+    cfunc_type = "void"
+    name = "inverse_fisheye_geometry" + suffix
+    params = "const params_struct *restrict params, const REAL x[3], const bool derivatives, REAL J[3][3], REAL K[3][3], REAL g[3][3], REAL dg[3][3][3], REAL ddg[3][3][3][3]"
 
     body = rf"""
 REAL lambda, v[3], W[3][3], U[3][3][3];
@@ -335,25 +362,30 @@ for (int i=0; i<3; i++) for (int j=0; j<3; j++) {{
 """
     cfc.register_CFunction(
         includes=includes,
-        desc="""Evaluate inverse-map Jacobians and computational metric derivatives at physical x.
-
-@param[in] params Normalized inverse-fisheye layer parameters.
-@param[in] x Physical Cartesian position.
-@param derivatives Whether to compute the reference metric and its first two derivatives as well as Jacobians.
-@param[out] J Jacobian dq[a]/dx[i].
-@param[out] K Inverse Jacobian dx[a]/dq[i].
-@param[out] g Reference metric in computational coordinates, written only when derivatives is true.
-@param[out] dg First computational-coordinate derivatives of g, written only when derivatives is true.
-@param[out] ddg Second computational-coordinate derivatives of g, written only when derivatives is true.
-
-@note When derivatives is false, g, dg, and ddg are untouched and may be NULL.
-""",
-        cfunc_type="void",
-        name="inverse_fisheye_geometry" + suffix,
-        params="const params_struct *restrict params, const REAL x[3], const bool derivatives, REAL J[3][3], REAL K[3][3], REAL g[3][3], REAL dg[3][3][3], REAL ddg[3][3][3][3]",
+        desc=desc,
+        cfunc_type=cfunc_type,
+        name=name,
+        params=params,
         include_CodeParameters_h=False,
         body=body,
     )
+
+    desc = """Evaluate a physical position or Jacobian component with a thread-local coordinate cache.
+
+@param[in] params Normalized inverse-fisheye layer parameters, included in the cache key.
+@param q0 First computational Cartesian coordinate.
+@param q1 Second computational Cartesian coordinate.
+@param q2 Third computational Cartesian coordinate.
+@param kind Select 0 for physical position, 1 for dx/dq, or 2 for dq/dx; other values also select dq/dx.
+@param i Position component or Jacobian row index, from 0 through 2.
+@param j Jacobian column index, from 0 through 2; unused for kind == 0.
+@return x[i] for kind == 0, K[i][j] for kind == 1, or J[i][j] otherwise.
+
+@warning A failed coordinate inversion terminates the program with exit(1).
+"""
+    cfunc_type = "REAL"
+    name = "inverse_fisheye_component" + suffix
+    params = "const params_struct *restrict params, const REAL q0, const REAL q1, const REAL q2, const int kind, const int i, const int j"
 
     # Bounded thread-local cache: coordinate expressions request distinct
     # components at the same point. Key every map parameter, not a params pointer,
@@ -395,25 +427,23 @@ return (kind==1) ? K[i][j] : J[i][j];
 """
     cfc.register_CFunction(
         includes=includes,
-        desc="""Evaluate a physical position or Jacobian component with a thread-local coordinate cache.
-
-@param[in] params Normalized inverse-fisheye layer parameters, included in the cache key.
-@param q0 First computational Cartesian coordinate.
-@param q1 Second computational Cartesian coordinate.
-@param q2 Third computational Cartesian coordinate.
-@param kind Select 0 for physical position, 1 for dx/dq, or 2 for dq/dx; other values also select dq/dx.
-@param i Position component or Jacobian row index, from 0 through 2.
-@param j Jacobian column index, from 0 through 2; unused for kind == 0.
-@return x[i] for kind == 0, K[i][j] for kind == 1, or J[i][j] otherwise.
-
-@warning A failed coordinate inversion terminates the program with exit(1).
-""",
-        cfunc_type="REAL",
-        name="inverse_fisheye_component" + suffix,
-        params="const params_struct *restrict params, const REAL q0, const REAL q1, const REAL q2, const int kind, const int i, const int j",
+        desc=desc,
+        cfunc_type=cfunc_type,
+        name=name,
+        params=params,
         include_CodeParameters_h=False,
         body=body,
     )
+
+    desc = """Validate physical parameters and normalize equal physical axis extents.
+
+@param[in,out] params Read grid_physical_size and layer a, R, Rz, w; write inverse_fisheye_c and xmin/xmax, ymin/ymax, zmin/zmax.
+
+@warning Invalid layer parameters, physical extent, or normalization terminate the program with exit(1).
+"""
+    cfunc_type = "void"
+    name = "inverse_fisheye_normalize" + suffix
+    params = "params_struct *restrict params"
 
     checks = r"""
 if (!(isfinite(params->grid_physical_size) && params->grid_physical_size > 0)) {
@@ -449,15 +479,10 @@ if (!(isfinite(params->zmax) && params->zmax > 0 && isfinite(params->inverse_fis
 """
     cfc.register_CFunction(
         includes=includes,
-        desc="""Validate physical parameters and normalize equal physical axis extents.
-
-@param[in,out] params Read grid_physical_size and layer a, R, Rz, w; write inverse_fisheye_c and xmin/xmax, ymin/ymax, zmin/zmax.
-
-@warning Invalid layer parameters, physical extent, or normalization terminate the program with exit(1).
-""",
-        cfunc_type="void",
-        name="inverse_fisheye_normalize" + suffix,
-        params="params_struct *restrict params",
+        desc=desc,
+        cfunc_type=cfunc_type,
+        name=name,
+        params=params,
         include_CodeParameters_h=False,
         body=body,
     )
@@ -527,6 +552,18 @@ def register_CFunction_cfl_limited_timestep(set_of_CoordSystems: Set[str]) -> No
             raise ValueError("Analytic CFL bound requires at least one transition.")
         coordinate_layers.append((coord, n))
     for coord, n in coordinate_layers:
+        desc = """Restrict the timestep using a conservative inverse-fisheye spacing bound without a grid traversal.
+
+@param[in,out] commondata Read CFL_FACTOR and reduce dt if the bound requires a smaller timestep.
+@param[in] params Grid spacings and normalized inverse-fisheye parameters; read without modification.
+@param[in] xx Coordinate arrays; unused because the spacing bound requires no grid scan.
+
+@note This bound may reduce the timestep relative to the sampled minimum spacing.
+"""
+        cfunc_type = "void"
+        name = "cfl_limited_timestep"
+        params = "commondata_struct *restrict commondata, params_struct *restrict params, REAL *restrict xx[3]"
+
         body = rf"""REAL norm = 1/params->inverse_fisheye_a{n};
 """
         for j in range(1, n + 1):
@@ -542,17 +579,10 @@ commondata->dt = NRPYMIN(commondata->dt, commondata->CFL_FACTOR*ds);
 """
         cfc.register_CFunction(
             includes=["BHaH_defines.h"],
-            desc="""Restrict the timestep using a conservative inverse-fisheye spacing bound without a grid traversal.
-
-@param[in,out] commondata Read CFL_FACTOR and reduce dt if the bound requires a smaller timestep.
-@param[in] params Grid spacings and normalized inverse-fisheye parameters; read without modification.
-@param[in] xx Coordinate arrays; unused because the spacing bound requires no grid scan.
-
-@note This bound may reduce the timestep relative to the sampled minimum spacing.
-""",
-            cfunc_type="void",
-            name="cfl_limited_timestep",
-            params="commondata_struct *restrict commondata, params_struct *restrict params, REAL *restrict xx[3]",
+            desc=desc,
+            cfunc_type=cfunc_type,
+            name=name,
+            params=params,
             include_CodeParameters_h=False,
             CoordSystem_for_wrapper_func=coord,
             body=body,
