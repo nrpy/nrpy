@@ -2304,7 +2304,12 @@ def output_timestepping_h_cpp_ci_register_CFunctions(
 
 if __name__ == "__main__":
     import doctest
+    import sys
 
-    failed, _ = doctest.testmod()
-    if failed:
-        raise SystemExit(1)
+    results = doctest.testmod()
+
+    if results.failed > 0:
+        print(f"Doctest failed: {results.failed} of {results.attempted} test(s)")
+        sys.exit(1)
+    else:
+        print(f"Doctest passed: All {results.attempted} test(s) passed")
