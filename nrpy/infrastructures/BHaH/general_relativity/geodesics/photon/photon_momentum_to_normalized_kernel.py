@@ -53,6 +53,8 @@ def photon_momentum_to_normalized_kernel(
     True
     >>> "d_f_bundle[IDX_F(4, i)] = u_out;" in generated
     True
+    >>> "//   alpha = 1 / sqrt(-g^{00})" in generated
+    True
     """
     if not u_expr:
         raise ValueError("u_expr must contain a valid symbolic expression.")
@@ -146,7 +148,7 @@ def photon_momentum_to_normalized_kernel(
     //==========================================
     // Evaluate the one-time initialization conversion
     //
-    //   alpha = 1 / sqrt(-g^{00})
+    //   alpha = 1 / sqrt(-g^{{00}})
     //   p_i = g_{{i0}} p^0 + g_{{ij}} p^j
     //   u = ln|alpha p^0|
     //   Pi_i = p_i / (alpha p^0)
@@ -198,7 +200,7 @@ def photon_momentum_to_normalized_kernel(
     desc = r""" Convert direct photon four-momentum to normalized photon variables.
 
     @param[in,out] d_f_bundle Photon state-vector bundle updated in place.
-    @param[in] d_metric_bundle Pre-calculated metric bundle $g_{\mu\nu}$.
+    @param[in] d_metric_bundle Pre-calculated metric bundle \f$g_{\mu\nu}\f$.
     @param chunk_size The number of active rays in the current bundle batch.
     @param bundle_stride Distance between successive bundle components.
     """

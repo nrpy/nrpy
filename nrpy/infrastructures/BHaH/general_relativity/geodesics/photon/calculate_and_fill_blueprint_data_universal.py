@@ -243,7 +243,7 @@ def calculate_and_fill_blueprint_data_universal(
     1. Allocates staging buffers for state vectors, status, and results.
     2. Iterates over the global dataset in chunks of BUNDLE_CAPACITY.
     3. Transfers state, computes projections, and transfers results back.
-    4. Evaluates final 3D positions onto a celestial sphere $(\theta, \phi)$ for escaped rays.
+    4. Evaluates final 3D positions onto a celestial sphere \f$(\theta, \phi)\f$ for escaped rays.
     5. Optionally writes one raw double per photon to the final normalization
        sidecar and sparse photon-index/norm-error records for nonterminal
        plane-crossing diagnostics; normalization values are never embedded in

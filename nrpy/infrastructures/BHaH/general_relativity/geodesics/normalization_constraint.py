@@ -56,10 +56,10 @@ def normalization_constraint(
     1
     """
     if PARTICLE == "massive":
-        vec_desc = r"4-velocity $u^\mu$"
+        vec_desc = r"4-velocity \f$u^\mu\f$"
         expected_val = "-1.0"
     elif PARTICLE == "photon":
-        vec_desc = r"4-momentum $p^\mu$"
+        vec_desc = r"4-momentum \f$p^\mu\f$"
         expected_val = "0.0"
     else:
         raise ValueError(f"Unsupported PARTICLE: {PARTICLE}")
@@ -72,7 +72,7 @@ def normalization_constraint(
         if PARTICLE != "photon" or normalized_eom:
             raise ValueError("Scaling by alpha*p^0 requires direct photon momentum.")
         name = "photon_null_residual_direct"
-        vec_desc = r"photon momentum scaled by $\alpha p^0$"
+        vec_desc = r"photon momentum scaled by \f$\alpha p^0\f$"
     if normalized_eom:
         if PARTICLE != "photon" or parallelization != "openmp":
             raise ValueError(
@@ -83,7 +83,7 @@ def normalization_constraint(
         name += "_normalized"
         vector_names = ["u", "PiD0", "PiD1", "PiD2"]
         expected_val = "1.0"
-        vec_desc = r"normalized photon momentum $\Pi_i$"
+        vec_desc = r"normalized photon momentum \f$\Pi_i\f$"
 
     norm_struct_def = r"""
     //==========================================
@@ -251,7 +251,7 @@ def normalization_constraint(
     )
     desc = rf"""Computes the normalization constraint for a batch of trajectories.
     @param[in] d_f_bundle Input photon or particle state array.
-    @param[in] d_metric_bundle Input array of symmetric covariant metric components $g_{{\mu\nu}}$.
+    @param[in] d_metric_bundle Input array of symmetric covariant metric components \f$g_{{\mu\nu}}\f$.
     @param[out] d_norm_bundle Output normalization residuals.
     @param current_chunk_size Number of active trajectories in this ray chunk.
     @param bundle_stride Distance between successive array components.

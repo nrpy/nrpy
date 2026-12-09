@@ -367,8 +367,8 @@ def calculate_ode_rhs_kernel(
     desc_lines = [
         r"""Orchestrates the memory kernel for computing photon geodesic ODE right-hand sides.
 
-@param[in] d_f_temp_bundle Pointer to the intermediate state array $f^{\mu}$ in memory.
-@param[in] d_metric_bundle Pointer to the pre-calculated metric-component array $g_{\mu\nu}$ in memory.""",
+@param[in] d_f_temp_bundle Pointer to the intermediate state array \f$f^{\mu}\f$ in memory.
+@param[in] d_metric_bundle Pointer to the pre-calculated metric-component array \f$g_{\mu\nu}\f$ in memory.""",
         f"@param[in] {geometry_bundle_arg_name} Pointer to the pre-calculated "
         f"{geometry_bundle_description} in memory.",
     ]
