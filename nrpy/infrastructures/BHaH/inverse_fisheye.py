@@ -324,9 +324,9 @@ for (int a=0; a<3; a++) for (int b=0; b<3; b++) for (int c=0; c<3; c++) {{
 }}
 // H = d^2 x / dq^2, T = d^3 x / dq^3 by implicit differentiation.
 // Contract the output index first. Reuse KF2K in the H and T equations.
-REAL KF2K[3][3][3]={{0}}, H[3][3][3]={{0}}, T[3][3][3][3]={{0}};
+REAL KF2K[3][3][3]={{{{{{0}}}}}}, H[3][3][3]={{{{{{0}}}}}}, T[3][3][3][3]={{{{{{{{0}}}}}}}};
 for (int a=0; a<3; a++) {{
-  REAL KF2[3][3]={{0}};
+  REAL KF2[3][3]={{{{0}}}};
   for (int c=0; c<3; c++) for (int d=0; d<3; d++)
     for (int b=0; b<3; b++) KF2[c][d]+=K[a][b]*F2[b][c][d];
   for (int c=0; c<3; c++) for (int j=0; j<3; j++)
@@ -335,7 +335,7 @@ for (int a=0; a<3; a++) {{
     for (int c=0; c<3; c++) H[a][i][j]-=KF2K[a][c][j]*K[c][i];
 }} // END LOOP: second inverse derivatives
 for (int a=0; a<3; a++) {{
-  REAL KF3[3][3][3]={{0}}, KF3K[3][3][3]={{0}}, KF3KK[3][3][3]={{0}};
+  REAL KF3[3][3][3]={{{{{{0}}}}}}, KF3K[3][3][3]={{{{{{0}}}}}}, KF3KK[3][3][3]={{{{{{0}}}}}};
   for (int c=0; c<3; c++) for (int d=0; d<3; d++) for (int e=0; e<3; e++)
     for (int b=0; b<3; b++) KF3[c][d][e]+=K[a][b]*F3[b][c][d][e];
   for (int c=0; c<3; c++) for (int d=0; d<3; d++) for (int k=0; k<3; k++)
