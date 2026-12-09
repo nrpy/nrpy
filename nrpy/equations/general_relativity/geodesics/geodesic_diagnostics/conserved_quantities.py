@@ -139,14 +139,14 @@ def photon_axial_angular_momentum_z_normalized(
     """
     # Step 1: Restore signed past-directed momentum scale discarded by absolute
     # value in u = ln|alpha p^0|.
-    alpha_p0 = -sp.exp(u)
+    alpha_p0: sp.Expr = -sp.exp(u)
 
     # Step 2: Reconstruct p_x and p_y. PiD[0] is Pi_1; PiD[1] is Pi_2.
     p_x = alpha_p0 * PiD[0]
     p_y = alpha_p0 * PiD[1]
 
     # Step 3: Contract with Cartesian rotational Killing vector.
-    return cast(sp.Expr, x * p_y - y * p_x)
+    return x * p_y - y * p_x
 
 
 class GeodesicDiagnostics:

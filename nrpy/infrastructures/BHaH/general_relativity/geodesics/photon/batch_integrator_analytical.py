@@ -161,14 +161,13 @@ def batch_integrator_analytical(spacetime_name: str) -> None:
         )
 
     # This block configures the hardware-specific teardown and memory synchronization sequences.
+    calc_blueprint = "calculate_and_fill_blueprint_data_universal(&all_photons_host, num_rays, results_buffer, NULL, NULL, NULL, NULL, NULL, 0);"
     if parallelization == "cuda":
-        calc_blueprint = "calculate_and_fill_blueprint_data_universal(&all_photons_host, num_rays, results_buffer, NULL, NULL, NULL, NULL, NULL, 0);"
         set_initial_conditions_call = " set_initial_conditions_kernel(commondata, num_rays, scan_density_height, &all_photons_host, observer_metric, observer_tetrad, 0);"
         stream_destroy = "for (int s = 0; s < 2; ++s) cudaStreamDestroy(streams[s]);"
         free_device = "BHAH_FREE_DEVICE"
         free_pinned = "BHAH_FREE_PINNED"
     else:
-        calc_blueprint = "calculate_and_fill_blueprint_data_universal(&all_photons_host, num_rays, results_buffer, NULL, NULL, NULL, NULL, NULL, 0);"
         set_initial_conditions_call = " set_initial_conditions_kernel(commondata, num_rays, scan_density_height, &all_photons_host, observer_metric, observer_tetrad);"
         stream_destroy = ""
         free_device = "BHAH_FREE"
@@ -186,7 +185,6 @@ def batch_integrator_analytical(spacetime_name: str) -> None:
         def stream_sync(stream: str) -> str:
             return f"cudaStreamSynchronize({stream});"
 
-        stream_arg = ", 0"
         free_pinned = "BHAH_FREE_PINNED"
     else:
         # Generates synchronous Host memory copies for native OpenMP architectures.
@@ -200,12 +198,11 @@ def batch_integrator_analytical(spacetime_name: str) -> None:
             # pylint: disable=unused-argument
             return r"// Stream synchronization is natively omitted for synchronous CPU execution."
 
-        stream_arg = ", 0"
         free_pinned = "BHAH_FREE"
 
-    # Define stream args for CUDA
-    stream_arg_current = ", current" if parallelization == "cuda" else ", current"
-    stream_arg_next = ", next" if parallelization == "cuda" else ", next"
+    stream_arg = ", 0"
+    stream_arg_current = ", current"
+    stream_arg_next = ", next"
     initial_state_value = "commondata->t_start"
     if parallelization == "cuda":
         observer_state_transfer = "\n".join(
@@ -287,8 +284,8 @@ def batch_integrator_analytical(spacetime_name: str) -> None:
         for (int candidate = 0; candidate < 3; ++candidate) {{
             terminal_candidates[candidate]->photon_index = ray;
             terminal_candidates[candidate]->plane_type = TERMINAL_PLANE_EVENT;
-        }}
-    }}
+        }} // END LOOP: initialize terminal candidates
+    }} // END LOOP: initialize photon crossing records
 
     // {pin_comment} the state vector $f^\mu$.
     {malloc_pinned}(all_photons_host.f, sizeof(double) * 9 * num_rays);

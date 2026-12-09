@@ -16,7 +16,7 @@ Run `python -m nrpy.examples.<module> [flags]` from the repository root ([Build 
 | Generator | Key CLI flags | CI check | Detail leaf |
 | --- | --- | --- | --- |
 | `bhahaha.py` | `[--fdorder N] [--outrootdir DIR] [--cpp] [--no-openmp] [--sequential-codegen]` | Ubuntu/macOS C static-library `make` build only | [Apparent Horizon Library](apparent-horizon-library.md) |
-| `blackhole_spectroscopy.py` | `[--cuda] [--fccz4] [--floating_point_precision TYPE] [--raytracing-time]` | Ubuntu/macOS default BSSN/OpenMP `make` build only | [Standalone GR/BHaH](standalone-gr-bhah.md) |
+| `blackhole_spectroscopy.py` | `[--cuda] [--fccz4] [--cce] [--floating_point_precision TYPE] [--raytracing-time]` | Ubuntu/macOS default BSSN/OpenMP `make` build only | [Standalone GR/BHaH](standalone-gr-bhah.md) |
 | `carpet_baikal_thorns.py` | none | `einsteintoolkit-validation` ET build + `Baikal`/`BaikalVacuum` testsuites | [Einstein Toolkit Thorn Generators](einstein-toolkit-thorn-generators.md) |
 | `carpet_wavetoy_thorns.py` | none | `einsteintoolkit-validation` ET build + `WaveToyNRPy` testsuite | [Einstein Toolkit Thorn Generators](einstein-toolkit-thorn-generators.md) |
 | `carpetx_baikal_thorns.py` | none | `full_nrpy_local_ci.sh` generation only; no CI build/run | [Einstein Toolkit Thorn Generators](einstein-toolkit-thorn-generators.md) |
@@ -27,7 +27,7 @@ Run `python -m nrpy.examples.<module> [flags]` from the repository root ([Build 
 | `hydro_without_hydro.py` | `[--cuda] [--floating_point_precision TYPE]` | Ubuntu/macOS OpenMP `make` build (`--cuda` in local script only) | [Matter TOV Workflows](matter-tov-workflows.md) |
 | `kasner_exact_evolution.py` | `[--floating_point_precision TYPE]` (`--cuda` rejected by `GeneralRFM`) | manual OpenMP route; not invoked in CI | [Standalone GR/BHaH](standalone-gr-bhah.md) |
 | `manga_bhah_lib.py` | none (`create_lib=True`) | commented out in `main.yml` | [Matter TOV Workflows](matter-tov-workflows.md) |
-| `massive_single_geodesic_integrator_analytical.py` | none (requires GSL) | manual single-ray route | [Geodesic Raytracing](geodesic-raytracing.md) |
+| `massive_single_geodesic_integrator_analytical.py` | `--initial-time`, `--initial-position`, `--initial-momentum`, `--r-escape` | manual single-ray route (requires GSL) | [Geodesic Raytracing](geodesic-raytracing.md) |
 | `nrpyelliptic_conformally_flat.py` | `[--cuda] [--floating_point_precision TYPE]` | Ubuntu/macOS OpenMP `make` build (`--cuda` in local script only) | [Elliptic Initial Data](elliptic-initial-data.md) |
 | `nrpypn_quasicircular_momenta.py` | none | Ubuntu/macOS `make` build only | [Waveform JAX PN Generators](waveform-jax-pn-generators.md) |
 

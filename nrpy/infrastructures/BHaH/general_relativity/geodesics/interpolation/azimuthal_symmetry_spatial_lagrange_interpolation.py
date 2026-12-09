@@ -50,6 +50,9 @@ import nrpy.infrastructures.BHaH.BHaH_defines_h as Bdefines_h
 import nrpy.params as par
 from nrpy.c_codegen import c_codegen
 from nrpy.helpers.generic import copy_files
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.interpolation.time_window_manager_numerical import (
+    register_numerical_interpolation_types,
+)
 from nrpy.infrastructures.BHaH.xx_tofrom_Cart import (
     register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid,
 )
@@ -71,10 +74,6 @@ typedef enum {
   AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_INTERP_UNSUPPORTED_STENCIL = 2
 } azimuthal_symmetry_spatial_lagrange_interp_status; // END ENUM: azimuthal_symmetry_spatial_lagrange_interp_status
 
-// Reusable parsed context for many spatial interpolation calls.
-typedef struct {
-  double stored_phi_samples[2];
-} azimuthal_symmetry_spatial_lagrange_context_struct; // END STRUCT: azimuthal_symmetry_spatial_lagrange_context_struct
 """
 
 _METRIC_COMPONENT_ORDER: Tuple[Tuple[int, int], ...] = (
@@ -312,6 +311,7 @@ def register_CFunction_azimuthal_symmetry_spatial_lagrange_interpolation(
             "helper uses 2*n+1 stencil points in each interpolation direction."
         ),
     )
+    register_numerical_interpolation_types()
     Bdefines_h.register_BHaH_defines(
         "azimuthal_symmetry_spatial_lagrange_interpolation",
         AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_INTERP_DEFINES.replace(
@@ -369,8 +369,7 @@ def register_CFunction_azimuthal_symmetry_spatial_lagrange_interpolation(
  * @param i1_storage Storage-grid x1 index, including ghost zones.
  * @param i2_storage Storage-grid x2 index, including ghost zones.
  * @param[out] point_index Serialized zero-based point-record index.
- * @param[in] spatial_mask Optional row-major spatial exclusion bytes.
-@return Interpolation status code.
+ * @return Interpolation status code.
  */
 int azimuthal_symmetry_spatial_lagrange_point_index_from_full_payload_indices(
     const params_struct *restrict params,
@@ -647,7 +646,7 @@ static void azimuthal_symmetry_spatial_lagrange_inverse_jacobian(
  * @param interp_1_derivative_weight Derivative weight in the second native interpolation direction.
  * @param[in] tensor_record Serialized payload record beginning at the metric fields.
  * @param[in,out] g4dd_ref Interpolated metric on the selected stored phi plane.
- * @param[in,out] g4dd_interp_0_ref First native interpolation-direction derivative.
+{metric_time_derivative_doc} * @param[in,out] g4dd_interp_0_ref First native interpolation-direction derivative.
  * @param[in,out] g4dd_interp_1_ref Second native interpolation-direction derivative.
  */
 static void azimuthal_symmetry_spatial_lagrange_accumulate_metric_record_direct(
@@ -722,6 +721,14 @@ static void azimuthal_symmetry_spatial_lagrange_rotate_metric_and_derivatives_ab
             .replace(
                 "{metric_time_derivative_argument}", metric_time_derivative_argument
             )
+            .replace(
+                "{metric_time_derivative_doc}",
+                (
+                    " * @param[in,out] g4dd_dt_ref Interpolated coordinate-time metric derivative.\n"
+                    if interpolation_method == "g4DD_d0"
+                    else ""
+                ),
+            )
             .replace("{metric_time_derivative_code}", metric_time_derivative_code)
         )
 
@@ -729,7 +736,7 @@ static void azimuthal_symmetry_spatial_lagrange_rotate_metric_and_derivatives_ab
 
     cfunc_type = "int"
     name = "azimuthal_symmetry_spatial_lagrange_interpolation"
-    params = """const azimuthal_symmetry_spatial_lagrange_context_struct *restrict context,
+    params = """const NumericalSpatialContext *restrict context,
                 const commondata_struct *restrict commondata,
                 const params_struct *restrict params,
                 const REAL x, const REAL y, const REAL z,

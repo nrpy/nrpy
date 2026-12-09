@@ -43,6 +43,12 @@ from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon import (
     handle_non_terminal_plane_intersection,
     handle_terminal_plane_intersection,
 )
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.find_plane_crossings_brent import (
+    numerical_crossing_mask_selection_code,
+)
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.rkf45_stage_update import (
+    RKF45_STAGE_TIME_FRACTIONS,
+)
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.set_initial_conditions_kernel import (
     register_photon_batch_structs,
     register_photon_tile_counts,
@@ -268,6 +274,14 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
         else "slot_get_index(&tsm, accepted_mask_selection_available ? accepted_mask_sampling_time : terminal_coordinate_time)"
     )
 
+    trial_stencil_arguments = (
+        "NUMERICAL_LAGRANGE_ARGUMENTS(&trial_spatial_center.i0, &trial_spatial_center.i2, "
+        "&trial_temporal_center, spatial_mask, &trial_has_excluded_nodes) "
+    )
+    observer_stencil_arguments = (
+        "NUMERICAL_LAGRANGE_ARGUMENTS(NULL, NULL, NULL, NULL, NULL) "
+    )
+
     # Step 2: Select emitted C expressions for the two state conventions.
     if normalized_eom:
         # Normalized state stores affine parameter in f[0].  Its origin is
@@ -279,11 +293,10 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
         trajectory_time_expression = "*integration_param"
         trajectory_header = "# lambda t x y z u Pi_1 Pi_2 Pi_3 L_normal norm\\n"
         interpolation_stage_arguments = (
-            "&trial_spatial_center.i0, &trial_spatial_center.i2, &trial_temporal_center, "
-            "spatial_mask, &trial_has_excluded_nodes, integration_param, h, stage,"
+            trial_stencil_arguments + "integration_param, h, stage,"
         )
         interpolation_initial_arguments = (
-            "NULL, NULL, NULL, NULL, NULL, integration_param, h, 1,"
+            observer_stencil_arguments + "integration_param, h, 1,"
         )
         rhs_integration_arguments = "integration_param, h,"
         momentum_conversion_call = "photon_momentum_to_normalized_kernel(f, metric, chunk_size, BUNDLE_CAPACITY);"
@@ -298,8 +311,8 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
         trajectory_lambda_expression = "*integration_param"
         trajectory_time_expression = "f[0]"
         trajectory_header = "# lambda t x y z p^t p^x p^y p^z L_normal norm\\n"
-        interpolation_stage_arguments = "&trial_spatial_center.i0, &trial_spatial_center.i2, &trial_temporal_center, spatial_mask, &trial_has_excluded_nodes,"
-        interpolation_initial_arguments = "NULL, NULL, NULL, NULL, NULL,"
+        interpolation_stage_arguments = trial_stencil_arguments
+        interpolation_initial_arguments = observer_stencil_arguments
         rhs_integration_arguments = ""
         momentum_conversion_call = ""
         normalization_kernel_name = "photon_null_residual_direct"
@@ -433,18 +446,15 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
         failed_interpolation_Lz_format = ""
         failed_interpolation_Lz_argument = ""
 
-    accepted_metric_interpolation_arguments = (
-        "&trial_spatial_center.i0, &trial_spatial_center.i2, "
-        "&trial_temporal_center, spatial_mask, &trial_has_excluded_nodes, integration_param, h, 1,"
-        if normalized_eom
-        else "&trial_spatial_center.i0, &trial_spatial_center.i2, &trial_temporal_center, spatial_mask, &trial_has_excluded_nodes,"
+    accepted_metric_interpolation_arguments = trial_stencil_arguments + (
+        "integration_param, h, 1," if normalized_eom else ""
     )
     terminal_metric_interpolation_arguments = (
-        "accepted_mask_selection_available ? &accepted_spatial_center.i0 : NULL, "
+        "NUMERICAL_LAGRANGE_ARGUMENTS(accepted_mask_selection_available ? &accepted_spatial_center.i0 : NULL, "
         "accepted_mask_selection_available ? &accepted_spatial_center.i2 : NULL, "
         "accepted_mask_selection_available ? &accepted_temporal_center : NULL, "
         "accepted_mask_selection_available ? spatial_mask : NULL, "
-        "accepted_mask_selection_available ? &terminal_has_excluded_nodes : NULL, "
+        "accepted_mask_selection_available ? &terminal_has_excluded_nodes : NULL) "
         + ("&terminal_coordinate_time, h, 1," if normalized_eom else "")
     )
     initial_temporal_cap_diagnostic = (
@@ -671,9 +681,8 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
             r"""
   // Host-side stage logging preserves the sequential order of every trial.
   FILE *stage_debug_file = NULL;
-  const double rkf45_stage_time_fractions[] = {
-      0.0, 1.0 / 4.0, 3.0 / 8.0, 12.0 / 13.0, 1.0, 1.0 / 2.0};
-"""
+  const double rkf45_stage_time_fractions[] = @RKF45_STAGE_TIME_FRACTIONS@;
+""".replace("@RKF45_STAGE_TIME_FRACTIONS@", RKF45_STAGE_TIME_FRACTIONS)
             if normalized_eom
             else r"""
   // Host-side stage logging preserves the sequential order of every trial.
@@ -1189,7 +1198,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
     goto cleanup;
   }} // END IF: dataset lacked two phi planes
 
-  azimuthal_symmetry_spatial_lagrange_context_struct spatial_context;
+  NumericalSpatialContext spatial_context;
   spatial_context.stored_phi_samples[0] =
       numerical_params.xxmin{phi_dim} + 0.5 * numerical_params.dxx{phi_dim};
   spatial_context.stored_phi_samples[1] =
@@ -1274,7 +1283,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
   // Observer interpolation uses a temporary status because failure here means
   // no photon can be initialized; it is therefore a project-level error.
   termination_type_t observer_interpolation_status = ACTIVE;
-  NUMERICAL_INTERPOLATION_CALL(NUMERICAL_INTERPOLATOR,
+  NUMERICAL_INTERPOLATOR(
       &commondata,
       &numerical_params,
       &spatial_context,
@@ -1454,7 +1463,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
 
     for (int stage = 1; stage <= 6; ++stage) {{
 {gradient_stage_setup}
-      NUMERICAL_INTERPOLATION_CALL(NUMERICAL_INTERPOLATOR,
+      NUMERICAL_INTERPOLATOR(
           &commondata,
           &numerical_params,
           &spatial_context,
@@ -1529,7 +1538,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
       accepted_mask_sampling_time = trial_mask_sampling_time;
       accepted_mask_selection_available = true;
 #endif
-      NUMERICAL_INTERPOLATION_CALL(NUMERICAL_INTERPOLATOR,
+      NUMERICAL_INTERPOLATOR(
           &commondata,
           &numerical_params,
           &spatial_context,
@@ -1613,6 +1622,12 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
       fflush(trajectory_file);
       accepted_steps++;
 
+      if (*status == ACTIVE && *h == 0.0) {{
+        *status = FAILURE_GENERIC;
+        printf("RKF45 stopped because the numerical time window permits no next step.\n");
+        break;
+      }} // END IF: next step unavailable
+
       if (*status == ACTIVE &&
           commondata.rkf45_max_consecutive_min_steps > 0 &&
           *consecutive_min_steps >= commondata.rkf45_max_consecutive_min_steps) {{
@@ -1650,6 +1665,9 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
     }} // END ELSE IF: retry rejected RKF45 step
     else if (*status == FAILURE_RKF45_REJECTION_LIMIT) {{
       printf("RKF45 reached its consecutive-rejection limit.\n");
+      break;
+    }} else if (*status == FAILURE_GENERIC) {{
+      printf("RKF45 could not take a retry step within the numerical time window.\n");
       break;
     }} else if (*status == FAILURE_SPATIAL_INTERPOLATION ||
                *status == FAILURE_TEMPORAL_INTERPOLATION) {{
@@ -1796,14 +1814,26 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
   // 6. OPTIONAL TERMINAL NORMALIZATION CHECK
   //==========================================
   if (commondata.perform_normalization_check) {{
-#if NUMERICAL_INTERPOLATION_HERMITE
     const double *terminal_state = terminal_result.found ? terminal_result.state : f;
     const double terminal_coordinate_time = terminal_result.found
         ? terminal_result.coordinate_time : {coordinate_time_expression};
+#if NUMERICAL_INTERPOLATION_HERMITE
     const int terminal_slot_index = {"initial_slot_index" if fast_light else "slot_get_index(&tsm, fmax(terminal_coordinate_time, commondata.slot_manager_t_min))"};
 #else
-    const double *terminal_state = f;
-    const double terminal_coordinate_time = {coordinate_time_expression};
+    if (terminal_result.found) {{
+      const int candidate_number = terminal_result.selected_candidate_number;
+      const photon_plane_crossing_candidate_t *candidate =
+          candidate_number == 1 ? &plane_candidates.terminal_candidate_1 :
+          candidate_number == 2 ? &plane_candidates.terminal_candidate_2 :
+                                  &plane_candidates.terminal_candidate_3;
+      const NumericalMaskSelection selection = numerical_crossing_mask_selection(
+          &commondata, &numerical_params, &numerical_window, candidate);
+      accepted_spatial_center = selection.spatial_center;
+      accepted_temporal_center = selection.temporal_center;
+      accepted_mask_phi_plane = selection.phi_plane;
+      accepted_mask_sampling_time = selection.sampling_time;
+      accepted_mask_selection_available = true;
+    }} // END IF: use crossing stencil
     const int terminal_slot_index = {terminal_geometry_slot_index};
 #endif
     if (terminal_slot_index < 0) {{
@@ -1845,7 +1875,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
         // A separate status prevents this optional diagnostic from replacing
         // the physical termination status established by the evolution.
         termination_type_t terminal_interpolation_status = ACTIVE;
-        NUMERICAL_INTERPOLATION_CALL(NUMERICAL_INTERPOLATOR,
+        NUMERICAL_INTERPOLATOR(
             &commondata,
             &numerical_params,
             &spatial_context,
@@ -1925,6 +1955,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
         cfunc_type=cfunc_type,
         name=name,
         params=params,
+        prefunc=numerical_crossing_mask_selection_code(normalized_eom, fast_light),
         body=body,
     )
 

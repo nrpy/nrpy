@@ -31,35 +31,6 @@ HorizonRow = Tuple[int, Tuple[float, float, float]]
 SliceTimes = List[Tuple[int, float]]
 
 
-def _spacetime_times(path: Path, raw_directory: Path) -> SliceTimes:
-    """
-    Read output indices and times without loading metric arrays.
-
-    :param path: Combined spacetime filename.
-    :param raw_directory: Directory of the corresponding uncombined slices.
-    :return: Output indices and times in strictly increasing time order.
-    :raises ValueError: If the slice table or times are invalid.
-    """
-    result: SliceTimes = []
-    if path.is_file():
-        result = spacetime.read_combined_slice_times(path)
-    else:
-        for source in raw_directory.glob("raytracing_data_t????????.bin"):
-            info = spacetime.parse_input_slice_file(source)
-            result.append((info.output_index, info.simulation_time))
-        result.sort(key=lambda entry: entry[1])
-    if (
-        not result
-        or len({index for index, _ in result}) != len(result)
-        or any(not math.isfinite(time) for _, time in result)
-        or any(a[1] >= b[1] for a, b in zip(result, result[1:]))
-    ):
-        raise ValueError(
-            f"{path}: missing slices or invalid spacetime times or output indices"
-        )
-    return result
-
-
 def _read_track(path: Path) -> Dict[str, HorizonRow]:
     r"""
     Read iterations and centroids keyed by the written diagnostic time.
@@ -239,13 +210,31 @@ def combine(
     destination = output_dir / f"{stems.pop()}_apparent_horizons.bin"
     if destination.exists() and not force:
         raise FileExistsError(f"{destination} exists. Use --force to overwrite.")
-    tables = [
-        _spacetime_times(
-            project_dir.parent / "raytracing_data" / filename,
-            project_dir / "raytracing_slices" / mode,
-        )
-        for mode, filename in datasets.items()
-    ]
+    tables: List[SliceTimes] = []
+    for mode, filename in datasets.items():
+        path = project_dir.parent / "raytracing_data" / filename
+        if path.is_file():
+            table = spacetime.read_combined_slice_times(path)
+        else:
+            raw_directory = project_dir / "raytracing_slices" / mode
+            table = [
+                (info.output_index, info.simulation_time)
+                for info in (
+                    spacetime.parse_input_slice_file(source)
+                    for source in raw_directory.glob("raytracing_data_t????????.bin")
+                )
+            ]
+            table.sort(key=lambda entry: entry[1])
+        if (
+            not table
+            or len({index for index, _ in table}) != len(table)
+            or any(not math.isfinite(time) for _, time in table)
+            or any(a[1] >= b[1] for a, b in zip(table, table[1:]))
+        ):
+            raise ValueError(
+                f"{path}: missing slices or invalid spacetime times or output indices"
+            )
+        tables.append(table)
     times = tables[0]
     if any(table != times for table in tables[1:]):
         raise ValueError(f"{project_dir}: spacetime modes have different slice tables")

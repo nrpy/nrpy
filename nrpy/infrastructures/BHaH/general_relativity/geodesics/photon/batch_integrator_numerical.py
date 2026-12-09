@@ -50,6 +50,7 @@ Author: Dalton J. Moone
 
 import nrpy.c_function as cfc
 import nrpy.params as par
+from nrpy.infrastructures.BHaH import BHaH_defines_h as Bdefines_h
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.geodesic_codegen import (
     photon_batch_progress_helpers,
     register_geodesic_escape_radius,
@@ -58,6 +59,7 @@ from nrpy.infrastructures.BHaH.general_relativity.geodesics.interpolation.time_w
     register_numerical_photon_parameters,
 )
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.find_plane_crossings_brent import (
+    numerical_crossing_mask_selection_code,
     register_plane_crossing_candidates,
     register_plane_crossing_writer,
 )
@@ -353,6 +355,16 @@ def batch_integrator_numerical(
         ", const char *restrict puncture_bin_path"
         f"{angular_momentum_param}"
     )
+    if cuda_hermite:
+        Bdefines_h.register_BHaH_defines(
+            "time_window_manager_numerical_cuda_workspace",
+            """
+typedef struct NumericalCudaWorkspace NumericalCudaWorkspace;
+void numerical_cuda_free(NumericalCudaWorkspace *cuda);
+""",
+        )
+        params += ", NumericalCudaWorkspace **cuda_workspace"
+        desc += "\n    @param[in,out] cuda_workspace Persistent CUDA state across image tiles."
 
     register_plane_crossing_writer()
 
@@ -414,23 +426,23 @@ def batch_integrator_numerical(
         "commondata->perform_synthetic_slice_check ? chunk_buffer : NULL, "
         "commondata->perform_synthetic_slice_check ? synthetic_slice_usage_by_photon : NULL, "
     )
+    interpolation_stencil_args = (
+        "NUMERICAL_LAGRANGE_ARGUMENTS(d_spatial_stencil_center_i0, "
+        "d_spatial_stencil_center_i2, d_temporal_stencil_center, "
+        "d_spatial_mask, d_has_excluded_nodes) "
+    )
     interpolation_integration_param_args = (
-        "d_spatial_stencil_center_i0, "
-        "d_spatial_stencil_center_i2, "
-        "d_temporal_stencil_center, "
-        "d_spatial_mask, d_has_excluded_nodes, "
+        interpolation_stencil_args
         + ("d_integration_param_bundle, d_h, stage," if normalized_eom else "")
         + interpolation_synthetic_usage_args
     )
     interpolation_initial_integration_param_args = (
-        "NULL, NULL, NULL, NULL, NULL, "
+        "NUMERICAL_LAGRANGE_ARGUMENTS(NULL, NULL, NULL, NULL, NULL) "
         + ("d_integration_param_bundle, d_h, 1," if normalized_eom else "")
         + "NULL, NULL, "
     )
     interpolation_terminal_integration_param_args = (
-        "d_spatial_stencil_center_i0, d_spatial_stencil_center_i2, "
-        "d_temporal_stencil_center, d_spatial_mask, "
-        "d_has_excluded_nodes, "
+        interpolation_stencil_args
         + ("d_integration_param_bundle, d_h, 1," if normalized_eom else "")
         + "NULL, NULL, "
     )
@@ -523,14 +535,14 @@ def batch_integrator_numerical(
     uint64_t *d_temporal_stencil_center;
     unsigned char *d_spatial_mask;
     bool *d_has_excluded_nodes;
-    batch_spatial_mask_selection_struct *d_mask_selection;
-    batch_spatial_mask_selection_struct *accepted_mask_selection = NULL;
+    NumericalMaskSelection *d_mask_selection;
+    NumericalMaskSelection *accepted_mask_selection = NULL;
 """
     spatial_center_allocations = f"""
         {malloc_device}(d_spatial_stencil_center_i0, sizeof(int) * bundle_stride); // Allocate native dimension-0 trial centers.
         {malloc_device}(d_spatial_stencil_center_i2, sizeof(int) * bundle_stride); // Allocate native dimension-2 trial centers.
         {malloc_device}(d_temporal_stencil_center, sizeof(uint64_t) * bundle_stride); // Allocate retained temporal centers.
-        {malloc_device}(d_mask_selection, sizeof(batch_spatial_mask_selection_struct) * bundle_stride);
+        {malloc_device}(d_mask_selection, sizeof(NumericalMaskSelection) * bundle_stride);
         {malloc_device}(d_has_excluded_nodes, sizeof(bool) * bundle_stride);
         if (d_mask_selection == NULL || d_has_excluded_nodes == NULL) {{
             fprintf(stderr, "ERROR: could not allocate photon spatial-mask selections.\\n");
@@ -595,7 +607,7 @@ def batch_integrator_numerical(
                 d_temporal_stencil_center[stencil_i] =
                     time_window_manager_numerical_nearest_selected_slice_for_time(
                         &numerical_window, @MIDPOINT@);
-                batch_spatial_mask_selection_struct *selection =
+                NumericalMaskSelection *selection =
                     &d_mask_selection[stencil_i];
                 selection->spatial_center.i0 = d_spatial_stencil_center_i0[stencil_i];
                 selection->spatial_center.i2 = d_spatial_stencil_center_i2[stencil_i];
@@ -723,25 +735,21 @@ def batch_integrator_numerical(
             // Direct-EOM diagnostic refresh: evaluate g4DD at the finalized
             // state while reusing the exact spatial centers selected for this
             // RK trial and every substep.
-            NUMERICAL_INTERPOLATION_CALL(NUMERICAL_INTERPOLATOR,
+            NUMERICAL_INTERPOLATOR(
                 commondata,
                 &numerical_params,
                 &spatial_context,
                 &numerical_window,
                 d_f_bundle,
                     d_status,
-                    d_spatial_stencil_center_i0,
-                    d_spatial_stencil_center_i2,
-                    d_temporal_stencil_center,
-                    d_spatial_mask,
-                    d_has_excluded_nodes,
+                    @STENCIL_ARGUMENTS@
                     NULL,
                     NULL,
                     d_metric_bundle,
                 NULL,
                 chunk_size,
                 bundle_stride);
-"""
+""".replace("@STENCIL_ARGUMENTS@", interpolation_stencil_args)
         if not normalized_eom
         else ""
     )
@@ -888,7 +896,7 @@ def batch_integrator_numerical(
 {NON_TERMINAL_MASK_SETUP}
 #endif
 
-                    NUMERICAL_INTERPOLATION_CALL(NUMERICAL_INTERPOLATOR,
+                    NUMERICAL_INTERPOLATOR(
                         commondata,
                         &numerical_params,
                         &spatial_context,
@@ -1091,7 +1099,7 @@ def batch_integrator_numerical(
                         candidate_number == 2 ? &candidates->terminal_candidate_2 :
                                                 &candidates->terminal_candidate_3;
                     accepted_mask_selection[diagnostic_ray] =
-                        batch_numerical_mask_selection(
+                        numerical_crossing_mask_selection(
                             commondata, &numerical_params, &numerical_window, candidate);
                 } // END IF: use refined crossing selection
 #endif
@@ -1129,7 +1137,7 @@ def batch_integrator_numerical(
                         diagnostic_tsm.slot_counts[diagnostic_slot_idx];
 {TERMINAL_SKIP_COUNT}
                     continue;
-                }
+                } // END IF: terminal time window unavailable
 
                 while (diagnostic_tsm.slot_counts[diagnostic_slot_idx] > 0) {
                     const long int chunk_size = NRPYMIN(
@@ -1153,8 +1161,8 @@ def batch_integrator_numerical(
                                     ? terminal_crossing_results[master_idx].state[diagnostic_k]
                                     : all_photons_host.f[
                                         diagnostic_k * num_rays + master_idx];
-                        }
-                    }
+                        } // END LOOP: gather photon state
+                    } // END LOOP: gather state components
 
                     for (long int diagnostic_i = 0;
                          diagnostic_i < chunk_size;
@@ -1162,13 +1170,13 @@ def batch_integrator_numerical(
                         // Diagnostic interpolation failures do not replace the
                         // photon's physical termination status.
                         d_status[diagnostic_i] = ACTIVE;
-                    }
+                    } // END LOOP: initialize diagnostic statuses
 {TERMINAL_INTEGRATION_PARAM_SETUP}
 #if !NUMERICAL_INTERPOLATION_HERMITE
 {TERMINAL_MASK_SETUP}
 #endif
 
-                    NUMERICAL_INTERPOLATION_CALL(NUMERICAL_INTERPOLATOR,
+                    NUMERICAL_INTERPOLATOR(
                         commondata,
                         &numerical_params,
                         &spatial_context,
@@ -1188,7 +1196,7 @@ def batch_integrator_numerical(
                             d_norm_bundle,
                             chunk_size, bundle_stride,
                             0);
-                    }
+                    } // END IF: evaluate null residuals
 {TERMINAL_ANGULAR_MOMENTUM_KERNEL_CALL}
                     for (long int diagnostic_i = 0;
                          diagnostic_i < chunk_size;
@@ -1201,7 +1209,7 @@ def batch_integrator_numerical(
                                 FAILURE_TEMPORAL_INTERPOLATION) {
 {TERMINAL_SKIP_ONE}
                             continue;
-                        }
+                        } // END IF: terminal geometry unavailable
                         if (commondata->perform_normalization_check) {
                             const double current_norm_err =
                                 {NORMALIZATION_ERROR_EXPR};
@@ -1224,8 +1232,8 @@ def batch_integrator_numerical(
                                     max_err_norm_excluding_failures =
                                         current_norm_err;
                                     worst_ray_norm_excluding_failures = master_idx;
-                                }
-                            }
+                                } // END IF: update filtered maximum
+                            } // END ELSE: record finite residual
                         } // END IF: evaluate terminal normalization
 {TERMINAL_ANGULAR_MOMENTUM_EVALUATION}
                     } // END LOOP: evaluate terminal diagnostics in chunk
@@ -1249,7 +1257,7 @@ def batch_integrator_numerical(
                 printf(
                     "  Skipped terminal normalization diagnostics: %ld\n",
                     normalization_skipped_count);
-            }
+            } // END IF: report null residuals
 {TERMINAL_ANGULAR_MOMENTUM_REPORT}
         } // END IF: evaluate enabled terminal photon diagnostics
 """
@@ -1323,7 +1331,7 @@ def batch_integrator_numerical(
                         "ERROR: Could not open synthetic slice-use file '%s' for writing.\n",
                         synthetic_slice_usage_bin_path);
                 exit(1);
-            }
+            } // END IF: slice-use output unavailable
             for (long int photon_index = 0; photon_index < num_rays; ++photon_index) {
                 const uint64_t serialized_photon_index = (uint64_t)photon_index;
                 const uint8_t used_lower_endpoint =
@@ -1352,14 +1360,14 @@ def batch_integrator_numerical(
                             synthetic_slice_usage_bin_path);
                     fclose(synthetic_slice_usage_file);
                     exit(1);
-                }
-            }
+                } // END IF: slice-use record write failed
+            } // END LOOP: write slice-use records
             if (fclose(synthetic_slice_usage_file) != 0) {
                 fprintf(stderr,
                         "ERROR: Could not close synthetic slice-use file '%s'.\n",
                         synthetic_slice_usage_bin_path);
                 exit(1);
-            }
+            } // END IF: slice-use file close failed
         } // END IF: write temporal stencil use
 """
     angular_momentum_cleanup = (
@@ -1392,7 +1400,7 @@ def batch_integrator_numerical(
         return r"""
                     for (long int mask_i = 0; mask_i < chunk_size; ++mask_i) {
                         const long int master_idx = chunk_buffer[mask_i];
-                        const batch_spatial_mask_selection_struct selection = @SELECTION@;
+                        const NumericalMaskSelection selection = @SELECTION@;
                         d_spatial_stencil_center_i0[mask_i] = selection.spatial_center.i0;
                         d_spatial_stencil_center_i2[mask_i] = selection.spatial_center.i2;
                         d_temporal_stencil_center[mask_i] = selection.temporal_center;
@@ -1412,7 +1420,7 @@ def batch_integrator_numerical(
     non_terminal_normalization_block = non_terminal_normalization_block.replace(
         "{NON_TERMINAL_MASK_SETUP}",
         _diagnostic_mask_setup(
-            "batch_numerical_mask_selection(commondata, &numerical_params, "
+            "numerical_crossing_mask_selection(commondata, &numerical_params, "
             "&numerical_window, &plane_crossing_candidates[master_idx].non_terminal_candidate)"
         ),
     )
@@ -1423,72 +1431,8 @@ def batch_integrator_numerical(
     mask_diagnostic_condition = "commondata->perform_normalization_check"
     if axisymmetric_about_z:
         mask_diagnostic_condition += " || commondata->perform_Lz_check"
-    mask_selection_helpers = r"""
-#if !NUMERICAL_INTERPOLATION_HERMITE
-typedef struct {
-    NumericalSpatialStencilCenter spatial_center;
-    uint64_t temporal_center;
-    int phi_plane;
-    double sampling_time;
-} batch_spatial_mask_selection_struct;
-
-/**
- * Select mask nodes at the validated observer or a refined crossing anchor.
- *
- * @param[in] commondata Photon evolution and interpolation parameters.
- * @param[in] numerical_params Numerical spatial grid parameters.
- * @param[in] numerical_window Retained numerical slice times.
- * @param[in] candidate Saved crossing anchor, or NULL for the observer.
- * @return Spatial center, temporal center, azimuthal plane, and sampling time.
- *
- * @pre Observer interpolation or crossing refinement has validated the anchor.
- */
-static batch_spatial_mask_selection_struct batch_numerical_mask_selection(
-    const commondata_struct *commondata, const params_struct *numerical_params,
-    const NumericalTimeWindowManager *numerical_window,
-    const photon_plane_crossing_candidate_t *candidate) {
-    const REAL cartesian[3] = {
-        candidate == NULL ? commondata->observer_x : candidate->state_before[1],
-        candidate == NULL ? commondata->observer_y : candidate->state_before[2],
-        candidate == NULL ? commondata->observer_z : candidate->state_before[3]};
-    REAL native[3];
-    int automatic_center[3], selected_center[3];
-    (void)time_window_manager_numerical_resolve_spatial_target_and_stencil(
-        numerical_params, cartesian, NULL, native, automatic_center, selected_center);
-    const double sampling_time = candidate == NULL ? commondata->t_start : @ANCHOR_TIME@;
-    const double midpoint = candidate == NULL ? commondata->t_start : @CROSSING_MIDPOINT@;
-    const batch_spatial_mask_selection_struct selection = {
-        {selected_center[0], selected_center[2]},
-        time_window_manager_numerical_nearest_selected_slice_for_time(
-            numerical_window, midpoint),
-        native[1] < 0.0 || native[1] >= 3.14159265358979323846 - 1.0e-12 ? 0 : 1,
-        sampling_time};
-    return selection;
-} // END FUNCTION: batch_numerical_mask_selection
-#endif
-""".replace(
-        "@ANCHOR_TIME@",
-        (
-            "commondata->t_start"
-            if fast_light
-            else (
-                "candidate->parameter_before"
-                if normalized_eom
-                else "candidate->state_before[0]"
-            )
-        ),
-    ).replace(
-        "@CROSSING_MIDPOINT@",
-        (
-            "commondata->t_start"
-            if fast_light
-            else (
-                "0.5 * (candidate->parameter_before + candidate->parameter_after)"
-                if normalized_eom
-                else "candidate->state_before[0] + 0.5 * "
-                "(candidate->parameter_after - candidate->parameter_before) * candidate->state_before[4]"
-            )
-        ),
+    mask_selection_helpers = numerical_crossing_mask_selection_code(
+        normalized_eom, fast_light
     )
 
     puncture_helpers = puncture_diagnostics()
@@ -1575,7 +1519,6 @@ static batch_spatial_mask_selection_struct batch_numerical_mask_selection(
     // Each CUDA stream owns one chunk. The host workspace holds both chunks for error control.
     const long int cuda_capacity = NRPYMIN(2048L, 1 + (num_rays - 1) / 2);
     const long int bundle_stride = NRPYMIN(2 * cuda_capacity, num_rays);
-    NumericalCudaWorkspace cuda_workspace = {{0}};
 #else
     const long int bundle_stride = NRPYMIN((long int)BUNDLE_CAPACITY, num_rays);
 #endif
@@ -1748,7 +1691,7 @@ static batch_spatial_mask_selection_struct batch_numerical_mask_selection(
     numerical_window.prepare_spatial_outlier_flags = spatial_mask_width > 1;
 #endif
 
-    azimuthal_symmetry_spatial_lagrange_context_struct spatial_context;
+    NumericalSpatialContext spatial_context;
     spatial_context.stored_phi_samples[0] =
         numerical_params.xxmin{phi_dim} + 0.5 * numerical_params.dxx{phi_dim};
     spatial_context.stored_phi_samples[1] =
@@ -1812,7 +1755,7 @@ static batch_spatial_mask_selection_struct batch_numerical_mask_selection(
     // Observer interpolation uses a temporary status because failure here
     // prevents every ray in the batch from being initialized.
     termination_type_t observer_interpolation_status = ACTIVE;
-    NUMERICAL_INTERPOLATION_CALL(NUMERICAL_INTERPOLATOR,
+    NUMERICAL_INTERPOLATOR(
         commondata,
         &numerical_params,
         &spatial_context,
@@ -1854,8 +1797,8 @@ static batch_spatial_mask_selection_struct batch_numerical_mask_selection(
             fprintf(stderr, "ERROR: could not allocate accepted photon stencil selections.\n");
             exit(EXIT_FAILURE);
         }} // END IF: accepted selection allocation failed
-        const batch_spatial_mask_selection_struct observer_selection =
-            batch_numerical_mask_selection(
+        const NumericalMaskSelection observer_selection =
+            numerical_crossing_mask_selection(
                 commondata, &numerical_params, &numerical_window, NULL);
         for (long int ray = 0; ray < num_rays; ++ray) {{
             accepted_mask_selection[ray] = observer_selection;
@@ -2010,8 +1953,15 @@ static batch_spatial_mask_selection_struct batch_numerical_mask_selection(
     //==========================================
     // Integer tracking the global number of active photon trajectories to allow early loop termination.
 #if NUMERICAL_CUDA_HERMITE
-    numerical_cuda_initialize(&cuda_workspace, &numerical_window, commondata, &numerical_params,
-        cuda_capacity, {"metric_gradient_tolerances_active" if enable_metric_gradient_tolerances else "false"});
+    if (*cuda_workspace == NULL) {{
+        *cuda_workspace = (NumericalCudaWorkspace *)calloc(1, sizeof(**cuda_workspace));
+        if (*cuda_workspace == NULL) {{
+            fprintf(stderr, "ERROR: could not allocate CUDA photon workspace.\n");
+            exit(EXIT_FAILURE);
+        }} // END IF: CUDA workspace allocation failed
+        numerical_cuda_initialize(*cuda_workspace, &numerical_window, commondata, &numerical_params,
+            cuda_capacity, {"metric_gradient_tolerances_active" if enable_metric_gradient_tolerances else "false"});
+    }} // END IF: initialize CUDA workspace
 #endif
 
     // Outer loop iterator for the physical time bins.
@@ -2035,7 +1985,7 @@ static batch_spatial_mask_selection_struct batch_numerical_mask_selection(
                 exit(1);
             }} // END IF: slot time window mapping failed
 #if NUMERICAL_CUDA_HERMITE
-            numerical_cuda_map_window(&cuda_workspace, &numerical_window);
+            numerical_cuda_map_window(*cuda_workspace, &numerical_window);
 #endif
         }} // END IF: slot_idx still contained active photons
 
@@ -2070,20 +2020,20 @@ static batch_spatial_mask_selection_struct batch_numerical_mask_selection(
 #if !NUMERICAL_CUDA_HERMITE
                 memcpy(d_f_temp_bundle + offset, d_f_bundle + offset, sizeof(double) * chunk_size);
 #endif
-            }} // END LOOP: save the RKF45 anchor and first stage
+            }} // END LOOP: save RKF45 anchor and first
 #if !NUMERICAL_INTERPOLATION_HERMITE
 {trial_spatial_center_setup}
 #endif
 
 #if NUMERICAL_CUDA_HERMITE
-            numerical_cuda_stage_attempts(&cuda_workspace, &spatial_context, chunk_size, bundle_stride,
+            numerical_cuda_stage_attempts(*cuda_workspace, &spatial_context, chunk_size, bundle_stride,
                 chunk_buffer, d_f_start_bundle, d_h, d_integration_param_bundle, d_status,
                 d_k_bundle, {"d_trial_gradient_max" if enable_metric_gradient_tolerances else "NULL"},
                 synthetic_slice_usage_by_photon);
 #else
             for (int stage = 1; stage <= 6; ++stage) {{  // Loop iterator $stage$ executing the 6 discrete stages of the RKF45 Runge-Kutta numerical solver.
                 // Interpolate the metric and RHS geometry for the active chunk.
-                NUMERICAL_INTERPOLATION_CALL(NUMERICAL_INTERPOLATOR,
+                NUMERICAL_INTERPOLATOR(
                     commondata,
                     &numerical_params,
                     &spatial_context,
@@ -2128,6 +2078,8 @@ static batch_spatial_mask_selection_struct batch_numerical_mask_selection(
 
             for (int fin_i = 0; fin_i < chunk_size; ++fin_i) {{
                 long int m_idx = chunk_buffer[fin_i];
+                if (d_status[fin_i] == ACTIVE && d_h[fin_i] == 0.0)
+                    d_status[fin_i] = FAILURE_GENERIC;
                 all_photons_host.h[m_idx] = d_h[fin_i]; // Unpacks the synchronized step size $h$ into the global Host matrix.
                 all_photons_host.status[m_idx] = d_status[fin_i]; // Unpacks the synchronized trajectory status into the global Host matrix.
                 all_photons_host.rejection_retries[m_idx] = d_retries[fin_i]; // Unpacks the synchronized rejection count into the global Host matrix.
@@ -2169,7 +2121,7 @@ static batch_spatial_mask_selection_struct batch_numerical_mask_selection(
 
             report_photon_batch_progress(&progress, num_rays, total_active_photons,
                 slot_idx, slot_lower_time(&tsm, slot_idx), chunk_size, d_status, trial_status);
-        }} // END WHILE: process photon chunks in this time slot
+        }} // END WHILE: evolve photon chunks
 
      }} // END LOOP: for slot_idx down to 0
 
@@ -2237,6 +2189,7 @@ static batch_spatial_mask_selection_struct batch_numerical_mask_selection(
 {synthetic_slice_usage_output}
 
         write_puncture_diagnostics(photon_horizons, num_rays, puncture_bin_path);
+        free(photon_horizons);
 
         apparent_horizons_close(&horizons);
 
@@ -2292,9 +2245,6 @@ static batch_spatial_mask_selection_struct batch_numerical_mask_selection(
         {free_pinned}(accepted_mask_selection);
 #endif
 
-#if NUMERICAL_CUDA_HERMITE
-        numerical_cuda_free(&cuda_workspace);
-#endif
         // Release the active numerical spacetime window before the slot lattice is destroyed.
         time_window_manager_numerical_free(&numerical_window);
 
@@ -2304,6 +2254,8 @@ static batch_spatial_mask_selection_struct batch_numerical_mask_selection(
 
     trial_helpers = (
         numerical_rkf45_cuda_helpers(normalized_eom)
+        + "#define NUMERICAL_TRIAL_ALLOC(ptr, bytes) BHAH_MALLOC_PINNED(ptr, bytes)\n"
+        "#define NUMERICAL_TRIAL_FREE(ptr) BHAH_FREE_PINNED(ptr)\n"
         if cuda_hermite
         else "#define NUMERICAL_TRIAL_ALLOC(ptr, bytes) BHAH_MALLOC(ptr, bytes)\n"
         "#define NUMERICAL_TRIAL_FREE(ptr) BHAH_FREE(ptr)\n"

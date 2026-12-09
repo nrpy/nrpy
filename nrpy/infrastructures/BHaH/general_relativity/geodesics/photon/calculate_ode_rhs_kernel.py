@@ -26,6 +26,9 @@ import nrpy.params as par
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.numerical_rkf45_cuda import (
     register_numerical_cuda_stage,
 )
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.rkf45_stage_update import (
+    RKF45_STAGE_TIME_FRACTIONS,
+)
 
 
 def calculate_ode_rhs_kernel(
@@ -107,32 +110,12 @@ def calculate_ode_rhs_kernel(
         }
         coordinate_time_preamble = r"""
     // Coordinate time is the independent integration parameter in normalized evolution.
-    double rkf45_stage_time_fraction = 0.0;
-    switch (stage) {
-      case 1:
-        rkf45_stage_time_fraction = 0.0;
-        break;
-      case 2:
-        rkf45_stage_time_fraction = 1.0 / 4.0;
-        break;
-      case 3:
-        rkf45_stage_time_fraction = 3.0 / 8.0;
-        break;
-      case 4:
-        rkf45_stage_time_fraction = 12.0 / 13.0;
-        break;
-      case 5:
-        rkf45_stage_time_fraction = 1.0;
-        break;
-      case 6:
-        rkf45_stage_time_fraction = 1.0 / 2.0;
-        break;
-      default:
-        break;
-    } // END SWITCH: select RKF45 stage fraction
+    const double rkf45_stage_time_fractions[] = @RKF45_STAGE_TIME_FRACTIONS@;
+    const double rkf45_stage_time_fraction =
+        stage >= 1 && stage <= 6 ? rkf45_stage_time_fractions[stage-1] : 0.0;
     const double t = d_integration_param_bundle[i] +
                      rkf45_stage_time_fraction * d_h[i];
-    """
+    """.replace("@RKF45_STAGE_TIME_FRACTIONS@", RKF45_STAGE_TIME_FRACTIONS)
     else:
         integration_parameter_args = {}
         coordinate_time_preamble = ""
@@ -334,7 +317,24 @@ def calculate_ode_rhs_kernel(
 
     if numerical_cuda:
         register_numerical_cuda_stage(
-            "calculate_ode_rhs_kernel_numerical_cuda", arg_dict_cuda, core_math
+            "calculate_ode_rhs_kernel_numerical_cuda",
+            arg_dict_cuda,
+            core_math,
+            """Evaluate the photon geodesic equations at one RKF45 stage.
+@param[in] d_f_temp_bundle Intermediate photon state.
+@param[in] d_rhs_geometry_bundle Interpolated metric derivatives or Christoffels.
+@param[in] d_metric_bundle Interpolated Cartesian metric.
+@param[out] d_k_bundle RKF45 stage derivatives.
+@param stage Current RKF45 stage.
+@param chunk_size Number of photons.
+@param bundle_stride Distance between state components.
+"""
+            + (
+                "@param[in] d_integration_param_bundle Coordinate times at the start of the attempt.\n"
+                "@param[in] d_h Per-photon step sizes.\n"
+                if normalized_eom
+                else ""
+            ),
         )
 
     kernel_body = f"{loop_preamble}\n{core_math}\n{loop_postamble}"

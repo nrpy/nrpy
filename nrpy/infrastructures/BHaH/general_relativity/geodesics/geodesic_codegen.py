@@ -1,8 +1,16 @@
-"""Common code generation for geodesic parameters, kernels, and progress."""
+"""
+Common code generation for geodesic parameters, kernels, and progress.
 
-from typing import Dict
+Author: Dalton J. Moone
+        daltonmoone **at** gmail **dot** com
+"""
+
+from typing import Dict, List, Tuple
+
+import sympy as sp
 
 import nrpy.params as par
+from nrpy.equations.general_relativity.geodesics.geodesics import GeodesicEquations
 
 
 def register_geodesic_escape_radius() -> None:
@@ -13,13 +21,45 @@ def register_geodesic_escape_radius() -> None:
         )
 
 
-def geodesic_openmp_defines() -> Dict[str, str]:
+def numerical_photon_equations(
+    normalized_eom: bool, rhs_uses_metric_derivatives: bool
+) -> Tuple[List[sp.Symbol], List[sp.Expr], sp.Expr]:
+    """
+    Select the coordinate symbols, photon geodesic RHS, and null constraint.
+
+    :param normalized_eom: Whether coordinate time is the integration parameter.
+    :param rhs_uses_metric_derivatives: Whether the right-hand side receives metric derivatives.
+    :return: Coordinate symbols, nine geodesic derivatives, and the null constraint.
+    """
+    coordinate_symbols = list(sp.symbols("t x y z", real=True))
+    if rhs_uses_metric_derivatives:
+        geodesic_rhs = (
+            GeodesicEquations.geodesic_eom_rhs_photon_normalized()
+            if normalized_eom
+            else GeodesicEquations.geodesic_eom_rhs_photon()
+        )
+    else:
+        geodesic_rhs = (
+            GeodesicEquations.geodesic_eom_rhs_photon_normalized_christoffel()
+            if normalized_eom
+            else GeodesicEquations.geodesic_eom_rhs_photon_christoffel()
+        )
+    normalization_constraint_expr = (
+        GeodesicEquations.normalization_constraint_photon_normalized()
+        if normalized_eom
+        else GeodesicEquations.normalization_constraint()
+    )
+    return coordinate_symbols, geodesic_rhs, normalization_constraint_expr
+
+
+def geodesic_openmp_defines(hybrid_cuda: bool = False) -> Dict[str, str]:
     """
     Return scalar OpenMP definitions for the generated geodesic kernels.
 
+    :param hybrid_cuda: Whether the project uses the standard CUDA allocation and synchronization macros.
     :return: C preprocessor definitions by macro name.
     """
-    return {
+    definitions = {
         "ReadCUDA(ptr)": "#define ReadCUDA(ptr) (*(ptr))\n",
         "WriteCUDA(ptr, val)": "#define WriteCUDA(ptr, val) (*(ptr) = (val))\n",
         "BHAH_MALLOC_DEVICE(a, sz)": (
@@ -46,6 +86,15 @@ def geodesic_openmp_defines() -> Dict[str, str]:
         ),
         "BHAH_DEVICE_SYNC()": "#define BHAH_DEVICE_SYNC() do {} while(0)\n",
     }
+
+    if hybrid_cuda:
+        for macro in (
+            "BHAH_MALLOC_DEVICE(a, sz)",
+            "BHAH_FREE_DEVICE(a)",
+            "BHAH_DEVICE_SYNC()",
+        ):
+            del definitions[macro]
+    return definitions
 
 
 def photon_batch_progress_helpers() -> str:

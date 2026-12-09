@@ -10,6 +10,7 @@ Author: Dalton J. Moone
 """
 
 import nrpy.params as par
+from nrpy.helpers.generic import copy_files
 from nrpy.infrastructures.BHaH import BHaH_defines_h as Bdefines_h
 
 
@@ -60,8 +61,18 @@ def puncture_diagnostics() -> str:
     """
 
 
-def register_apparent_horizons() -> None:
-    """Register the numerical horizon reader and shared containment calculation."""
+def register_apparent_horizons(project_dir: str) -> None:
+    """
+    Register the numerical horizon reader and shared containment calculation.
+
+    :param project_dir: Generated project directory for the angular interpolator.
+    """
+    copy_files(
+        package="nrpy.infrastructures.BHaH.interpolation",
+        filenames_list=["interpolation_lagrange_uniform_scalar.h"],
+        project_dir=project_dir,
+        subdirectory="interpolation",
+    )
     par.register_CodeParameter(
         "char[4096]",
         __name__,
@@ -329,7 +340,7 @@ def register_apparent_horizons() -> None:
                 const unsigned char *entry = horizons->bytes + AH_HEADER_BYTES + index * AH_SLICE_BYTES;
                 lower_offset = upper_offset = time_window_manager_numerical_load_u64(entry + 16 + 8*h);
                 surface_time = window->slice_times[index];
-            } // END IF: use the last saved surface for the frozen geometry
+            } // END IF: use last saved surface for
             if (!lower_offset || !upper_offset || surface_time < horizons->first_time[h] || surface_time > horizons->last_time[h]) {
                 missing = true;
                 continue;

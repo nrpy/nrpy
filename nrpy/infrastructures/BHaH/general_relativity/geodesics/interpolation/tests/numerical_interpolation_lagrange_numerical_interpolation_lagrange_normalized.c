@@ -46,7 +46,7 @@
  * @pre `numerical_window` must already map all slices needed by the active chunk.
  */
 void numerical_interpolation_lagrange(const commondata_struct *restrict commondata, const params_struct *restrict params,
-                                      const azimuthal_symmetry_spatial_lagrange_context_struct *restrict spatial_context,
+                                      const NumericalSpatialContext *restrict spatial_context,
                                       const NumericalTimeWindowManager *restrict numerical_window, const double *restrict d_f_bundle,
                                       termination_type_t *restrict d_status, const int *restrict d_spatial_stencil_center_i0,
                                       const int *restrict d_spatial_stencil_center_i2, const uint64_t *restrict d_temporal_stencil_center,
@@ -123,8 +123,8 @@ void numerical_interpolation_lagrange(const commondata_struct *restrict commonda
 
     const REAL integration_param = (REAL)d_integration_param_bundle[i];
     const REAL h = (REAL)d_h[i];
-    const REAL rkf45_stage_time_fraction =
-        (stage >= 1 && stage <= 6) ? (REAL[]){0.0, 1.0 / 4.0, 3.0 / 8.0, 12.0 / 13.0, 1.0, 1.0 / 2.0}[stage - 1] : NAN;
+    const double rkf45_stage_time_fractions[] = {0.0, 1.0 / 4.0, 3.0 / 8.0, 12.0 / 13.0, 1.0, 1.0 / 2.0};
+    const REAL rkf45_stage_time_fraction = (stage >= 1 && stage <= 6) ? rkf45_stage_time_fractions[stage - 1] : NAN;
     const REAL t = integration_param + rkf45_stage_time_fraction * h;
     const REAL x = (REAL)f_local[1];
     const REAL y = (REAL)f_local[2];

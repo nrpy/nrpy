@@ -25,6 +25,30 @@ import nrpy.params as par
 from nrpy.infrastructures.BHaH import BHaH_defines_h as Bdefines_h
 
 
+def register_numerical_interpolation_types() -> None:
+    """Register the azimuthal planes and frozen-time diagnostics for numerical interpolation."""
+    if "azimuthal_symmetry_interpolation_types" in par.glb_extras_dict.get(
+        "BHaH_defines", {}
+    ):
+        return
+    Bdefines_h.register_BHaH_defines(
+        "azimuthal_symmetry_interpolation_types",
+        r"""
+typedef struct {
+  double stored_phi_samples[2];
+} NumericalSpatialContext; // END STRUCT: NumericalSpatialContext
+
+// Record the first query at either frozen time endpoint.
+typedef struct {
+  bool used_lower_endpoint;
+  double lower_request_time;
+  bool used_upper_endpoint;
+  double upper_request_time;
+} synthetic_slice_usage_t; // END STRUCT: synthetic_slice_usage_t
+""",
+    )
+
+
 def register_numerical_photon_parameters(track_endpoint_queries: bool) -> None:
     """
     Register the spacetime file and numerical photon diagnostic parameters.
@@ -113,6 +137,15 @@ def time_window_manager_numerical(
     True
     >>> "NRPYRTSTACKMET1" in generated
     True
+    >>> time_window_manager_numerical(include_batch_startup_validation=True)
+    >>> startup = par.glb_extras_dict["BHaH_defines"]["time_window_manager_numerical_batch_startup"]
+    >>> "time_window_manager_numerical_validate_batch_startup_from_bin(" in startup
+    True
+    >>> time_window_manager_numerical(include_batch_startup_validation=True)
+    >>> time_window_manager_numerical(cuda_hermite=True)
+    Traceback (most recent call last):
+    ...
+    ValueError: time_window_manager_numerical was already registered for a different interpolation method, family, or CUDA mode.
     >>> par.glb_code_params_dict["numerical_spacetime_time_slice_stride"].defaultvalue
     1
     >>> par.glb_code_params_dict["numerical_spacetime_spatial_mask_threshold"].defaultvalue
@@ -149,12 +182,17 @@ def time_window_manager_numerical(
             expected_magic_marker not in existing_defines
             or f"#define NUMERICAL_INTERPOLATION_HERMITE {int(hermite)}"
             not in existing_defines
+            or f"#define NUMERICAL_CUDA_HERMITE {int(cuda_hermite)}"
+            not in existing_defines
         ):
             raise ValueError(
                 "time_window_manager_numerical was already registered for a "
-                "different interpolation method or family."
+                "different interpolation method, family, or CUDA mode."
             )
+        _register_batch_startup_validation(include_batch_startup_validation)
         return
+
+    register_numerical_interpolation_types()
 
     # Step 1: Register the runtime grid metadata fields this helper copies from
     # the combined numerical-spacetime container into params_struct.
@@ -386,28 +424,12 @@ def time_window_manager_numerical(
 #if NUMERICAL_INTERPOLATION_HERMITE
     #define NUMERICAL_INTERPOLATOR numerical_interpolation_hermite
     #define NUMERICAL_LAGRANGE_ARGUMENTS(...)
-    // Discard the five trial-stencil arguments in the shared integrator calls.
-    #define NUMERICAL_INTERPOLATION_CALL(interpolate, cd, p, sc, w, f, s, i, k, t, mask, excluded, ...) \
-      interpolate(cd, p, sc, w, f, s, __VA_ARGS__)
-
-    typedef struct {
-      double stored_phi_samples[2];
-    } azimuthal_symmetry_spatial_lagrange_context_struct;
-
-    typedef struct {
-      bool used_lower_endpoint;
-      double lower_request_time;
-      bool used_upper_endpoint;
-      double upper_request_time;
-    } synthetic_slice_usage_t;
-
     static inline bool valid_hermite_degree(int degree) {
       return degree == 3 || degree == 5 || degree == 7;
     } // END FUNCTION: valid_hermite_degree
 #else
     #define NUMERICAL_INTERPOLATOR numerical_interpolation_lagrange
     #define NUMERICAL_LAGRANGE_ARGUMENTS(...) __VA_ARGS__,
-    #define NUMERICAL_INTERPOLATION_CALL(interpolate, ...) interpolate(__VA_ARGS__)
 #endif
 
 // Numerical startup checks use the existing coordinate converter directly.
@@ -427,6 +449,21 @@ NUMERICAL_GEOMETRY_HD void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__Sinh
     int azimuthal_symmetry_spatial_lagrange_point_index_from_full_payload_indices(
         const params_struct *restrict params, const int i0_storage,
         const int i1_storage, const int i2_storage, uint64_t *restrict point_index);
+
+    /**
+     * Check the physical bounds of the translated SinhCylindricalv2n2 grid.
+     *
+     * @param[in] params Runtime grid parameters.
+     * @param[in] xCart Cartesian target coordinates.
+     * @return Whether the point lies within the radial and vertical bounds.
+     */
+    static inline NUMERICAL_GEOMETRY_HD bool time_window_manager_numerical_contains_cartesian_point(
+        const params_struct *restrict params, const REAL xCart[3]) {
+      const double x = (double)xCart[0] - params->Cart_originx;
+      const double y = (double)xCart[1] - params->Cart_originy;
+      const double z = (double)xCart[2] - params->Cart_originz;
+      return hypot(x, y) <= params->AMPLRHO && fabs(z) <= params->AMPLZ;
+    } // END FUNCTION: time_window_manager_numerical_contains_cartesian_point
 
     /**
      * Resolve one Cartesian target and its spatial interpolation centers.
@@ -450,11 +487,7 @@ NUMERICAL_GEOMETRY_HD void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__Sinh
           automatic_center_idx == NULL || selected_center_idx == NULL)
         return TIME_WINDOW_MANAGER_NUMERICAL_ERROR;
 
-      // The SinhCylindricalv2n2 inverse is defined only within the physical
-      // cylindrical grid. Negated comparisons also reject nonfinite targets.
-      const REAL rho_squared = xCart[0] * xCart[0] + xCart[1] * xCart[1];
-      if (!(rho_squared <= params->AMPLRHO * params->AMPLRHO) ||
-          !(fabs((double)xCart[2]) <= (double)params->AMPLZ))
+      if (!time_window_manager_numerical_contains_cartesian_point(params, xCart))
         return TIME_WINDOW_MANAGER_NUMERICAL_ERROR;
 
       Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__SinhCylindricalv2n2(
@@ -1150,6 +1183,9 @@ NUMERICAL_GEOMETRY_HD void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__Sinh
       ntwm->mapped_file_offset = 0ULL;
       ntwm->mapped_length_bytes = 0U;
       ntwm->mapped_base = NULL;
+#if NUMERICAL_CUDA_HERMITE
+      ntwm->device_slice_grids = NULL;
+#endif
     } // END FUNCTION: time_window_manager_numerical_set_inert
 
     /**
@@ -1290,16 +1326,12 @@ NUMERICAL_GEOMETRY_HD void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__Sinh
       // require a spatial Lagrange stencil check.
       const int interpolated_native_dims[2] = {0, 2};
       for (int probe_idx = 0; probe_idx < 4; probe_idx++) {
-        for (int dirn = 0; dirn < 3; dirn++) {
-          if (!isfinite((double)probe_points[probe_idx][dirn])) {
-            fprintf(stderr,
-                    "ERROR: numerical startup %s probe contains a nonfinite "
-                    "Cartesian coordinate. Set %s in the generated .par file.\n",
-                    probe_names[probe_idx],
-                    probe_idx == 0 ? observer_parameter_names : "r_escape");
-            return TIME_WINDOW_MANAGER_NUMERICAL_ERROR;
-          } // END IF: probe coordinate was nonfinite
-        } // END LOOP: for dirn over Cartesian probes
+        if (!time_window_manager_numerical_contains_cartesian_point(params, probe_points[probe_idx])) {
+          fprintf(stderr, "ERROR: numerical startup %s probe is outside the physical grid. Set %s in the generated .par file.\n",
+                  probe_names[probe_idx],
+                  probe_idx == 0 ? observer_parameter_names : "r_escape");
+          return TIME_WINDOW_MANAGER_NUMERICAL_ERROR;
+        } // END IF: probe outside physical grid
 
         REAL xx[3];
         int center_idx[3];
@@ -1338,7 +1370,7 @@ NUMERICAL_GEOMETRY_HD void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__Sinh
                     parameter_names);
             return TIME_WINDOW_MANAGER_NUMERICAL_ERROR;
           } // END IF: startup stencil outside logical grid
-        } // END LOOP: for interp_dim_idx over interpolated dimensions
+        } // END LOOP: interpolated dimensions
       } // END LOOP: for probe_idx over startup probes
 
       return TIME_WINDOW_MANAGER_NUMERICAL_SUCCESS;
@@ -1355,8 +1387,7 @@ NUMERICAL_GEOMETRY_HD void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__Sinh
      * @param[in] combined_path Path to the combined numerical .bin container.
      * @param[in,out] commondata Common runtime parameters; its
      * t_numerical_initial field is set from the first stored slice time.
-     * @param temporal_interp_half_width Centered temporal interpolation half-width n.
-     * @param[out] params Optional params_struct updated from the combined-file grid metadata.
+{temporal_half_width_doc}     * @param[out] params Optional params_struct updated from the combined-file grid metadata.
      * @return TIME_WINDOW_MANAGER_NUMERICAL_SUCCESS or TIME_WINDOW_MANAGER_NUMERICAL_ERROR.
      *
      * @note The backward-lookahead distance is read from
@@ -1366,8 +1397,7 @@ NUMERICAL_GEOMETRY_HD void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__Sinh
         NumericalTimeWindowManager *ntwm,
         const char *combined_path,
         commondata_struct *restrict commondata,
-        NUMERICAL_LAGRANGE_ARGUMENTS(const int temporal_interp_half_width)
-        params_struct *restrict params) {
+{temporal_half_width_param}        params_struct *restrict params) {
       unsigned char header_bytes[TIME_WINDOW_MANAGER_NUMERICAL_FIXED_HEADER_BYTES];
       static const unsigned char expected_magic[16] = "{combined_magic}";
       const uint64_t expected_point_record_bytes =
@@ -1422,7 +1452,7 @@ NUMERICAL_GEOMETRY_HD void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__Sinh
 
     #if NUMERICAL_INTERPOLATION_HERMITE
       const int temporal_degree = commondata->hermite_temporal_degree;
-      ntwm->temporal_interp_num_points = temporal_degree == 7 ? 9 : temporal_degree;
+      ntwm->temporal_interp_num_points = temporal_degree + 2;
     #else
       ntwm->temporal_interp_half_width = temporal_interp_half_width;
       ntwm->temporal_interp_num_points = 2 * temporal_interp_half_width + 1;
@@ -1562,14 +1592,14 @@ NUMERICAL_GEOMETRY_HD void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__Sinh
       } // END IF: ghost-zone or record metadata invalid
 
     #if NUMERICAL_INTERPOLATION_HERMITE
-      const uint64_t required_spatial_samples = commondata->hermite_spatial_degree == 7 ? 9 : 5;
+      const uint64_t required_spatial_samples = (uint64_t)(commondata->hermite_spatial_degree + 2);
       if (ntwm->nghosts == 0 || ntwm->Nxx_plus_2NGHOSTS[0] < required_spatial_samples ||
           ntwm->Nxx_plus_2NGHOSTS[2] < required_spatial_samples) {
         fprintf(stderr, "ERROR: spatial Hermite interpolation requires ghost zones and at least %llu samples in each of rho and z.\n",
                 (unsigned long long)required_spatial_samples);
         time_window_manager_numerical_free(ntwm);
         return TIME_WINDOW_MANAGER_NUMERICAL_ERROR;
-      } // END IF: grid cannot supply the requested Hermite intervals
+      } // END IF: grid cannot supply requested Hermite
     #else
       const int spatial_half_width =
           commondata->numerical_spacetime_spatial_interp_half_width;
@@ -1894,7 +1924,7 @@ NUMERICAL_GEOMETRY_HD void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__Sinh
     static inline NUMERICAL_GEOMETRY_HD const double *time_window_manager_numerical_grid_ptr(
         const NumericalTimeWindowManager *ntwm,
         const uint64_t slice_index) {
-#if NUMERICAL_CUDA_HERMITE
+#if NUMERICAL_CUDA_HERMITE && defined(__CUDA_ARCH__)
       if (ntwm != NULL && ntwm->device_slice_grids != NULL)
         return slice_index < ntwm->num_time_slices ? ntwm->device_slice_grids[slice_index] : NULL;
 #endif
@@ -2172,6 +2202,7 @@ NUMERICAL_GEOMETRY_HD void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__Sinh
       return TIME_WINDOW_MANAGER_NUMERICAL_SUCCESS;
     } // END FUNCTION: time_window_manager_numerical_stencil_for_center
 
+    #if !NUMERICAL_INTERPOLATION_HERMITE
     /**
      * Construct one spatial exclusion mask from the selected temporal slices.
      *
@@ -2186,7 +2217,6 @@ NUMERICAL_GEOMETRY_HD void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__Sinh
      * @param[out] has_excluded_nodes Whether any mask entry is one.
      * @return TIME_WINDOW_MANAGER_NUMERICAL_SUCCESS or TIME_WINDOW_MANAGER_NUMERICAL_ERROR.
      */
-    #if !NUMERICAL_INTERPOLATION_HERMITE
     static inline int time_window_manager_numerical_build_spatial_mask(
         const commondata_struct *restrict commondata,
         const params_struct *restrict params,
@@ -2302,12 +2332,37 @@ NUMERICAL_GEOMETRY_HD void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__Sinh
         .replace("{point_record_real_count}", str(point_record_real_count))
         .replace("{hermite}", str(int(hermite)))
         .replace("{cuda_hermite}", str(int(cuda_hermite)))
+        .replace(
+            "{temporal_half_width_param}",
+            "" if hermite else "        const int temporal_interp_half_width,\n",
+        )
+        .replace(
+            "{temporal_half_width_doc}",
+            (
+                ""
+                if hermite
+                else "     * @param temporal_interp_half_width Centered temporal interpolation half-width.\n"
+            ),
+        )
     )
     Bdefines_h.register_BHaH_defines(
         "time_window_manager_numerical",
         time_window_manager_numerical_c_code,
     )
-    if include_batch_startup_validation:
+    _register_batch_startup_validation(include_batch_startup_validation)
+
+
+def _register_batch_startup_validation(include_batch_startup_validation: bool) -> None:
+    """
+    Register the batch startup validator when requested.
+
+    :param include_batch_startup_validation: Whether to validate the batch observer and escape probes.
+    """
+    if (
+        include_batch_startup_validation
+        and "time_window_manager_numerical_batch_startup"
+        not in par.glb_extras_dict.get("BHaH_defines", {})
+    ):
         batch_startup_validation_c_code = r"""
     void params_struct_set_to_default(
         commondata_struct *restrict commondata,
@@ -2348,10 +2403,7 @@ NUMERICAL_GEOMETRY_HD void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__Sinh
 
       fprintf(stderr,
               "INFO: checking numerical observer and r_escape probes against "
-              "the full logical .bin grid, including ghost zones.\n"
-              "      If the next converter message reports Newton-Raphson "
-              "failure, adjust observer_x/y/z or lower r_escape in the "
-              "generated .par file.\n"
+              "the physical domain and the stored .bin stencil bounds.\n"
               "      The first probe is the observer; the next three are the "
               "positive x-, y-, and z-axis r_escape probes.\n");
       fflush(stderr);

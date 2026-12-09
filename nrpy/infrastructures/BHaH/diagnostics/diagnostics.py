@@ -7,8 +7,10 @@ current step is an output step from time, dt, and diagnostics_output_every; allo
 diagnostic_gfs; optionally exports raytracing data; populates diagnostic_gfs via
 diagnostic_gfs_set(...); conditionally calls diagnostics that consume
 diagnostic_gfs; releases temporary storage; and advances the progress indicator.
-Hooks to free and later restore MoL scratch arrays are present but currently
-disabled in the emitted code.
+When CCE diagnostics are enabled, cce_worldtube_data_output(...) is called every
+step outside the diagnostics_output_every conditional and applies its own
+cce_output_every cadence. Hooks to free and later restore MoL scratch arrays are
+present but currently disabled in the emitted code.
 
 Preconditions / constraints (documentation only; not enforced here):
 - diagnostics_output_every > 0 (the scheduling rule divides by this value).
@@ -54,6 +56,7 @@ def _register_CFunction_diagnostics(  # pylint: disable=unused-argument
     enable_raytracing_data_output: bool = False,
     raytracing_data_mode: str = "g4DD",
     enable_static_christoffels: bool = False,
+    enable_cce_diagnostics: bool = False,
 ) -> Union[None, pcg.NRPyEnv_type]:
     """
     Construct and register a C function that drives all scheduled diagnostics.
@@ -69,7 +72,10 @@ def _register_CFunction_diagnostics(  # pylint: disable=unused-argument
     and on output steps it allocates diagnostic_gfs, optionally exports raytracing data,
     populates diagnostic_gfs via
     diagnostic_gfs_set(...), invokes diagnostics that consume diagnostic_gfs, then frees
-    temporary storage.
+    temporary storage. When enable_cce_diagnostics=True, the driver also calls
+    cce_worldtube_data_output(...) on every step, outside the diagnostics_output_every
+    conditional; that function returns immediately except on steps selected by its own
+    cce_output_every cadence, when it writes worldtube HDF5 output.
 
     Scheduling note:
     The rule uses a tolerance window of 0.5 * dt around the nominal output times.
@@ -112,6 +118,9 @@ def _register_CFunction_diagnostics(  # pylint: disable=unused-argument
     :param enable_static_christoffels: If True, compile static GammaUDD output
         and select it only for the last scheduled output not beyond
         ``commondata->t_final``. The option is disabled by default.
+    :param enable_cce_diagnostics: If True, include an unconditional call to
+        cce_worldtube_data_output(...) outside the diagnostic_gfs allocation
+        block; the CCE driver enforces the cce_output_every cadence independently.
     :raises ValueError: If the raytracing mode and static-Christoffel option are
         incompatible.
     :return: None if in registration phase (after recording the requested registration),
@@ -153,6 +162,14 @@ host-side diagnostics I/O.
 
 @param[in,out] griddata_device Device-side per-grid state used only in CUDA builds.
 """
+    cce_desc = (
+        """
+With CCE enabled, the worldtube output runs outside the diagnostics output
+block and uses cce_output_every to schedule HDF5 writes.
+"""
+        if enable_cce_diagnostics
+        else ""
+    )
     desc = (
         """
 Top-level driver that schedules and runs all enabled diagnostics.
@@ -170,6 +187,7 @@ fabs(round(time / diagnostics_output_every) * diagnostics_output_every - time)
 
 """
         + cuda_desc
+        + cce_desc
         + """
 
 @param[in,out] commondata Global simulation metadata and run-time parameters.
@@ -220,7 +238,7 @@ fabs(round(time / diagnostics_output_every) * diagnostics_output_every - time)
       if (round(time / outevery) == output_index && fabs(output_time - time) < 0.5 * currdt) {
         use_static_christoffels = 0;
         break;
-      } // END IF: a later step writes a slice
+      } // END IF: later step writes slice
     } // END LOOP: check the remaining output times
 """
             raytracing_static_argument = ", use_static_christoffels"
@@ -296,8 +314,12 @@ fabs(round(time / diagnostics_output_every) * diagnostics_output_every - time)
     //   MoL_malloc_intermediate_stage_gfs(commondata, &griddata[grid].params, &griddata[grid].gridfuncs);
   }} // END IF: diagnostics output step
 
-  progress_indicator(commondata, griddata);
 """
+    if enable_cce_diagnostics:
+        body += r"""  // CCE worldtube output runs every step and applies its own cce_output_every cadence.
+  cce_worldtube_data_output(commondata, griddata);
+"""
+    body += "  progress_indicator(commondata, griddata);\n"
     cfc.register_CFunction(
         subdirectory="diagnostics",
         includes=includes,
@@ -326,6 +348,7 @@ def register_all_diagnostics(
     raytracing_data_mode: str = "g4DD",
     enable_static_christoffels: bool = False,
     enable_RbarDD_gridfunctions: bool = False,
+    enable_cce_diagnostics: bool = False,
 ) -> None:
     """
     Register and stage diagnostics-related C code and helper headers.
@@ -342,8 +365,9 @@ def register_all_diagnostics(
     What this function does NOT do here:
     - It does not copy/register any interpolation-specific helper headers or per-coordinate
       helper functions in this module.
-    - It does not stage/register psi4 or bhahaha helper code in this module; enabling those
-      flags only affects whether the top-level driver emits calls on output steps.
+    - It does not stage/register psi4, bhahaha, or CCE helper code in this module; enabling
+      those flags only affects whether the top-level driver emits calls (callers register
+      those CFunctions separately).
 
     :param project_dir: Target project directory for emitted diagnostics assets.
     :param set_of_CoordSystems: Set of coordinate-system names to generate helpers for.
@@ -370,6 +394,8 @@ def register_all_diagnostics(
     :param enable_static_christoffels: If True, use static Christoffels for the
         last scheduled output not beyond the final evolution time. The option
         is disabled by default.
+    :param enable_cce_diagnostics: If True, emit an unconditional call to
+        cce_worldtube_data_output(...) outside the diagnostic_gfs block (driver call only).
     :raises ValueError: If raytracing-data export is enabled for CUDA code generation.
     :raises ValueError: If raytracing-data export is enabled for more than one
         coordinate system. Note: these exporters also currently support only
@@ -414,6 +440,7 @@ def register_all_diagnostics(
         enable_raytracing_data_output=enable_raytracing_data_output,
         raytracing_data_mode=raytracing_data_mode,
         enable_static_christoffels=enable_static_christoffels,
+        enable_cce_diagnostics=enable_cce_diagnostics,
     )
     if enable_raytracing_data_output:
         raytracing_coord_system = next(iter(set_of_CoordSystems))

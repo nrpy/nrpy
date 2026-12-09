@@ -43,7 +43,7 @@
  * @pre `numerical_window` must already map all slices needed by the active chunk.
  */
 void numerical_interpolation_lagrange(const commondata_struct *restrict commondata, const params_struct *restrict params,
-                                      const azimuthal_symmetry_spatial_lagrange_context_struct *restrict spatial_context,
+                                      const NumericalSpatialContext *restrict spatial_context,
                                       const NumericalTimeWindowManager *restrict numerical_window, const double *restrict d_f_bundle,
                                       termination_type_t *restrict d_status, const int *restrict d_spatial_stencil_center_i0,
                                       const int *restrict d_spatial_stencil_center_i2, const uint64_t *restrict d_temporal_stencil_center,

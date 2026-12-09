@@ -272,10 +272,10 @@ def calculate_and_fill_blueprint_data_universal(
     termination_type_t *d_status_bundle; // Buffer for photon termination status.
     blueprint_data_t *d_result_bundle; // Buffer for calculated blueprint data.
 
-    BHAH_MALLOC_DEVICE(d_f_bundle, sizeof(double) * 9 * BUNDLE_CAPACITY); // Allocate $f^mu$ buffer.
-    BHAH_MALLOC_DEVICE(d_integration_param_bundle, sizeof(double) * BUNDLE_CAPACITY); // Allocate integration-parameter buffer.
-    BHAH_MALLOC_DEVICE(d_status_bundle, sizeof(termination_type_t) * BUNDLE_CAPACITY); // Allocate status buffer.
-    BHAH_MALLOC_DEVICE(d_result_bundle, sizeof(blueprint_data_t) * BUNDLE_CAPACITY); // Allocate results buffer.
+    BHAH_MALLOC(d_f_bundle, sizeof(double) * 9 * BUNDLE_CAPACITY); // Allocate $f^mu$ buffer.
+    BHAH_MALLOC(d_integration_param_bundle, sizeof(double) * BUNDLE_CAPACITY); // Allocate integration-parameter buffer.
+    BHAH_MALLOC(d_status_bundle, sizeof(termination_type_t) * BUNDLE_CAPACITY); // Allocate status buffer.
+    BHAH_MALLOC(d_result_bundle, sizeof(blueprint_data_t) * BUNDLE_CAPACITY); // Allocate results buffer.
 
     //==========================================
     // HOST-SIDE PAGINATION LOOP
@@ -285,10 +285,10 @@ def calculate_and_fill_blueprint_data_universal(
     //==========================================
     // BUFFER CLEANUP
     //==========================================
-    BHAH_FREE_DEVICE(d_f_bundle); // Free $f^mu$ buffer.
-    BHAH_FREE_DEVICE(d_integration_param_bundle); // Free integration-parameter buffer.
-    BHAH_FREE_DEVICE(d_status_bundle); // Free status buffer.
-    BHAH_FREE_DEVICE(d_result_bundle); // Free results buffer.
+    BHAH_FREE(d_f_bundle); // Free $f^mu$ buffer.
+    BHAH_FREE(d_integration_param_bundle); // Free integration-parameter buffer.
+    BHAH_FREE(d_status_bundle); // Free status buffer.
+    BHAH_FREE(d_result_bundle); // Free results buffer.
     
     if (normalization_abs_by_ray != NULL && norm_abs_bin_path != NULL &&
         norm_abs_bin_path[0] != '\\0') {{

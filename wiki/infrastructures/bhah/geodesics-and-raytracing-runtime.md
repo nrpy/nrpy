@@ -23,7 +23,7 @@ The analytical and numerical batch dashboards report a smoothed wall-clock rate 
 
 Evidence (descriptive behavior): `batch_integrator_analytical.py::batch_integrator_analytical` and `batch_integrator_numerical.py::batch_integrator_numerical`.
 
-The generated massive-particle GSL wrapper evaluates the metric and Christoffels at the current state before calling the eight-component RHS.
+The generated massive-particle GSL wrapper evaluates the Christoffels at the current state before calling the eight-component RHS.
 
 Evidence (descriptive behavior): `ode_gsl_wrapper_massive.py`; corroboration: `calculate_ode_rhs_massive.py`.
 
@@ -51,17 +51,17 @@ Evidence (descriptive behavior): `photon_batch_geodesic_integrator_numerical.py`
 
 ### Piecewise Hermite Interpolation
 
-Hermite selects a spatial cell and time interval at each geometry query. It estimates shared knot derivatives from neighboring samples. Spatial interpolation uses the two nonazimuthal coordinates on the first stored azimuthal plane and rotates the result to the query azimuth. Temporal interpolation uses the exact retained `.bin` times, including uneven gaps and any selected stride. Near the file limits, derivative stencils use the available real slices. At the first and last retained knots, the matched derivatives of the ADM factors are zero for the join to constant geometry.
+Hermite selects a spatial cell and time interval at each geometry query. It estimates shared knot derivatives from stencils with two more samples than the polynomial degree. The minimum retained time-slice count equals that stencil width. Spatial interpolation uses the two nonazimuthal coordinates on the first stored azimuthal plane and rotates the result to the query azimuth. Temporal interpolation uses the exact retained `.bin` times, including uneven gaps and any selected stride. Near the file limits, derivative stencils use the available real slices. At the first and last retained knots, the matched derivatives of the ADM factors are zero for the join to constant geometry.
 
-The wrapper interpolates the log lapse, orthonormal shift, and spatial-metric Cholesky factors, then reconstructs the Cartesian metric. In `g4DD` mode it differentiates that metric. In `g4DD_d0` and `GammaUDD` modes it interpolates the supplied time derivatives or Christoffels separately. Hermite skips the spatial mask. Its runtime spatial and temporal polynomial degrees are selected independently.
+The wrapper interpolates the log lapse, orthonormal shift, and spatial-metric Cholesky factors, then reconstructs the Cartesian metric. In `g4DD` mode it differentiates that metric. In `g4DD_d0` mode it interpolates stored coordinate-time derivatives on interior intervals. On the intervals adjoining frozen geometry, it differentiates the reconstructed metric in time. In `GammaUDD` mode it interpolates the stored Christoffels. Hermite skips the spatial mask. Its runtime spatial and temporal polynomial degrees are selected independently.
 
-Evidence (descriptive behavior): `time_window_manager_numerical.py::time_window_manager_numerical` and `photon_single_geodesic_integrator_numerical.py`. See the [Hermite wrapper](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/interpolation/numerical_interpolation_hermite.py) and [Hermite weights](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/interpolation/temporal_hermite_interpolation.py).
+Evidence (descriptive behavior): `numerical_interpolation_hermite.py::hermite_geometry_at_point`; corroboration: `temporal_hermite_interpolation.py::temporal_hermite_interpolation_weights` and `time_window_manager_numerical.py::time_window_manager_numerical_init`.
 
 ### Fixed Stencils And The Temporal Step Limit
 
 Lagrange chooses the native spatial center at the start of an attempt. It chooses the retained temporal node nearest the predicted midpoint, `t + h/2` in normalized evolution or `t + h*p^0/2` in direct evolution. The stages evaluate geometry at their own coordinates using those centers. A retry chooses the centers again after changing the step size. Hermite keeps the mapped-window step limit and chooses each stage's interpolation interval independently.
 
-For temporal half-width `n > 0`, the runtime coordinate-time cap `H_t` is just below `(2*n-1)*delta_safe`, where `delta_safe` is the minimum spacing used by the retained and synthetic nodes. Normalized evolution caps `|h|` by `H_t`. Direct evolution caps it by `0.9*H_t/|p^0|` using the accepted start momentum. This predicts the time span when `p^0` varies. The initial and subsequent steps also obey `rkf45_h_max` and the mapped-window limit. A required cap below `rkf45_h_min` is reported as a failure. Temporal half-width zero uses one node and disables the temporal travel cap.
+For temporal half-width `n > 0`, the runtime coordinate-time cap `H_t` is just below `(2*n-1)*delta_safe`, where `delta_safe` is the minimum spacing used by the retained and synthetic nodes. Normalized evolution caps `|h|` by `H_t`. Direct evolution caps it by `0.9*H_t/|p^0|` using the accepted start momentum. This predicts the time span when `p^0` varies. The initial and subsequent steps also obey `rkf45_h_max` and the mapped-window limit. A required cap below `rkf45_h_min` stops the photon after diagnostics for the last accepted step. Temporal half-width zero uses one node and disables the temporal travel cap.
 
 Evidence (descriptive behavior): `time_window_manager_numerical.py::time_window_manager_numerical_temporal_step_limit` and `rkf45_finalize_and_control_kernel.py::rkf45_cap_numerical_step`.
 
@@ -123,6 +123,7 @@ Evidence (descriptive behavior): `puncture_diagnostics.py::write_puncture_diagno
 - [numerical_interpolation_lagrange.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/interpolation/numerical_interpolation_lagrange.py) - Lagrange metric and geometry wrapper
 - [numerical_interpolation_hermite.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/interpolation/numerical_interpolation_hermite.py) - Hermite metric and geometry wrapper
 - [numerical_rkf45_cuda.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/photon/numerical_rkf45_cuda.py) - shared CUDA slice window and RKF45 stages
+- [temporal_hermite_interpolation.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/interpolation/temporal_hermite_interpolation.py) - retained time-slice weights and knot derivatives
 - [temporal_lagrange_interpolation.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/interpolation/temporal_lagrange_interpolation.py) - register_CFunction_temporal_lagrange_interpolation
 - [set_initial_conditions_kernel.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/photon/set_initial_conditions_kernel.py) - set_initial_conditions_kernel
 - [main_batch.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/photon/main_batch.py) - `main`, optional batch output files

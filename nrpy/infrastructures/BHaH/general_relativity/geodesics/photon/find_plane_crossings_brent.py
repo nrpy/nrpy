@@ -195,7 +195,7 @@ def plane_crossing_brent_refine_candidate(
         ""
         if analytical
         else "const params_struct *numerical_params,\n"
-        "    const azimuthal_symmetry_spatial_lagrange_context_struct *spatial_context,\n"
+        "    const NumericalSpatialContext *spatial_context,\n"
         "    const NumericalTimeWindowManager *numerical_window,\n    "
     )
     trial_stencil_params = (
@@ -432,7 +432,7 @@ static bool plane_crossing_rk5_trial(
     if (signbit(anchor_distance) == signbit(endpoint_distance)) {
         root->status = PLANE_CROSSING_ROOT_INVALID_BRACKET;
         return;
-    } // END IF: endpoints do not bracket a crossing
+    } // END IF: endpoints do not bracket crossing
 
     // Brent-Dekker keeps the better endpoint at b and the preceding b values
     // at c and d. Keep the two endpoint states with their signed distances.
@@ -455,11 +455,11 @@ static bool plane_crossing_rk5_trial(
             b = old_a;
             f_b = old_f_a;
             state_b = old_state_a;
-        } // END IF: keep the smaller residual at b
+        } // END IF: keep smaller residual at b
         if (iteration == 0) {
             c = d = a;
             f_c = f_a;
-        } // END IF: initialize Brent's step history after ordering the endpoints
+        } // END IF: initialize Brent's step history after
         const double width = fabs(b - a);
         const double parameter_tolerance = fmax(commondata->plane_crossing_parameter_tolerance,
             4.0 * DBL_EPSILON * fmax(1.0, fmax(fabs(a), fabs(b))));
@@ -630,7 +630,7 @@ static bool plane_crossing_rk5_trial(
                 ""
                 if analytical
                 else "const params_struct *restrict numerical_params, "
-                "const azimuthal_symmetry_spatial_lagrange_context_struct *restrict spatial_context, "
+                "const NumericalSpatialContext *restrict spatial_context, "
                 "const NumericalTimeWindowManager *restrict numerical_window, "
             )
             + "const photon_plane_crossing_candidate_t *restrict candidate, "
@@ -710,6 +710,85 @@ static void report_crossing_failures(const long terminal_overflow, const long ou
             failures[3], failures[4], bad_plane);
 } // END FUNCTION: report crossing refinement failures
 """
+
+
+def numerical_crossing_mask_selection_code(
+    normalized_eom: bool, fast_light: bool
+) -> str:
+    """
+    Generate Lagrange stencil selection at the observer or a crossing anchor.
+
+    :param normalized_eom: Whether coordinate time is the integration parameter.
+    :param fast_light: Whether to sample geometry at the fixed observer time.
+    :return: Generated C stencil selection used by delayed diagnostics.
+    """
+    return r"""
+#if !NUMERICAL_INTERPOLATION_HERMITE
+typedef struct {
+    NumericalSpatialStencilCenter spatial_center;
+    uint64_t temporal_center;
+    int phi_plane;
+    double sampling_time;
+} NumericalMaskSelection;
+
+/**
+ * Select mask nodes at the validated observer or a refined crossing anchor.
+ *
+ * @param[in] commondata Photon evolution and interpolation parameters.
+ * @param[in] numerical_params Numerical spatial grid parameters.
+ * @param[in] numerical_window Retained numerical slice times.
+ * @param[in] candidate Saved crossing anchor, or NULL for the observer.
+ * @return Spatial center, temporal center, azimuthal plane, and sampling time.
+ *
+ * @pre Observer interpolation or crossing refinement has validated the anchor.
+ */
+static NumericalMaskSelection numerical_crossing_mask_selection(
+    const commondata_struct *commondata, const params_struct *numerical_params,
+    const NumericalTimeWindowManager *numerical_window,
+    const photon_plane_crossing_candidate_t *candidate) {
+    const REAL cartesian[3] = {
+        candidate == NULL ? commondata->observer_x : candidate->state_before[1],
+        candidate == NULL ? commondata->observer_y : candidate->state_before[2],
+        candidate == NULL ? commondata->observer_z : candidate->state_before[3]};
+    REAL native[3];
+    int automatic_center[3], selected_center[3];
+    (void)time_window_manager_numerical_resolve_spatial_target_and_stencil(
+        numerical_params, cartesian, NULL, native, automatic_center, selected_center);
+    const double sampling_time = candidate == NULL ? commondata->t_start : @ANCHOR_TIME@;
+    const double midpoint = candidate == NULL ? commondata->t_start : @CROSSING_MIDPOINT@;
+    const NumericalMaskSelection selection = {
+        {selected_center[0], selected_center[2]},
+        time_window_manager_numerical_nearest_selected_slice_for_time(
+            numerical_window, midpoint),
+        native[1] < 0.0 || native[1] >= 3.14159265358979323846 - 1.0e-12 ? 0 : 1,
+        sampling_time};
+    return selection;
+} // END FUNCTION: numerical_crossing_mask_selection
+#endif
+""".replace(
+        "@ANCHOR_TIME@",
+        (
+            "commondata->t_start"
+            if fast_light
+            else (
+                "candidate->parameter_before"
+                if normalized_eom
+                else "candidate->state_before[0]"
+            )
+        ),
+    ).replace(
+        "@CROSSING_MIDPOINT@",
+        (
+            "commondata->t_start"
+            if fast_light
+            else (
+                "0.5 * (candidate->parameter_before + candidate->parameter_after)"
+                if normalized_eom
+                else "candidate->state_before[0] + 0.5 * "
+                "(candidate->parameter_after - candidate->parameter_before) * candidate->state_before[4]"
+            )
+        ),
+    )
 
 
 def find_plane_crossings_brent(
@@ -877,7 +956,7 @@ def find_plane_crossings_brent(
         params=(
             "const commondata_struct *restrict commondata, "
             "const params_struct *restrict numerical_params, "
-            "const azimuthal_symmetry_spatial_lagrange_context_struct *restrict spatial_context, "
+            "const NumericalSpatialContext *restrict spatial_context, "
             "NumericalTimeWindowManager *restrict numerical_window, "
             "const double slot_manager_t_max, "
             "const long int num_rays, "

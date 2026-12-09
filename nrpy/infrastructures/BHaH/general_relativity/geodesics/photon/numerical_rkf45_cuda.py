@@ -1,39 +1,68 @@
-"""Generate CUDA RKF45 stages and the shared Hermite spacetime window."""
+"""
+Generate CUDA RKF45 stages and the shared Hermite spacetime window.
+
+Author: Dalton J. Moone
+        daltonmoone **at** gmail **dot** com
+"""
 
 from typing import Dict
 
 import nrpy.c_function as cfc
+import nrpy.helpers.parallelization.utilities as parallel_utils
 
 
 def register_numerical_cuda_stage(
-    name: str, arguments: Dict[str, str], body: str
+    name: str,
+    arguments: Dict[str, str],
+    body: str,
+    description: str,
+    threads_per_block: int = 128,
+    subdirectory: str = "",
 ) -> None:
     """
-    Register a numerical photon CUDA launcher using the scalar RKF45 calculation.
+    Register a numerical photon CUDA launcher.
 
     :param name: Registered stage launcher name.
     :param arguments: Ordered scalar and array arguments to the CUDA stage.
     :param body: Per-photon stage calculation.
+    :param description: Doxygen description and parameters for the device kernel.
+    :param threads_per_block: Number of photons processed by each CUDA block.
+    :param subdirectory: Generated project subdirectory.
     """
     params = ", ".join(f"{value} {key}" for key, value in arguments.items())
+    launch_dict = {
+        "threads_per_block": [str(threads_per_block), "1", "1"],
+        "blocks_per_grid": [
+            f"(chunk_size + {threads_per_block} - 1) / {threads_per_block}",
+            "1",
+            "1",
+        ],
+        "stream": "stream_idx",
+    }
+    prefunc, launch_code = parallel_utils.generate_kernel_and_launch_code(
+        kernel_name=name,
+        kernel_body=(
+            "const long int i = (long int)blockIdx.x * blockDim.x + threadIdx.x;\n"
+            "if (i >= chunk_size) return;\n" + body
+        ),
+        arg_dict_cuda=arguments,
+        arg_dict_host={},
+        parallelization="cuda",
+        comments=description + "\n@param streamid CUDA stream identifier.",
+        launch_dict=launch_dict,
+        thread_tiling_macro_suffix=(
+            "NUMERICAL_HERMITE" if threads_per_block == 64 else "NUMERICAL_RKF45"
+        ),
+    )
     cfc.register_CFunction(
+        subdirectory=subdirectory,
         includes=["BHaH_defines.h"],
-        prefunc=rf"""
-static __global__ void {name}_kernel({params}) {{
-    const long int i = (long int)blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= chunk_size) return;
-    {body}
-}} // END FUNCTION: {name}_kernel
-""",
-        desc="Launch one numerical photon RKF45 calculation on the selected CUDA stream.",
+        prefunc=prefunc,
+        desc=description + "\n@param stream_idx CUDA stream index.",
         cfunc_type="void",
         name=name,
         params=f"{params}, const int stream_idx",
-        body=rf"""
-    {name}_kernel<<<(chunk_size + 127) / 128, 128, 0, streams[stream_idx]>>>(
-        {", ".join(arguments)});
-    numerical_cuda_check(cudaGetLastError(), "{name} launch");
-""",
+        body=launch_code,
     )
 
 
@@ -48,22 +77,13 @@ def numerical_rkf45_cuda_helpers(normalized_eom: bool) -> str:
         r"""
 cudaStream_t streams[NUM_STREAMS];
 
-#define NUMERICAL_TRIAL_ALLOC(ptr, bytes) \
-    numerical_cuda_check(cudaMallocHost((void **)&(ptr), (bytes)), "allocate pinned photon data")
-#define NUMERICAL_TRIAL_FREE(ptr) \
-    numerical_cuda_check(cudaFreeHost(ptr), "release pinned photon data")
-#define NUMERICAL_DEVICE_ALLOC(ptr, bytes) \
-    numerical_cuda_check(cudaMalloc((void **)&(ptr), (bytes)), "allocate photon or slice data")
-#define NUMERICAL_DEVICE_FREE(ptr) \
-    numerical_cuda_check(cudaFree(ptr), "release photon or slice data")
-
 typedef struct {
     double *anchor, *stage, *metric, *geometry, *derivatives, *step, *time, *gradient;
     termination_type_t *status;
     synthetic_slice_usage_t *usage, *host_usage;
 } NumericalCudaChunk; // END STRUCT: per-stream RKF45 buffers
 
-typedef struct {
+struct NumericalCudaWorkspace {
     NumericalCudaChunk chunks[2];
     long capacity;
     commondata_struct *commondata;
@@ -73,8 +93,18 @@ typedef struct {
     const double **device_grids;
     double *slice_times;
     uint64_t uploaded_slices, reused_slices, window_changes, attempts[2];
-} NumericalCudaWorkspace; // END STRUCT: device photon workspaces and shared slice cache
+}; // END STRUCT: NumericalCudaWorkspace
 
+/**
+ * Allocate device slices, streams, and RKF45 arrays for the image.
+ *
+ * @param[in,out] cuda CUDA photon workspace.
+ * @param[in] window Retained numerical time slices.
+ * @param[in] commondata Photon evolution and interpolation parameters.
+ * @param[in] params Numerical grid parameters.
+ * @param capacity Number of photons per stream.
+ * @param track_gradient Whether to retain maximum metric derivatives.
+ */
 static void numerical_cuda_initialize(NumericalCudaWorkspace *cuda,
                                       const NumericalTimeWindowManager *window,
                                       const commondata_struct *commondata,
@@ -86,11 +116,11 @@ static void numerical_cuda_initialize(NumericalCudaWorkspace *cuda,
     if (cuda->grids == NULL) {
         fprintf(stderr, "ERROR: could not allocate CUDA slice addresses.\n");
         exit(EXIT_FAILURE);
-    } // END IF: host slice address allocation failed
-    NUMERICAL_DEVICE_ALLOC(cuda->device_grids, count * sizeof(*cuda->device_grids));
-    NUMERICAL_DEVICE_ALLOC(cuda->slice_times, count * sizeof(double));
-    NUMERICAL_DEVICE_ALLOC(cuda->commondata, sizeof(*commondata));
-    NUMERICAL_DEVICE_ALLOC(cuda->params, sizeof(*params));
+    } // END IF: slice address allocation failed
+    BHAH_MALLOC_DEVICE(cuda->device_grids, count * sizeof(*cuda->device_grids));
+    BHAH_MALLOC_DEVICE(cuda->slice_times, count * sizeof(double));
+    BHAH_MALLOC_DEVICE(cuda->commondata, sizeof(*commondata));
+    BHAH_MALLOC_DEVICE(cuda->params, sizeof(*params));
     numerical_cuda_check(cudaMemcpy(cuda->commondata, commondata, sizeof(*commondata),
                                     cudaMemcpyHostToDevice), "copy common photon parameters");
     numerical_cuda_check(cudaMemcpy(cuda->params, params, sizeof(*params),
@@ -108,27 +138,33 @@ static void numerical_cuda_initialize(NumericalCudaWorkspace *cuda,
                              "create numerical photon stream");
         NumericalCudaChunk *chunk = &cuda->chunks[s];
         const size_t size = (size_t)capacity * sizeof(double);
-        NUMERICAL_DEVICE_ALLOC(chunk->anchor, 9 * size);
-        NUMERICAL_DEVICE_ALLOC(chunk->stage, 9 * size);
-        NUMERICAL_DEVICE_ALLOC(chunk->metric, 10 * size);
-        NUMERICAL_DEVICE_ALLOC(chunk->geometry, 40 * size);
-        NUMERICAL_DEVICE_ALLOC(chunk->derivatives, 54 * size);
-        NUMERICAL_DEVICE_ALLOC(chunk->step, size);
+        BHAH_MALLOC_DEVICE(chunk->anchor, 9 * size);
+        BHAH_MALLOC_DEVICE(chunk->stage, 9 * size);
+        BHAH_MALLOC_DEVICE(chunk->metric, 10 * size);
+        BHAH_MALLOC_DEVICE(chunk->geometry, 40 * size);
+        BHAH_MALLOC_DEVICE(chunk->derivatives, 54 * size);
+        BHAH_MALLOC_DEVICE(chunk->step, size);
 #if @NORMALIZED@
-        NUMERICAL_DEVICE_ALLOC(chunk->time, size);
+        BHAH_MALLOC_DEVICE(chunk->time, size);
 #endif
-        NUMERICAL_DEVICE_ALLOC(chunk->status, (size_t)capacity * sizeof(*chunk->status));
+        BHAH_MALLOC_DEVICE(chunk->status, (size_t)capacity * sizeof(*chunk->status));
         if (track_gradient) {
-            NUMERICAL_DEVICE_ALLOC(chunk->gradient, size);
+            BHAH_MALLOC_DEVICE(chunk->gradient, size);
         } // END IF: track metric derivative maxima
         if (commondata->perform_synthetic_slice_check) {
             const size_t usage_size = (size_t)capacity * sizeof(*chunk->usage);
-            NUMERICAL_DEVICE_ALLOC(chunk->usage, usage_size);
-            NUMERICAL_TRIAL_ALLOC(chunk->host_usage, usage_size);
+            BHAH_MALLOC_DEVICE(chunk->usage, usage_size);
+            BHAH_MALLOC_PINNED(chunk->host_usage, usage_size);
         } // END IF: retain frozen-endpoint requests
-    } // END LOOP: allocate per-stream numerical RKF45 data
+    } // END LOOP: allocate per-stream RKF45 buffers
 } // END FUNCTION: allocate numerical CUDA workspaces
 
+/**
+ * Keep overlapping slices and upload entering slices to the device.
+ *
+ * @param[in,out] cuda CUDA workspace and cached slices.
+ * @param[in] window Current mapped host window.
+ */
 static void numerical_cuda_map_window(NumericalCudaWorkspace *cuda,
                                       const NumericalTimeWindowManager *window) {
     const uint64_t first = window->mapped_first_slice;
@@ -141,9 +177,9 @@ static void numerical_cuda_map_window(NumericalCudaWorkspace *cuda,
     for (uint64_t i = cuda->window.mapped_first_slice;
          i < cuda->window.mapped_last_slice_exclusive; ++i) {
         if (cuda->grids[i] != NULL && (i < first || i >= last)) {
-            NUMERICAL_DEVICE_FREE(cuda->grids[i]);
+            BHAH_FREE_DEVICE(cuda->grids[i]);
             cuda->grids[i] = NULL;
-        } // END IF: slice leaves the new time window
+        } // END IF: slice leaves the window
     } // END LOOP: release preceding window slices
 
     const cudaStream_t upload_stream = streams[0];
@@ -152,7 +188,7 @@ static void numerical_cuda_map_window(NumericalCudaWorkspace *cuda,
         if (cuda->grids[i] != NULL) {
             ++cuda->reused_slices;
             continue;
-        } // END IF: retained slice is already in device memory
+        } // END IF: reuse resident slice
         const double *grid = time_window_manager_numerical_grid_ptr(window, i);
         if (grid == NULL) {
             fprintf(stderr, "ERROR: saved geometry for CUDA slice %llu is unavailable.\n",
@@ -160,7 +196,7 @@ static void numerical_cuda_map_window(NumericalCudaWorkspace *cuda,
             exit(EXIT_FAILURE);
         } // END IF: mapped geometry unavailable
         const size_t bytes = (size_t)window->slice_payload_bytes[i];
-        NUMERICAL_DEVICE_ALLOC(cuda->grids[i], bytes);
+        BHAH_MALLOC_DEVICE(cuda->grids[i], bytes);
         numerical_cuda_check(cudaMemcpyAsync(cuda->grids[i], grid, bytes,
                                              cudaMemcpyHostToDevice, upload_stream),
                              "upload entering spacetime slice");
@@ -173,10 +209,26 @@ static void numerical_cuda_map_window(NumericalCudaWorkspace *cuda,
     ++cuda->window_changes;
     cuda->window.mapped_first_slice = first;
     cuda->window.mapped_last_slice_exclusive = last;
-} // END FUNCTION: stage one shared CUDA spacetime window
+} // END FUNCTION: stage one shared CUDA spacetime
 
+/**
+ * Run the six RKF45 stages over up to two CUDA streams.
+ *
+ * @param[in,out] cuda Device slices and photon work arrays.
+ * @param[in] spatial Stored azimuthal planes.
+ * @param count Number of photons in the host chunk.
+ * @param host_stride Distance between host state components.
+ * @param[in] photon_indices Photon indices within the tile.
+ * @param[in] anchor Initial state for each attempt.
+ * @param[in] steps Per-photon step sizes.
+ * @param[in] time Initial coordinate times for normalized evolution.
+ * @param[in,out] status Interpolation status for each attempted ray.
+ * @param[out] derivatives Device-computed RKF45 stage derivatives.
+ * @param[out] gradient_max Largest metric derivative per attempt, if requested.
+ * @param[in,out] usage First frozen-time queries indexed by photon, if requested.
+ */
 static void numerical_cuda_stage_attempts(
-    NumericalCudaWorkspace *cuda, const azimuthal_symmetry_spatial_lagrange_context_struct *spatial,
+    NumericalCudaWorkspace *cuda, const NumericalSpatialContext *spatial,
     const long count, const long host_stride, const long *photon_indices, const double *anchor,
     const double *steps, const double *time, termination_type_t *status, double *derivatives,
     double *gradient_max, synthetic_slice_usage_t *usage) {
@@ -214,7 +266,7 @@ static void numerical_cuda_stage_attempts(
             numerical_cuda_check(cudaMemcpyAsync(chunk->usage, chunk->host_usage,
                                  (size_t)rays * sizeof(*usage), cudaMemcpyHostToDevice, stream),
                                  "copy frozen-endpoint diagnostics");
-        } // END IF: carry previous endpoint requests into this attempt
+        } // END IF: copy earlier endpoint requests
 
         for (int stage = 1; stage <= 6; ++stage) {
             numerical_hermite_stage_cuda(cuda->commondata, cuda->params, *spatial, cuda->window,
@@ -225,7 +277,7 @@ static void numerical_cuda_stage_attempts(
             if (stage < 6)
                 rkf45_stage_update_numerical_cuda(chunk->anchor, chunk->derivatives, chunk->step,
                     stage, (int)rays, chunk->stage, capacity, s);
-        } // END LOOP: six RKF45 interpolation and derivative stages
+        } // END LOOP: six RKF45 stages
 
         numerical_cuda_check(cudaMemcpy2DAsync(derivatives + offset, host_pitch,
                             chunk->derivatives, device_pitch, width, 54, cudaMemcpyDeviceToHost, stream),
@@ -239,7 +291,7 @@ static void numerical_cuda_stage_attempts(
             numerical_cuda_check(cudaMemcpyAsync(chunk->host_usage, chunk->usage,
                                  (size_t)rays * sizeof(*usage), cudaMemcpyDeviceToHost, stream),
                                  "read frozen-endpoint diagnostics");
-    } // END LOOP: launch both streams in the same time slot
+    } // END LOOP: launch both streams
 
     for (int s = 0; s < 2; ++s) {
         const long offset = s * capacity;
@@ -249,38 +301,45 @@ static void numerical_cuda_stage_attempts(
         if (usage != NULL)
             for (long i = 0; i < rays; ++i)
                 usage[photon_indices[offset + i]] = cuda->chunks[s].host_usage[i];
-    } // END LOOP: finish both streams before host error control
-} // END FUNCTION: evaluate the stages for the shared time slot
+    } // END LOOP: collect both streams
+} // END FUNCTION: evaluate stages for shared time
 
-static void numerical_cuda_free(NumericalCudaWorkspace *cuda) {
+/**
+ * Report CUDA work and release device state after the last tile.
+ *
+ * @param[in,out] cuda CUDA photon workspace, or NULL.
+ */
+void numerical_cuda_free(NumericalCudaWorkspace *cuda) {
+    if (cuda == NULL) return;
     printf("CUDA photon attempts by stream: %llu, %llu. Spacetime windows: %llu. Slice uploads: %llu; slices reused: %llu.\n",
            (unsigned long long)cuda->attempts[0], (unsigned long long)cuda->attempts[1],
            (unsigned long long)cuda->window_changes, (unsigned long long)cuda->uploaded_slices,
            (unsigned long long)cuda->reused_slices);
     for (int s = 0; s < 2; ++s) {
         NumericalCudaChunk *chunk = &cuda->chunks[s];
-        NUMERICAL_DEVICE_FREE(chunk->anchor);
-        NUMERICAL_DEVICE_FREE(chunk->stage);
-        NUMERICAL_DEVICE_FREE(chunk->metric);
-        NUMERICAL_DEVICE_FREE(chunk->geometry);
-        NUMERICAL_DEVICE_FREE(chunk->derivatives);
-        NUMERICAL_DEVICE_FREE(chunk->step);
-        NUMERICAL_DEVICE_FREE(chunk->time);
-        NUMERICAL_DEVICE_FREE(chunk->status);
-        NUMERICAL_DEVICE_FREE(chunk->gradient);
-        NUMERICAL_DEVICE_FREE(chunk->usage);
+        BHAH_FREE_DEVICE(chunk->anchor);
+        BHAH_FREE_DEVICE(chunk->stage);
+        BHAH_FREE_DEVICE(chunk->metric);
+        BHAH_FREE_DEVICE(chunk->geometry);
+        BHAH_FREE_DEVICE(chunk->derivatives);
+        BHAH_FREE_DEVICE(chunk->step);
+        BHAH_FREE_DEVICE(chunk->time);
+        BHAH_FREE_DEVICE(chunk->status);
+        BHAH_FREE_DEVICE(chunk->gradient);
+        BHAH_FREE_DEVICE(chunk->usage);
         if (chunk->host_usage != NULL)
-            NUMERICAL_TRIAL_FREE(chunk->host_usage);
+            BHAH_FREE_PINNED(chunk->host_usage);
         numerical_cuda_check(cudaStreamDestroy(streams[s]), "destroy numerical photon stream");
     } // END LOOP: release both workspaces
     for (uint64_t i = cuda->window.mapped_first_slice; i < cuda->window.mapped_last_slice_exclusive; ++i)
-        NUMERICAL_DEVICE_FREE(cuda->grids[i]);
+        BHAH_FREE_DEVICE(cuda->grids[i]);
     free(cuda->grids);
-    NUMERICAL_DEVICE_FREE(cuda->device_grids);
-    NUMERICAL_DEVICE_FREE(cuda->slice_times);
-    NUMERICAL_DEVICE_FREE(cuda->commondata);
-    NUMERICAL_DEVICE_FREE(cuda->params);
-} // END FUNCTION: release the numerical CUDA workspaces
+    BHAH_FREE_DEVICE(cuda->device_grids);
+    BHAH_FREE_DEVICE(cuda->slice_times);
+    BHAH_FREE_DEVICE(cuda->commondata);
+    BHAH_FREE_DEVICE(cuda->params);
+    free(cuda);
+} // END FUNCTION: numerical_cuda_free
 """.replace("@NORMALIZED@", str(int(normalized_eom)))
         .replace(
             "@TIME_ARGS@", "chunk->time, chunk->step, stage," if normalized_eom else ""

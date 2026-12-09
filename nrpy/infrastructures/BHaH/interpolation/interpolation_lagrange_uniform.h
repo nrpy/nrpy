@@ -10,6 +10,33 @@
 #include "interpolation_lagrange_uniform_scalar.h"
 
 /**
+ * Compute normalized 1D uniform-grid Lagrange basis coefficients directly from dimensionless offset u = (dst_xi - src_xi[base]) / dx.
+ *
+ * Uses O(INTERP_ORDER) prefix/suffix products with zero divisions and no memory loads from coordinate arrays.
+ * The resulting weights sum to 1 (up to floating-point roundoff), eliminating the need for a post-hoc dx^(-(INTERP_ORDER-1)) rescaling factor.
+ *
+ * @param INTERP_ORDER The order of the interpolation.
+ * @param[in] inv_denom Array of precomputed inverse denominators.
+ * @param u Dimensionless coordinate offset (dst_xi - src_xi[base_idx]) * inv_dx.
+ * @param[out] lagrange_basis_coeffs_xi Output normalized Lagrange weights of length INTERP_ORDER.
+ *
+ * @pre inv_denom and lagrange_basis_coeffs_xi each contain at least INTERP_ORDER elements.
+ */
+static inline void compute_lagrange_basis_coeffs_uniform_unit(const int INTERP_ORDER, const REAL *RESTRICT inv_denom, const REAL u,
+                                                              REAL *RESTRICT lagrange_basis_coeffs_xi) {
+  REAL prefix = 1.0;
+  for (int i = 0; i < INTERP_ORDER; i++) {
+    lagrange_basis_coeffs_xi[i] = prefix;
+    prefix *= (u - (REAL)i);
+  } // END LOOP: for i over prefix products
+  REAL suffix = 1.0;
+  for (int i = INTERP_ORDER - 1; i >= 0; i--) {
+    lagrange_basis_coeffs_xi[i] *= suffix * inv_denom[i];
+    suffix *= (u - (REAL)i);
+  } // END LOOP: for i over suffix products
+} // END FUNCTION: compute_lagrange_basis_coeffs_uniform_unit
+
+/**
  * Compute the weighted sum of Lagrange basis coefficients and source data using SIMD instructions where possible.
  *
  * This function computes the weighted sum of the Lagrange basis coefficients and the corresponding source data values.  It leverages SIMD

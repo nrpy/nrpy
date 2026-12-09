@@ -13,8 +13,7 @@
  * @param i1_storage Storage-grid x1 index, including ghost zones.
  * @param i2_storage Storage-grid x2 index, including ghost zones.
  * @param[out] point_index Serialized zero-based point-record index.
- * @param[in] spatial_mask Optional row-major spatial exclusion bytes.
-@return Interpolation status code.
+ * @return Interpolation status code.
  */
 int azimuthal_symmetry_spatial_lagrange_point_index_from_full_payload_indices(const params_struct *restrict params, const int i0_storage,
                                                                               const int i1_storage, const int i2_storage,
@@ -335,10 +334,10 @@ static int spatial_lagrange_masked_weights(const int count, const REAL target0, 
  * @return Interpolation status code.
  */
 int azimuthal_symmetry_spatial_lagrange_interpolation__rfm__SinhCylindricalv2n2(
-    const azimuthal_symmetry_spatial_lagrange_context_struct *restrict context, const commondata_struct *restrict commondata,
-    const params_struct *restrict params, const REAL x, const REAL y, const REAL z,
-    const NumericalSpatialStencilCenter *restrict fixed_spatial_center, const int num_target_slices, const double *const *restrict slice_payloads,
-    REAL *restrict g4dd_out, REAL *restrict rhs_geometry_out, const unsigned char *restrict spatial_mask) {
+    const NumericalSpatialContext *restrict context, const commondata_struct *restrict commondata, const params_struct *restrict params, const REAL x,
+    const REAL y, const REAL z, const NumericalSpatialStencilCenter *restrict fixed_spatial_center, const int num_target_slices,
+    const double *const *restrict slice_payloads, REAL *restrict g4dd_out, REAL *restrict rhs_geometry_out,
+    const unsigned char *restrict spatial_mask) {
   // Step 1: Validate pointers, then convert the target Cartesian point to
   // native coordinates.
   if (context == NULL || commondata == NULL || params == NULL || slice_payloads == NULL || g4dd_out == NULL || rhs_geometry_out == NULL ||

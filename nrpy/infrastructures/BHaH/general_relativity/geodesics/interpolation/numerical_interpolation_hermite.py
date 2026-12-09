@@ -1,18 +1,42 @@
-"""Generate the Hermite geometry wrapper for numerical photon evolution."""
+"""
+Generate the Hermite geometry wrapper for numerical photon evolution.
+
+Author: Dalton J. Moone
+        daltonmoone **at** gmail **dot** com
+"""
+
+import sympy as sp
 
 from nrpy import c_function as cfc
-from nrpy.helpers.generic import copy_files
+from nrpy.c_codegen import c_codegen
+from nrpy.infrastructures.BHaH import BHaH_defines_h as Bdefines_h
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.interpolation import (
     azimuthal_symmetry_spatial_hermite_interpolation as spatial,
 )
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.interpolation import (
     temporal_hermite_interpolation as temporal,
 )
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.numerical_rkf45_cuda import (
+    register_numerical_cuda_stage,
+)
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.rkf45_stage_update import (
+    RKF45_STAGE_TIME_FRACTIONS,
+)
+from nrpy.reference_metric import reference_metric
 
 _RECONSTRUCT_METRIC = r"""
 // Reconstruct the metric and differentiate the same ADM factorization.
 // Derivative rows contain coordinate time, native rho, and native z.
-static NUMERICAL_GEOMETRY_HD bool hermite_decode_adm(const double a[10], const double d[3][10],
+/**
+ * Reconstruct the four-metric and differentiate the ADM factorization.
+ *
+ * @param[in] a Interpolated log lapse, shift, and Cholesky factors.
+ * @param[in] d ADM derivatives with rows for time, native rho, and native z.
+ * @param[out] g Cartesian metric on the stored azimuthal plane.
+ * @param[out] dg Metric derivatives with rows for time, native rho, and native z.
+ * @return Whether the lapse and Cholesky diagonal are positive.
+ */
+static inline NUMERICAL_GEOMETRY_HD bool hermite_decode_adm(const double a[10], const double d[3][10],
                                double g[4][4], double dg[3][4][4]) {
   const double lapse_squared = exp(2.0*a[0]);
   const double l[3][3] = {
@@ -63,12 +87,14 @@ static NUMERICAL_GEOMETRY_HD bool hermite_decode_adm(const double a[10], const d
 } // END FUNCTION: hermite_decode_adm
 
 // d/dx of the SinhCylindricalv2n2 rho or z map in native coordinate x.
-static NUMERICAL_GEOMETRY_HD double hermite_sinh_jacobian(double x, double width, double amplitude, double slope) {
-  return slope + (amplitude-slope)/sinh(1.0/width) *
-      (2.0*x*sinh(x/width) + x*x*cosh(x/width)/width);
-} // END FUNCTION: hermite_sinh_jacobian
-
-static NUMERICAL_GEOMETRY_HD void hermite_rotate_christoffels(const double r[4][4], const double ref[40], double out[40]) {
+/**
+ * Rotate Cartesian Christoffels from the stored plane to the query azimuth.
+ *
+ * @param[in] r Cartesian rotation matrix.
+ * @param[in] ref Independent Christoffels on the stored azimuthal plane.
+ * @param[out] out Independent Christoffels at the query azimuth.
+ */
+static inline NUMERICAL_GEOMETRY_HD void hermite_rotate_christoffels(const double r[4][4], const double ref[40], double out[40]) {
   double gamma[4][4][4];
   int n = 0;
   for (int a = 0; a < 4; ++a)
@@ -92,14 +118,28 @@ static NUMERICAL_GEOMETRY_HD void hermite_rotate_christoffels(const double r[4][
       } // END LOOP: independent Cartesian Christoffel components
 } // END FUNCTION: hermite_rotate_christoffels
 
-static NUMERICAL_GEOMETRY_HD bool hermite_cartesian_geometry(
-    const params_struct *params, const REAL native[3], double phi_ref, double rho,
-    const double adm[10], const double d_adm[3][10], const double extra[40],
+/**
+ * Rotate the reconstructed metric and transform its derivatives to Cartesian coordinates.
+ *
+ * @param[in] params Reference-metric parameters.
+ * @param[in] native Native coordinates of the query.
+ * @param phi_ref Azimuth of the stored plane.
+ * @param[in] adm Interpolated ADM factors.
+ * @param[in] d_adm Interpolated time and native spatial ADM derivatives.
+ * @param[in] extra Interpolated stored time derivatives or Christoffels.
+ * @param use_stored_d0 Whether to use the stored metric time derivatives.
+ * @param[out] metric Independent Cartesian metric components.
+ * @param[out] geometry Cartesian metric derivatives or Christoffels, when requested.
+ * @return Whether the Cartesian metric and requested geometry are finite.
+ */
+static inline NUMERICAL_GEOMETRY_HD bool hermite_cartesian_geometry(
+    const params_struct *params, const REAL native[3], double phi_ref,
+    const double adm[10], const double d_adm[3][10], const double extra[40], bool use_stored_d0,
     double metric[10], double *geometry) {
   double g[4][4], dg[3][4][4];
   if (!hermite_decode_adm(adm, d_adm, g, dg))
     return false;
-  if (HERMITE_EXTRA_COMPONENTS == 10) {
+  if (use_stored_d0) {
     int n = 0;
     for (int i = 0; i < 4; ++i)
       for (int j = i; j < 4; ++j)
@@ -111,11 +151,11 @@ static NUMERICAL_GEOMETRY_HD bool hermite_cartesian_geometry(
   const double rotation[4][4] = {{1,0,0,0}, {0,c,-s,0}, {0,s,c,0}, {0,0,0,1}};
   const double d_rotation[4][4] = {{0}, {0,-s,-c,0}, {0,c,-s,0}, {0}};
   const bool metric_derivatives = geometry != NULL && HERMITE_EXTRA_COMPONENTS != 40;
-  const double c_phi = cos(phi), s_phi = sin(phi);
-  const double rho_jacobian = hermite_sinh_jacobian(native[0], params->SINHWRHO, params->AMPLRHO, params->rho_slope);
-  const double z_jacobian = hermite_sinh_jacobian(native[2], params->SINHWZ, params->AMPLZ, params->z_slope);
-  if (metric_derivatives && !(rho_jacobian > 0.0 && z_jacobian > 0.0))
-    return false;
+  double inverse_jacobian[3][3];
+  if (metric_derivatives) {
+    const REAL xx0 = native[0], xx1 = native[1], xx2 = native[2];
+@INVERSE_JACOBIAN@
+  } // END IF: Cartesian derivative transformation
   int n = 0;
   for (int i = 0; i < 4; ++i)
     for (int j = i; j < 4; ++j, ++n) {
@@ -134,13 +174,12 @@ static NUMERICAL_GEOMETRY_HD bool hermite_cartesian_geometry(
         return false;
       metric[n] = value;
       if (metric_derivatives) {
-        const double radial = gradient[1]/rho_jacobian;
-        const double angular = d_phi/rho;
         geometry[4*n] = gradient[0];
-        geometry[4*n+1] = c_phi*radial - s_phi*angular;
-        geometry[4*n+2] = s_phi*radial + c_phi*angular;
-        geometry[4*n+3] = gradient[2]/z_jacobian;
-      } // END IF: transform native derivatives to Cartesian derivatives
+        for (int j_cart = 0; j_cart < 3; ++j_cart)
+          geometry[4*n+1+j_cart] = inverse_jacobian[0][j_cart] * gradient[1] +
+                                   inverse_jacobian[1][j_cart] * d_phi +
+                                   inverse_jacobian[2][j_cart] * gradient[2];
+      } // END IF: transform derivatives to Cartesian
     } // END LOOP: independent Cartesian metric components
   if (geometry != NULL) {
     if (HERMITE_EXTRA_COMPONENTS == 40)
@@ -148,13 +187,26 @@ static NUMERICAL_GEOMETRY_HD bool hermite_cartesian_geometry(
     for (int j = 0; j < 40; ++j)
       if (!isfinite(geometry[j]))
         return false;
-  } // END IF: verify the Cartesian metric derivatives or Christoffels
+  } // END IF: check finite Cartesian geometry
   return true;
 } // END FUNCTION: hermite_cartesian_geometry
 
-static NUMERICAL_GEOMETRY_HD termination_type_t hermite_geometry_at_point(
+/**
+ * Interpolate a numerical metric and geodesic RHS geometry at one event.
+ *
+ * @param[in] commondata Photon evolution and interpolation parameters.
+ * @param[in] params Numerical grid parameters.
+ * @param[in] spatial_context Azimuth of the stored reference plane.
+ * @param[in] window Numerical time window.
+ * @param[in] cart Cartesian query coordinates.
+ * @param time Query coordinate time.
+ * @param[out] metric Independent Cartesian metric components.
+ * @param[out] geometry Cartesian metric derivatives or Christoffels, when requested.
+ * @return ACTIVE on success or the interpolation failure status.
+ */
+static inline NUMERICAL_GEOMETRY_HD termination_type_t hermite_geometry_at_point(
     const commondata_struct *commondata, const params_struct *params,
-    const azimuthal_symmetry_spatial_lagrange_context_struct *spatial_context,
+    const NumericalSpatialContext *spatial_context,
     const NumericalTimeWindowManager *window, const REAL cart[3], double time,
     double metric[10], double *geometry) {
   NumericalHermiteWeights temporal;
@@ -167,6 +219,9 @@ static NUMERICAL_GEOMETRY_HD termination_type_t hermite_geometry_at_point(
     return FAILURE_SPATIAL_INTERPOLATION;
 
   const uint64_t final_slice = time_window_manager_numerical_final_selected_slice(window);
+  const uint64_t stride = window->time_slice_stride;
+  const bool use_stored_d0 = HERMITE_EXTRA_COMPONENTS == 10 &&
+      time >= window->slice_times[stride] && time <= window->slice_times[final_slice - stride];
   const bool need_metric_derivatives = geometry != NULL && HERMITE_EXTRA_COMPONENTS != 40;
   const double rho = hypot((double)cart[0] - params->Cart_originx,
                            (double)cart[1] - params->Cart_originy);
@@ -175,7 +230,7 @@ static NUMERICAL_GEOMETRY_HD termination_type_t hermite_geometry_at_point(
   double adm[10] = {0}, d_adm[3][10] = {{0}}, extra[40] = {0};
   for (int j = 0; j < temporal.count; ++j) {
     const double weight = temporal.value[j];
-    const double derivative = need_metric_derivatives && HERMITE_EXTRA_COMPONENTS == 0 ? temporal.derivative[j] : 0.0;
+    const double derivative = need_metric_derivatives && !use_stored_d0 ? temporal.derivative[j] : 0.0;
     if (weight == 0.0 && derivative == 0.0)
       continue;
     const uint64_t slice = first_slice + (uint64_t)j * window->time_slice_stride;
@@ -183,7 +238,7 @@ static NUMERICAL_GEOMETRY_HD termination_type_t hermite_geometry_at_point(
     if (grid == NULL)
       return FAILURE_TEMPORAL_INTERPOLATION;
     const bool need_extra = geometry != NULL && weight != 0.0 &&
-        (HERMITE_EXTRA_COMPONENTS == 40 || (HERMITE_EXTRA_COMPONENTS == 10 && slice != 0 && slice != final_slice));
+        (HERMITE_EXTRA_COMPONENTS == 40 || use_stored_d0);
     NumericalHermiteSlice result;
     if (!spatial_hermite_interpolate_slice(&spatial, grid, need_metric_derivatives && weight != 0.0,
                                            need_extra, &result))
@@ -193,19 +248,18 @@ static NUMERICAL_GEOMETRY_HD termination_type_t hermite_geometry_at_point(
       d_adm[0][n] += derivative * result.adm[n];
       d_adm[1][n] += weight * result.d_rho[n];
       d_adm[2][n] += weight * result.d_z[n];
-    } // END LOOP: interpolate ADM factors in coordinate time
+    } // END LOOP: interpolate ADM factors in time
     if (need_extra)
       for (int n = 0; n < HERMITE_EXTRA_COMPONENTS; ++n)
         extra[n] += weight * result.extra[n];
   } // END LOOP: retained slices
-  return hermite_cartesian_geometry(params, spatial.native, spatial_context->stored_phi_samples[0], rho,
-                                     adm, d_adm, extra, metric, geometry) ? ACTIVE : FAILURE_TEMPORAL_INTERPOLATION;
+  return hermite_cartesian_geometry(params, spatial.native, spatial_context->stored_phi_samples[0],
+                                     adm, d_adm, extra, use_stored_d0, metric, geometry) ? ACTIVE : FAILURE_TEMPORAL_INTERPOLATION;
 } // END FUNCTION: hermite_geometry_at_point
 """
 
 
 def register_CFunction_numerical_interpolation_hermite(
-    project_dir: str,
     normalized_eom: bool = False,
     fast_light: bool = False,
     track_synthetic_slice_usage: bool = False,
@@ -214,20 +268,35 @@ def register_CFunction_numerical_interpolation_hermite(
     """
     Register the Hermite interpolation wrapper for a photon chunk.
 
-    :param project_dir: Generated project directory for the horizon angular interpolation header.
     :param normalized_eom: Whether the RKF45 stage time comes from the step.
     :param fast_light: Whether to evaluate geometry at the observer time.
     :param track_synthetic_slice_usage: Whether to record frozen-endpoint requests.
     :param cuda_hermite: Whether to register the Hermite CUDA stage launcher.
     """
-    copy_files(
-        package="nrpy.infrastructures.BHaH.interpolation",
-        filenames_list=["interpolation_lagrange_uniform_scalar.h"],
-        project_dir=project_dir,
-        subdirectory="interpolation",
-    )
     temporal.register_temporal_hermite_interpolation()
     spatial.register_azimuthal_symmetry_spatial_hermite_interpolation(cuda_hermite)
+    rfm = reference_metric["SinhCylindricalv2n2"]
+    expressions = [
+        sp.sympify(rfm.Jac_dUrfm_dDCartUD[native_direction][cartesian_direction])
+        for native_direction in range(3)
+        for cartesian_direction in range(3)
+    ]
+    substitutions = {
+        symbol: sp.Symbol(f"params->{symbol}")
+        for expression in expressions
+        for symbol in expression.free_symbols
+        if str(symbol) not in ("xx0", "xx1", "xx2")
+    }
+    inverse_jacobian = c_codegen(
+        [expression.xreplace(substitutions) for expression in expressions],
+        [f"inverse_jacobian[{i}][{j}]" for i in range(3) for j in range(3)],
+        include_braces=False,
+        verbose=False,
+    )
+    Bdefines_h.register_BHaH_defines(
+        "time_window_manager_numerical_spatial_hermite_wrapper",
+        _RECONSTRUCT_METRIC.replace("@INVERSE_JACOBIAN@", inverse_jacobian),
+    )
     time_params = (
         "const double *restrict d_integration_param_bundle, "
         "const double *restrict d_h, const int stage, "
@@ -239,7 +308,7 @@ def register_CFunction_numerical_interpolation_hermite(
     if fast_light:
         time_expression = "commondata->t_start"
     elif normalized_eom:
-        stage_weights = "const double stage_weights[6] = {0, 1.0/4.0, 3.0/8.0, 12.0/13.0, 1, 1.0/2.0};"
+        stage_weights = f"const double stage_weights[6] = {RKF45_STAGE_TIME_FRACTIONS};"
         time_expression = (
             "d_integration_param_bundle[i] + d_h[i] * "
             "(stage >= 1 && stage <= 6 ? "
@@ -290,20 +359,113 @@ def register_CFunction_numerical_interpolation_hermite(
         d_rhs_geometry_bundle[j*bundle_stride+i] = status == ACTIVE ? geometry[j] : NAN;
 """.replace("@TIME@", time_expression).replace("@STAGE_WEIGHTS@", stage_weights)
     if cuda_hermite:
-        _register_cuda_hermite(
-            interpolate_ray, diagnostics, time_params, normalized_eom
+        arguments = {
+            "commondata": "const commondata_struct *",
+            "params": "const params_struct *",
+            "spatial": "NumericalSpatialContext",
+            "window": "NumericalTimeWindowManager",
+            "d_f_bundle": "const double *",
+            "d_status": "termination_type_t *",
+        }
+        if normalized_eom:
+            arguments.update(
+                {
+                    "d_integration_param_bundle": "const double *restrict",
+                    "d_h": "const double *restrict",
+                    "stage": "const int",
+                }
+            )
+        arguments.update(
+            {
+                "diagnostic_by_photon": "synthetic_slice_usage_t *",
+                "d_metric_bundle": "double *",
+                "d_rhs_geometry_bundle": "double *",
+                "gradient_max": "double *",
+                "rk_stage": "const int",
+                "chunk_size": "const long int",
+                "bundle_stride": "const long int",
+            }
+        )
+        cuda_diagnostics = diagnostics.replace(
+            "d_photon_indices != NULL && ", ""
+        ).replace(
+            "diagnostic_by_photon[d_photon_indices[i]]", "diagnostic_by_photon[i]"
+        )
+        register_numerical_cuda_stage(
+            "numerical_hermite_stage_cuda",
+            arguments,
+            rf"""
+    const NumericalSpatialContext *spatial_context = &spatial;
+    const NumericalTimeWindowManager *numerical_window = &window;
+    {interpolate_ray.replace("@SKIP_RAY@", "return")}
+    {cuda_diagnostics}
+    if (gradient_max != NULL && d_rhs_geometry_bundle != NULL && status == ACTIVE) {{
+        double stage_max = 0.0;
+        for (int k = 0; k < 40; ++k)
+            stage_max = fmax(stage_max, fabs(geometry[k]));
+        gradient_max[i] = rk_stage == 1 ? stage_max : fmax(gradient_max[i], stage_max);
+    }} // END IF: accumulate metric derivative maximum
+""",
+            """Evaluate Hermite geometry on a CUDA photon chunk.
+@param[in] commondata Photon integration parameters.
+@param[in] params Numerical grid parameters.
+@param[in] spatial Stored azimuthal planes.
+@param[in] window Retained spacetime slices in device memory.
+@param[in] d_f_bundle Intermediate photon state.
+@param[in,out] d_status Per-photon interpolation status.
+@param[in,out] diagnostic_by_photon First frozen endpoint queries, if requested.
+@param[out] d_metric_bundle Interpolated Cartesian metric.
+@param[out] d_rhs_geometry_bundle Interpolated metric derivatives or Christoffels.
+@param[in,out] gradient_max Maximum metric derivative over the attempted step.
+@param rk_stage Current RKF45 stage for derivative diagnostics.
+@param chunk_size Number of photons.
+@param bundle_stride Distance between state components.
+"""
+            + (
+                "@param[in] d_integration_param_bundle Coordinate times at the start of the attempt.\n"
+                "@param[in] d_h Per-photon step sizes.\n"
+                "@param stage Current stage for coordinate-time evaluation.\n"
+                if normalized_eom
+                else ""
+            ),
+            threads_per_block=64,
+            subdirectory="interpolation",
         )
     cfc.register_CFunction(
         subdirectory="interpolation",
         includes=["BHaH_defines.h", "BHaH_function_prototypes.h"],
-        prefunc=_RECONSTRUCT_METRIC,
-        desc="Interpolate the numerical metric and geometry at each active photon state.",
+        desc="""Interpolate the numerical metric and geometry at each active photon state.
+
+@param[in] commondata Photon integration parameters.
+@param[in] params Numerical grid parameters.
+@param[in] spatial_context Azimuth of the stored plane.
+@param[in] numerical_window Retained spacetime slices.
+@param[in] d_f_bundle Intermediate photon state.
+@param[in,out] d_status Per-photon interpolation status.
+@param[out] d_metric_bundle Interpolated Cartesian metric.
+@param[out] d_rhs_geometry_bundle Interpolated metric derivatives or Christoffels, when requested.
+@param chunk_size Number of photons in the current chunk.
+@param bundle_stride Distance between state components.
+"""
+        + (
+            "@param[in] d_integration_param_bundle Coordinate times at the start of the attempt.\n"
+            "@param[in] d_h Per-photon step sizes.\n"
+            "@param stage Current stage for coordinate-time evaluation.\n"
+            if normalized_eom
+            else ""
+        )
+        + (
+            "@param[in] d_photon_indices Photon indices within the tile.\n"
+            "@param[in,out] diagnostic_by_photon First frozen endpoint queries.\n"
+            if track_synthetic_slice_usage
+            else ""
+        ),
         cfunc_type="void",
         name="numerical_interpolation_hermite",
         params=(
             "const commondata_struct *restrict commondata, "
             "const params_struct *restrict params, "
-            "const azimuthal_symmetry_spatial_lagrange_context_struct *restrict spatial_context, "
+            "const NumericalSpatialContext *restrict spatial_context, "
             "const NumericalTimeWindowManager *restrict numerical_window, "
             "const double *restrict d_f_bundle, termination_type_t *restrict d_status, "
             f"{time_params}{diagnostics_params}double *restrict d_metric_bundle, "
@@ -327,60 +489,4 @@ def register_CFunction_numerical_interpolation_hermite(
             ),
         ),
         include_CodeParameters_h=False,
-    )
-
-
-def _register_cuda_hermite(
-    interpolate_ray: str, diagnostics: str, time_params: str, normalized_eom: bool
-) -> None:
-    """
-    Register a CUDA launcher that evaluates the Hermite geometry at each stage.
-
-    :param interpolate_ray: Per-photon interpolation and output code.
-    :param diagnostics: Frozen-endpoint sampling code.
-    :param time_params: Optional normalized RKF45 time parameters.
-    :param normalized_eom: Whether to pass the normalized RKF45 time parameters.
-    """
-    args = (
-        "const commondata_struct *commondata, const params_struct *params, "
-        "azimuthal_symmetry_spatial_lagrange_context_struct spatial, NumericalTimeWindowManager window, "
-        "const double *d_f_bundle, termination_type_t *d_status, "
-        f"{time_params}synthetic_slice_usage_t *diagnostic_by_photon, "
-        "double *d_metric_bundle, double *d_rhs_geometry_bundle, double *gradient_max, "
-        "const int rk_stage, const long int chunk_size, const long int bundle_stride"
-    )
-    diagnostics = diagnostics.replace("d_photon_indices != NULL && ", "").replace(
-        "diagnostic_by_photon[d_photon_indices[i]]", "diagnostic_by_photon[i]"
-    )
-    cfc.register_CFunction(
-        subdirectory="interpolation",
-        includes=["BHaH_defines.h", "BHaH_function_prototypes.h"],
-        prefunc=_RECONSTRUCT_METRIC + rf"""
-static __global__ void numerical_hermite_stage({args}) {{
-    const long int i = (long int)blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= chunk_size) return;
-    const azimuthal_symmetry_spatial_lagrange_context_struct *spatial_context = &spatial;
-    const NumericalTimeWindowManager *numerical_window = &window;
-    {interpolate_ray.replace("@SKIP_RAY@", "return")}
-    {diagnostics}
-    if (gradient_max != NULL && status == ACTIVE) {{
-        double stage_max = 0.0;
-        for (int k = 0; k < 40; ++k)
-            stage_max = fmax(stage_max, fabs(geometry[k]));
-        gradient_max[i] = rk_stage == 1 ? stage_max : fmax(gradient_max[i], stage_max);
-    }} // END IF: accumulate the largest metric derivative over this attempt
-}} // END FUNCTION: numerical_hermite_stage
-""",
-        desc="Evaluate the numerical geometry for a CUDA photon chunk.",
-        cfunc_type="void",
-        name="numerical_hermite_stage_cuda",
-        params=f"{args}, const int stream_idx",
-        body=rf"""
-    numerical_hermite_stage<<<(chunk_size + 63) / 64, 64, 0, streams[stream_idx]>>>(
-        commondata, params, spatial, window, d_f_bundle, d_status,
-        {"d_integration_param_bundle, d_h, stage, " if normalized_eom else ""}
-        diagnostic_by_photon, d_metric_bundle, d_rhs_geometry_bundle, gradient_max,
-        rk_stage, chunk_size, bundle_stride);
-    numerical_cuda_check(cudaGetLastError(), "Hermite stage launch");
-""",
     )

@@ -31,7 +31,6 @@ from typing import Union, cast
 
 import nrpy.c_function as cfc
 import nrpy.helpers.parallel_codegen as pcg
-import nrpy.infrastructures.BHaH.BHaH_defines_h as Bdefines_h
 import nrpy.params as par
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.interpolation.azimuthal_symmetry_spatial_lagrange_interpolation import (
     register_CFunction_azimuthal_symmetry_spatial_lagrange_interpolation,
@@ -41,6 +40,9 @@ from nrpy.infrastructures.BHaH.general_relativity.geodesics.interpolation.tempor
 )
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.interpolation.time_window_manager_numerical import (
     time_window_manager_numerical,
+)
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.rkf45_stage_update import (
+    RKF45_STAGE_TIME_FRACTIONS,
 )
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.time_slot_manager_helpers import (
     time_slot_manager_helpers,
@@ -174,19 +176,6 @@ def register_CFunction_numerical_interpolation_lagrange(
             "track_synthetic_slice_usage must be a bool, got "
             f"{type(track_synthetic_slice_usage).__name__}."
         )
-    if track_synthetic_slice_usage:
-        Bdefines_h.register_BHaH_defines(
-            "synthetic_slice_usage",
-            r"""
-    // Records the first RKF45 interpolation request that uses synthetic temporal nodes.
-    typedef struct {
-      bool used_lower_endpoint;
-      double lower_request_time;
-      bool used_upper_endpoint;
-      double upper_request_time;
-    } synthetic_slice_usage_t; // END STRUCT: synthetic_slice_usage_t
-    """,
-        )
     static_endpoint_time_derivative_c_code = (
         """        // Static endpoints must not reuse stored dynamic time derivatives.
         for (int metric_component = 0;
@@ -241,11 +230,14 @@ def register_CFunction_numerical_interpolation_lagrange(
         coordinate_time_c_code = r"""
     const REAL integration_param = (REAL)d_integration_param_bundle[i];
     const REAL h = (REAL)d_h[i];
+    const double rkf45_stage_time_fractions[] = @RKF45_STAGE_TIME_FRACTIONS@;
     const REAL rkf45_stage_time_fraction =
         (stage >= 1 && stage <= 6)
-            ? (REAL[]){0.0, 1.0 / 4.0, 3.0 / 8.0, 12.0 / 13.0, 1.0, 1.0 / 2.0}[stage - 1]
+            ? rkf45_stage_time_fractions[stage - 1]
             : NAN;
-    const REAL t = integration_param + rkf45_stage_time_fraction * h;"""
+    const REAL t = integration_param + rkf45_stage_time_fraction * h;""".replace(
+            "@RKF45_STAGE_TIME_FRACTIONS@", RKF45_STAGE_TIME_FRACTIONS
+        )
     else:
         integration_parameter_params = ""
         integration_parameter_desc = ""
@@ -385,7 +377,7 @@ independently ray-by-ray.
     params = (
         """const commondata_struct *restrict commondata,
                 const params_struct *restrict params,
-                const azimuthal_symmetry_spatial_lagrange_context_struct *restrict spatial_context,
+                const NumericalSpatialContext *restrict spatial_context,
                 const NumericalTimeWindowManager *restrict numerical_window,
                 const double *restrict d_f_bundle,
                 termination_type_t *restrict d_status,

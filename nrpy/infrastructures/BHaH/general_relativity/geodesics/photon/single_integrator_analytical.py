@@ -131,7 +131,9 @@ When RKF45 trial debugging is enabled, ``rkf45_trials.txt`` records every
 adaptive-step trial and ``rkf45_stages.txt`` records all six analytic metric,
 connection, and right-hand-side stages of each trial in execution order.
 
-@return EXIT_SUCCESS on successful completion; EXIT_FAILURE if setup fails.
+@param argc Number of command-line arguments.
+@param[in] argv Command-line arguments.
+@return EXIT_SUCCESS on successful completion or EXIT_FAILURE if setup fails.
 """
 
     cfunc_type = "int"

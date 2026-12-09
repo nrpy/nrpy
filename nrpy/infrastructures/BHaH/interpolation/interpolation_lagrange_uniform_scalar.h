@@ -44,7 +44,7 @@ static inline void compute_inv_denom(const int INTERP_ORDER, REAL *RESTRICT inv_
       denom *= (REAL)(i - j);
     inv_denom[i] = 1.0 / denom;
   } // END LOOP: Precompute inverse denominators.
-} // END FUNCTION: compute_inv_denom()
+} // END FUNCTION: compute_inv_denom
 
 /**
  * Compute differences between a destination point and source stencil points.
@@ -61,8 +61,8 @@ static inline void compute_diffs_xi(const int INTERP_ORDER, const REAL dst_xi, c
 #pragma omp simd
   for (int j = 0; j < INTERP_ORDER; j++) {
     diffs[j] = dst_xi - src_xi_stencil[j];
-  } // END LOOP over j.
-} // END FUNCTION: compute_diffs_xi()
+  } // END LOOP: stencil nodes
+} // END FUNCTION: compute_diffs_xi
 
 /**
  * Compute Lagrange basis coefficients.
@@ -83,13 +83,13 @@ static inline void compute_lagrange_basis_coeffs_xi(const int INTERP_ORDER, cons
     // Compute product for j < i (scalar loop).
     for (int j = 0; j < i; j++) {
       numer_i *= diffs[j];
-    } // END LOOP over j < i.
+    } // END LOOP: preceding stencil nodes
     // Compute product for j > i (scalar loop).
     for (int j = i + 1; j < INTERP_ORDER; j++) {
       numer_i *= diffs[j];
-    } // END LOOP over j > i.
+    } // END LOOP: following stencil nodes
     lagrange_basis_coeffs_xi[i] = numer_i * inv_denom[i];
-  } // END LOOP over i.
-} // END FUNCTION: compute_lagrange_basis_coeffs_xi()
+  } // END LOOP: Lagrange basis coefficients
+} // END FUNCTION: compute_lagrange_basis_coeffs_xi
 
 #endif // INTERPOLATION_LAGRANGE_UNIFORM_SCALAR_H_

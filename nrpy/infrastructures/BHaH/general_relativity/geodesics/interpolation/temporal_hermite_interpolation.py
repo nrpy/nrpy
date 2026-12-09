@@ -1,4 +1,9 @@
-"""Generate Hermite weights for spatial intervals and saved coordinate times."""
+"""
+Generate Hermite weights for spatial intervals and saved coordinate times.
+
+Author: Dalton J. Moone
+        daltonmoone **at** gmail **dot** com
+"""
 
 from nrpy.infrastructures.BHaH import BHaH_defines_h as Bdefines_h
 
@@ -28,6 +33,14 @@ static inline NUMERICAL_GEOMETRY_HD long hermite_stencil_first(long knot, long c
 // Evaluate both endpoint expansions. In interval units, the basis for Taylor
 // coefficient k is u^k (1-u)^m times the expansion of (1-u)^(-m)
 // truncated at degree m-1-k, where m=(degree+1)/2.
+/**
+ * Evaluate one endpoint's Hermite basis in interval units.
+ *
+ * @param u Normalized distance from the endpoint.
+ * @param m Number of matched Taylor coefficients.
+ * @param[out] basis Coefficient weights.
+ * @param[out] derivative Derivatives of the coefficient weights.
+ */
 static inline NUMERICAL_GEOMETRY_HD void hermite_endpoint_basis(double u, int m, double basis[4], double derivative[4]) {
   const double v = 1.0 - u;
   const double u_power[4] = {1.0, u, u*u, u*u*u};
@@ -49,6 +62,20 @@ static inline NUMERICAL_GEOMETRY_HD void hermite_endpoint_basis(double u, int m,
 
 // Expand the nodal Lagrange basis about one knot to obtain its finite-difference
 // Taylor coefficients. Use offsets in units of this Hermite interval's width.
+/**
+ * Accumulate nodal finite-difference weights for one Hermite endpoint.
+ *
+ * @param[in] times Stencil node coordinates.
+ * @param start Index of the first finite-difference node.
+ * @param width Finite-difference sample count.
+ * @param knot Index of the endpoint knot.
+ * @param order Highest matched derivative order.
+ * @param interval Width of the Hermite interval.
+ * @param[in] basis Hermite endpoint weights.
+ * @param[in] derivative Hermite endpoint derivative weights.
+ * @param[in,out] weights Accumulated nodal weights.
+ * @return Whether the finite-difference nodes are distinct and finite.
+ */
 static inline NUMERICAL_GEOMETRY_HD bool hermite_add_endpoint_weights(
     const double times[], int start, int width, int knot, int order,
     double interval, const double basis[4], const double derivative[4],
@@ -76,6 +103,21 @@ static inline NUMERICAL_GEOMETRY_HD bool hermite_add_endpoint_weights(
   return true;
 } // END FUNCTION: hermite_add_endpoint_weights
 
+/**
+ * Combine the left and right Hermite endpoint weights.
+ *
+ * @param[in] nodes Stencil node coordinates.
+ * @param left Index of the interval's left knot.
+ * @param left_first First stencil index for the left knot.
+ * @param right_first First stencil index for the right knot.
+ * @param width Samples in a knot stencil.
+ * @param degree Hermite polynomial degree.
+ * @param freeze_left Whether to zero the left knot derivatives.
+ * @param freeze_right Whether to zero the right knot derivatives.
+ * @param query Coordinate at which to evaluate Hermite weights.
+ * @param[out] weights Value and derivative weights for the stencil.
+ * @return Whether the interval and weights are valid.
+ */
 static inline NUMERICAL_GEOMETRY_HD bool hermite_interval_weights(
     const double nodes[], int left, int left_first, int right_first, int width,
     int degree, bool freeze_left, bool freeze_right, double query,
@@ -93,7 +135,7 @@ static inline NUMERICAL_GEOMETRY_HD bool hermite_interval_weights(
       for (int k = 0; k < m; ++k) {
         basis[k] *= k % 2 == 0 ? 1.0 : -1.0;
         derivative[k] *= k % 2 == 0 ? -1.0 : 1.0;
-      } // END LOOP: convert right endpoint derivatives to increasing coordinate
+      } // END LOOP: orient right endpoint derivatives
     } // END IF: right endpoint
     weights->value[left+side] += basis[0];
     weights->derivative[left+side] += derivative[0];
@@ -110,6 +152,16 @@ static inline NUMERICAL_GEOMETRY_HD bool hermite_interval_weights(
   return true;
 } // END FUNCTION: hermite_interval_weights
 
+/**
+ * Select retained time samples and compute their Hermite weights.
+ *
+ * @param[in] window Saved coordinate times and slice selection.
+ * @param degree Temporal Hermite polynomial degree.
+ * @param query Photon coordinate time.
+ * @param[out] first_slice First stored slice index in the stencil.
+ * @param[out] weights Value and coordinate-time derivative weights.
+ * @return Whether time interpolation weights were found.
+ */
 static inline NUMERICAL_GEOMETRY_HD bool temporal_hermite_interpolation_weights(
     const NumericalTimeWindowManager *window, int degree, double query,
     uint64_t *first_slice, NumericalHermiteWeights *weights) {

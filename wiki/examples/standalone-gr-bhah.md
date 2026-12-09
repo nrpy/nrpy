@@ -5,7 +5,7 @@
 
 ## Summary
 
-Four generators in `nrpy/examples/` emit standalone single-patch BHaH general-relativity projects under `project/<project_name>/`: `two_blackholes_collide.py` (lightweight Brill-Lindquist head-on binary), `spinning_blackhole.py` (UIUC spinning puncture), `blackhole_spectroscopy.py` (quasicircular TwoPunctures binary with optional `--fccz4`, checkpointing, and `Psi4`), and `kasner_exact_evolution.py` (cosmological `GeneralRFM_fisheyeN1` benchmark). Each recreates its `project/<project_name>/` directory before emitting C/CUDA sources, `<project_name>.par`, and a `Makefile`.
+Four generators in `nrpy/examples/` emit standalone single-patch BHaH general-relativity projects under `project/<project_name>/`: `two_blackholes_collide.py` (lightweight Brill-Lindquist head-on binary), `spinning_blackhole.py` (UIUC spinning puncture), `blackhole_spectroscopy.py` (quasicircular TwoPunctures binary with optional `--fccz4`, `--cce`, checkpointing, and `Psi4`), and `kasner_exact_evolution.py` (cosmological `GeneralRFM_fisheyeN1` benchmark). Each recreates its `project/<project_name>/` directory before emitting C/CUDA sources, `<project_name>.par`, and a `Makefile`.
 
 ## Detail
 
@@ -20,7 +20,9 @@ Four generators in `nrpy/examples/` emit standalone single-patch BHaH general-re
 
 BSSN is the default. The `--fccz4` flag switches to fCCZ4 RHS/gauge kernels and zeroes `Theta_fCCZ4` only on fresh ADM-to-BSSN/fCCZ4 conversion (checkpoint restore returns earlier without zeroing `Theta_fCCZ4`). Both formulations run `enforce_detgbar_equals_detghat_trAzero` after initial-data boundaries and in the MoL post-RHS step.
 
-Evidence (scientific/interface requirement): `blackhole_spectroscopy.py` (`--fccz4`, MoL/ID calls); corroboration: `BHaH/general_relativity/initial_data.py`; `ADM_Initial_Data_Reader__BSSN_Converter.py`; `BHaH/general_relativity/enforce_detgbar_equals_detghat_trAzero.py`.
+`--cce` enables [SpECTRE CCE worldtube output](../infrastructures/bhah/diagnostics-output-and-checkpointing.md#spectre-cce-worldtube-output). It requires OpenMP and double precision. The generated Makefile links HDF5 through `pkg-config hdf5`.
+
+Evidence (scientific/interface requirement): `blackhole_spectroscopy.py` (`--fccz4`, `--cce`, MoL/ID calls); corroboration: `BHaH/general_relativity/initial_data.py`; `ADM_Initial_Data_Reader__BSSN_Converter.py`; `BHaH/general_relativity/enforce_detgbar_equals_detghat_trAzero.py`.
 
 ### Numerical Spacetime Export
 
@@ -54,7 +56,7 @@ On the three black-hole generators, `--cuda` emits `.cu` files, `cuda_intrinsics
 
 - [README.md](../../README.md) - `## Lightweight Single-Patch BH@H Example`, `### Standalone BHaH Generators`
 - [two_blackholes_collide.py](../../nrpy/examples/two_blackholes_collide.py) - `project_name`, `CoordSystem`, `IDtype`, `--raytracing-time`, `enable_bhahaha`
-- [blackhole_spectroscopy.py](../../nrpy/examples/blackhole_spectroscopy.py) - `parser`, `enable_fCCZ4`, `IDtype`, `TwoPunctures_lib`, `enable_psi4_diagnostics`, `read_checkpoint`, `write_checkpoint`
+- [blackhole_spectroscopy.py](../../nrpy/examples/blackhole_spectroscopy.py) - `parser`, `enable_fCCZ4`, `enable_cce_diagnostics`, `IDtype`, `TwoPunctures_lib`, `enable_psi4_diagnostics`, `read_checkpoint`, `write_checkpoint`
 - [spinning_blackhole.py](../../nrpy/examples/spinning_blackhole.py) - `project_name`, `CoordSystem`, `IDtype`, `default_BH_spin_chiU`
 - [kasner_exact_evolution.py](../../nrpy/examples/kasner_exact_evolution.py) - `parser`, `CoordSystem`, `IDtype`, `LapseEvolutionOption`, `ShiftEvolutionOption`
 - [initial_data.py](../../nrpy/infrastructures/BHaH/general_relativity/initial_data.py) - `register_CFunction_initial_data`

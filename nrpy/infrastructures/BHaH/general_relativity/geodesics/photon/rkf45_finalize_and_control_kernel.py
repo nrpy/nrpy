@@ -154,7 +154,7 @@ def rkf45_finalize_and_control_kernel(
     ...         _ = os.environ.pop("XDG_CACHE_HOME", None)
     ...     else:
     ...         _ = os.environ.__setitem__("XDG_CACHE_HOME", old_cache_home)
-    >>> "rkf45_log_energy_tolerance" in generated
+    >>> "rkf45_log_energy_tolerance" in generated and "p_L1" not in generated
     True
     >>> "rkf45_constraint_tolerance" not in generated
     True
@@ -169,6 +169,15 @@ def rkf45_finalize_and_control_kernel(
     >>> "h_new_abs > commondata->rkf45_max_delta_t" not in generated
     True
     >>> "const double allowed_delta_t" in generated
+    True
+    >>> import re
+    >>> accepted_step = generated.split("ACCEPTED STEP MEMORY COMMIT", 1)[1].split("REJECTED STEP HANDLING", 1)[0]
+    >>> emitted = re.sub(r"\s+", "", accepted_step)
+    >>> "WriteCUDA(&d_status[i],ACTIVE);" in emitted
+    True
+    >>> "commondata,h_new,f_5th_cache[4],&next_step_status" in emitted
+    True
+    >>> "if(next_step_status!=ACTIVE)h_new=0.0;" in emitted
     True
     >>> cfc.CFunction_dict.clear()
     >>> with tempfile.TemporaryDirectory(dir=os.getcwd()) as temp_dir:
@@ -521,7 +530,7 @@ def rkf45_finalize_and_control_kernel(
     // OPENMP LOOP ARCHITECTURE
     //==========================================
     // Distribute photon rays across available CPU threads for parallel evaluation.
-    #pragma omp parallel for
+    #pragma omp parallel for if(chunk_size > 1)
     for(long int i = 0; i < chunk_size; i++) {
         """
         loop_postamble = "    } // END LOOP: for i over chunk_size rays"
@@ -686,7 +695,7 @@ static inline int rkf45_checked_floor_to_long(
             if (rkf45_checked_floor_to_long(slot_position, &slot_idx) != 0) {{
                 h_new_abs = {cd_access}rkf45_h_min;
                 h_new = h_sign * h_new_abs;
-                WriteCUDA(&d_status[i], FAILURE_GENERIC);
+                next_step_status = FAILURE_GENERIC;
             }} else {{
                 const double slot_lower =
                     {cd_access}slot_manager_t_min +
@@ -732,7 +741,7 @@ static inline int rkf45_checked_floor_to_long(
 
             if (rkf45_checked_floor_to_long(slot_position, &slot_idx) != 0) {{
                 h_new = {cd_access}rkf45_h_min;
-                WriteCUDA(&d_status[i], FAILURE_GENERIC);
+                next_step_status = FAILURE_GENERIC;
             }} else {{
                 const double slot_lower =
                     {cd_access}slot_manager_t_min +
@@ -759,7 +768,7 @@ static inline int rkf45_checked_floor_to_long(
                         // numerical time window that the companion manager
                         // promised to keep available.
                         h_new = time_window_h_cap;
-                        WriteCUDA(&d_status[i], FAILURE_GENERIC);
+                        next_step_status = FAILURE_GENERIC;
                     }} else {{
                         h_new = fmin(h_new, time_window_h_cap);
                         h_new = fmax(h_new, {cd_access}rkf45_h_min);
@@ -769,13 +778,23 @@ static inline int rkf45_checked_floor_to_long(
         }} // END BLOCK: numerical time-window accepted-step cap
 """
 
+    momentum_floor = (
+        ""
+        if normalized_eom
+        else """
+    // Use the initial spatial momentum norm as the RKF45 error scale floor.
+    const double px = ReadCUDA(&d_f_start[IDX_F(5, i)]);
+    const double py = ReadCUDA(&d_f_start[IDX_F(6, i)]);
+    const double pz = ReadCUDA(&d_f_start[IDX_F(7, i)]);
+    const double p_L1 = AddCUDA(AbsCUDA(px), AddCUDA(AbsCUDA(py), AbsCUDA(pz)));
+"""
+    )
     if normalized_eom:
         tolerance_load = rf"""
     const double log_energy_tol =
         {cd_access}rkf45_log_energy_tolerance;
 """
         error_normalization = r"""
-        (void)p_L1;
         if (comp > 0 && comp < 8) {
             const double state_mag = fmax(AbsCUDA(f_n), AbsCUDA(f_5th_val));
             double scale = 0.0;
@@ -908,18 +927,7 @@ static inline int rkf45_checked_floor_to_long(
     double err_norm = 0.0; // Accumulator for the maximum normalized truncation error norm $L_\infty$.
 {trial_debug_initialization}
 
-    //==========================================
-    // L1 MOMENTUM FLOOR
-    //==========================================
-    // Evaluates the $L_1$ momentum floor using the initial state to avoid redundant memory reads inside the main loop.
-    double p_L1 = 0.0; // Intermediate accumulator for the $L_1$ momentum floor.
-    {{
-        const double px = ReadCUDA(&d_f_start[IDX_F(5, i)]); // Spatial momentum $p_x$.
-        const double py = ReadCUDA(&d_f_start[IDX_F(6, i)]); // Spatial momentum $p_y$.
-        const double pz = ReadCUDA(&d_f_start[IDX_F(7, i)]); // Spatial momentum $p_z$.
-        p_L1 = AddCUDA(AbsCUDA(px), AddCUDA(AbsCUDA(py), AbsCUDA(pz))); // The scalar $L_1$ momentum norm.
-    }} // END BLOCK: L1 momentum floor calculation
-
+{momentum_floor}
     for (int comp = 0; comp < 9; ++comp) {{
         //==========================================
         // BASE STATE AND DERIVATIVE COMPONENT LOAD
@@ -994,9 +1002,9 @@ static inline int rkf45_checked_floor_to_long(
 
         // Reset Retries & Set Status.
         WriteCUDA(&d_retries[i], 0); // Resets the retry counter to zero for the active ray.
-        WriteCUDA(&d_status[i], ACTIVE); // Updates the ray status flag to active.
+        WriteCUDA(&d_status[i], ACTIVE); // Preserve the accepted step for event detection.
 
-{accepted_time_window_step_cap}
+@NEXT_STEP_STATUS@{accepted_time_window_step_cap}
 @TEMPORAL_CAP_DIAGNOSTIC@@ACCEPTED_TEMPORAL_CAP@
         // Commit the newly adapted step size $h$ to memory.
         WriteCUDA(&d_h[i], h_new); // Commits the newly adapted step size $h$ to memory.
@@ -1030,23 +1038,39 @@ static inline int rkf45_checked_floor_to_long(
     #undef IDX_K
     """
 
-    core_math = core_math.replace(
-        "@ACCEPTED_TEMPORAL_CAP@",
-        (
-            """        h_new = rkf45_cap_numerical_step(
-            commondata, h_new, f_5th_cache[4], &d_status[i]);"""
-            if enable_numerical_time_window_step_cap
-            else ""
-        ),
-    ).replace(
-        "@REJECTED_TEMPORAL_CAP@",
-        (
-            """        h_new = rkf45_cap_numerical_step(
-            commondata, h_new, ReadCUDA(&d_f_start[IDX_F(4, i)]),
-            &d_status[i]);"""
-            if enable_numerical_time_window_step_cap
-            else ""
-        ),
+    core_math = (
+        core_math.replace(
+            "@NEXT_STEP_STATUS@",
+            (
+                "        termination_type_t next_step_status = ACTIVE;\n"
+                if enable_numerical_time_window_step_cap
+                else ""
+            ),
+        )
+        .replace(
+            "@ACCEPTED_TEMPORAL_CAP@",
+            (
+                """        h_new = rkf45_cap_numerical_step(
+            commondata, h_new, f_5th_cache[4], &next_step_status);
+        // Zero marks an accepted step with no permissible next step.
+        if (next_step_status != ACTIVE)
+            h_new = 0.0;"""
+                if enable_numerical_time_window_step_cap
+                else ""
+            ),
+        )
+        .replace(
+            "@REJECTED_TEMPORAL_CAP@",
+            (
+                """        if (d_status[i] == REJECTED) {
+            h_new = rkf45_cap_numerical_step(
+                commondata, h_new, ReadCUDA(&d_f_start[IDX_F(4, i)]),
+                &d_status[i]);
+        } // END IF: cap retry step"""
+                if enable_numerical_time_window_step_cap
+                else ""
+            ),
+        )
     )
 
     temporal_cap_diagnostic = (

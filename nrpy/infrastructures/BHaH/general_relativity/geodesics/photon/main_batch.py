@@ -15,8 +15,6 @@ Author: Dalton J. Moone
         daltonmoone **at** gmail **dot** com
 """
 
-import logging
-
 import nrpy.c_function as cfc
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.handle_terminal_plane_intersection import (
     register_photon_plane_validation,
@@ -24,10 +22,6 @@ from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.handle_termin
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.set_initial_conditions_kernel import (
     register_photon_tile_counts,
 )
-
-# Configure logging to adhere to static analysis and project standards
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
 
 
 def main(
@@ -79,7 +73,11 @@ def main(
             "norm_abs_bin_name, norm_abs_non_terminal_bin_name, "
             "synthetic_slice_usage_bin_name, "
             "non_terminal_crossings_path, terminal_crossings_path, puncture_bin_name"
-            f"{Lz_path_argument});"
+            f"{Lz_path_argument}\n"
+            "#if NUMERICAL_CUDA_HERMITE\n"
+            "                , &cuda_workspace\n"
+            "#endif\n"
+            "            );"
         )
     else:
         batch_integrator_call = (
@@ -136,7 +134,7 @@ def main(
                          "light_blueprint_puncture_%02d_%02d.bin", tx, ty);
             } else {
                 puncture_bin_name[0] = '\\0';
-            } // END IF: select puncture output filename
+            } // END ELSE: disable puncture output
             if (commondata.perform_normalization_check) {
                 snprintf(
                     norm_abs_bin_name,
@@ -189,9 +187,12 @@ def main(
                 terminal_name_status < 0 ||
                 (size_t)terminal_name_status >= sizeof(terminal_crossings_path)) {
                 fprintf(stderr, "ERROR: plane crossing filename is too long.\n");
+#if NUMERICAL_CUDA_HERMITE
+                numerical_cuda_free(cuda_workspace);
+#endif
                 free(results_buffer);
                 return 1;
-            }
+            } // END IF: crossing filename too long
 """
     if axisymmetric_about_z:
         numerical_sidecar_path_setup += r"""
@@ -447,6 +448,9 @@ def main(
     //==========================================
     // ANGULAR SAMPLE TILING LOOP
     //==========================================
+#if NUMERICAL_CUDA_HERMITE
+    NumericalCudaWorkspace *cuda_workspace = NULL;
+#endif
     for (int ty = 0; ty < commondata.tiles_height; ++ty) {{
         for (int tx = 0; tx < commondata.tiles_width; ++tx) {{
             // Only active tile indices change. Observer setup, fields of view,
@@ -496,6 +500,9 @@ def main(
                 "light_blueprint_%02d_%02d.bin", tx, ty);
             if (name_status < 0 || (size_t)name_status >= sizeof(bin_name)) {{
                 fprintf(stderr, "ERROR: blueprint filename is too long.\\n");
+#if NUMERICAL_CUDA_HERMITE
+                numerical_cuda_free(cuda_workspace);
+#endif
                 free(results_buffer);
                 return 1;
             }} // END IF: blueprint filename overflow
@@ -525,12 +532,18 @@ def main(
             }} // END LOOP: select blueprint version
 
             if (write_blueprint_file(bin_name, &header, results_buffer, record_count) != 0) {{
+#if NUMERICAL_CUDA_HERMITE
+                numerical_cuda_free(cuda_workspace);
+#endif
                 free(results_buffer);
                 return 1;
             }} // END IF: blueprint write failed
         }} // END LOOP: tile columns
     }} // END LOOP: tile rows
 
+#if NUMERICAL_CUDA_HERMITE
+    numerical_cuda_free(cuda_workspace);
+#endif
     free(results_buffer);
     printf("Simulation successful. Data stored in native blueprint tiles.\\n");
     return 0;

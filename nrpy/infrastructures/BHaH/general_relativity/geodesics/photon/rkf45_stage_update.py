@@ -184,7 +184,18 @@ def rkf45_stage_update(host_trial: bool = False, numerical_cuda: bool = False) -
 
     if numerical_cuda:
         register_numerical_cuda_stage(
-            "rkf45_stage_update_numerical_cuda", arg_dict_cuda, core_math
+            "rkf45_stage_update_numerical_cuda",
+            arg_dict_cuda,
+            core_math,
+            """Update the intermediate RKF45 state.
+@param[in] d_f_start State at the start of the attempt.
+@param[in] d_k_bundle RKF45 stage derivatives.
+@param[in] d_h Per-photon step sizes.
+@param stage Current RKF45 stage.
+@param chunk_size Number of photons.
+@param[out] d_f_temp Intermediate state.
+@param bundle_stride Distance between state components.
+""",
         )
 
     kernel_body = f"{loop_preamble}\n{core_math}\n{loop_postamble}"

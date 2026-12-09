@@ -432,6 +432,12 @@ static void raytracing_data_abort_with_message(const char *restrict message) {
   exit(1);
 } // END FUNCTION: raytracing_data_abort_with_message
 
+/**
+ * Set numerical slice file permissions according to the process umask.
+ *
+ * @param temporary_fd File descriptor of the temporary numerical slice.
+ * @param[in] temporary_filename Name of the temporary slice file.
+ */
 static void raytracing_data_set_output_permissions(const int temporary_fd, const char *temporary_filename) {
   const mode_t current_umask = umask((mode_t)0);
   umask(current_umask);
@@ -485,7 +491,7 @@ static uint32_t raytracing_data_u32_from_nonnegative_int_or_abort(
             label,
             value);
     exit(1);
-  } // END IF: value exceeds uint64 range
+  } // END IF: value exceeds uint32 range
   return (uint32_t)value;
 } // END FUNCTION: raytracing_data_u32_from_nonnegative_int_or_abort
 
@@ -1082,12 +1088,6 @@ static void raytracing_data_write_slice(
       griddata[0].xx[1],
       griddata[0].xx[2],
   };
-  const uint32_t Nxx0 =
-      raytracing_data_u32_from_nonnegative_int_or_abort(params->Nxx0, "Nxx0");
-  const uint32_t Nxx1 =
-      raytracing_data_u32_from_nonnegative_int_or_abort(params->Nxx1, "Nxx1");
-  const uint32_t Nxx2 =
-      raytracing_data_u32_from_nonnegative_int_or_abort(params->Nxx2, "Nxx2");
   const uint32_t Nxx_plus_2NGHOSTS0_u32 =
       raytracing_data_u32_from_nonnegative_int_or_abort(
       params->Nxx_plus_2NGHOSTS0, "Nxx_plus_2NGHOSTS0");
@@ -1107,9 +1107,6 @@ static void raytracing_data_write_slice(
   const int64_t payload_i0_start = -(int64_t)NGHOSTS;
   const int64_t payload_i1_start = -(int64_t)NGHOSTS;
   const int64_t payload_i2_start = -(int64_t)NGHOSTS;
-  const int64_t payload_i0_end = (int64_t)Nxx0 + (int64_t)NGHOSTS;
-  const int64_t payload_i1_end = (int64_t)Nxx1 + (int64_t)NGHOSTS;
-  const int64_t payload_i2_end = (int64_t)Nxx2 + (int64_t)NGHOSTS;
   SET_NXX_PLUS_2NGHOSTS_VARS(0);
 """
     for mode_name in selected_modes:

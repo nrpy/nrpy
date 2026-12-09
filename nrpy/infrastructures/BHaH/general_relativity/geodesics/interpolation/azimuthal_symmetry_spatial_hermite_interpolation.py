@@ -1,4 +1,9 @@
-"""Interpolate numerical ADM factors on the axisymmetric spatial grid."""
+"""
+Interpolate numerical ADM factors on the axisymmetric spatial grid.
+
+Author: Dalton J. Moone
+        daltonmoone **at** gmail **dot** com
+"""
 
 from nrpy.infrastructures.BHaH import BHaH_defines_h as Bdefines_h
 from nrpy.infrastructures.BHaH.xx_tofrom_Cart import (
@@ -17,7 +22,7 @@ def register_azimuthal_symmetry_spatial_hermite_interpolation(
     register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
         "SinhCylindricalv2n2",
         use_numerical_spacetime_nghosts=True,
-        enable_numerical_cuda=cuda_hermite,
+        device_callable=cuda_hermite,
     )
     Bdefines_h.register_BHaH_defines(
         "time_window_manager_numerical_spatial_hermite",
@@ -37,6 +42,19 @@ typedef struct {
   double extra[40];
 } NumericalHermiteSlice;
 
+/**
+ * Evaluate the Hermite weights along one cell-centered coordinate.
+ *
+ * @param target Query coordinate.
+ * @param lower Lower physical grid boundary.
+ * @param spacing Native grid spacing.
+ * @param ghosts Number of ghost zones.
+ * @param count Stored sample count.
+ * @param degree Hermite polynomial degree.
+ * @param[out] first_node Index of the first stencil sample.
+ * @param[out] weights Value and native derivative weights.
+ * @return Whether the stencil contains the target.
+ */
 static inline NUMERICAL_GEOMETRY_HD bool spatial_hermite_weights(
     double target, double lower, double spacing, int ghosts, int count,
     int degree, int *first_node, NumericalHermiteWeights *weights) {
@@ -44,7 +62,7 @@ static inline NUMERICAL_GEOMETRY_HD bool spatial_hermite_weights(
   if (!(sample_index >= 0.0 && sample_index <= count-1))
     return false;
   const int left = sample_index < count-1 ? (int)floor(sample_index) : count-2;
-  const int width = degree == 7 ? 9 : 5;
+  const int width = degree + 2;
   *first_node = (int)hermite_stencil_first(left, count, width);
   const int right_first = (int)hermite_stencil_first(left+1, count, width) - *first_node;
   double nodes[HERMITE_MAX_AXIS_SAMPLES];
@@ -58,6 +76,15 @@ static inline NUMERICAL_GEOMETRY_HD bool spatial_hermite_weights(
   return true;
 } // END FUNCTION: spatial_hermite_weights
 
+/**
+ * Select the rho and z stencils on the first stored azimuthal plane.
+ *
+ * @param[in] params Runtime grid parameters.
+ * @param[in] cart Cartesian query coordinates.
+ * @param degree Spatial Hermite degree.
+ * @param[out] stencil Native coordinates, weights, and storage offsets.
+ * @return Whether the spatial stencil can be evaluated.
+ */
 static inline NUMERICAL_GEOMETRY_HD bool spatial_hermite_stencil(
     const params_struct *params, const REAL cart[3], int degree,
     NumericalHermiteSpatialStencil *stencil) {
@@ -84,6 +111,13 @@ static inline NUMERICAL_GEOMETRY_HD bool spatial_hermite_stencil(
 
 // gamma = L L^T and g_0i = (L s)_i, where s is the shift in an
 // orthonormal frame. Store log(alpha) and the logarithms of the diagonal L.
+/**
+ * Factor the spatial metric and encode the lapse and shift.
+ *
+ * @param[in] g Independent covariant metric components.
+ * @param[out] adm Log lapse, orthonormal shift, and Cholesky factors.
+ * @return Whether all ADM factors are finite.
+ */
 static inline NUMERICAL_GEOMETRY_HD bool hermite_encode_adm(const double g[10], double adm[10]) {
   const double l00 = sqrt(g[4]);
   const double l10 = g[5]/l00, l20 = g[6]/l00;
@@ -103,6 +137,16 @@ static inline NUMERICAL_GEOMETRY_HD bool hermite_encode_adm(const double g[10], 
   return true;
 } // END FUNCTION: hermite_encode_adm
 
+/**
+ * Evaluate ADM factors and requested derivatives on one stored slice.
+ *
+ * @param[in] stencil Spatial weights and offsets.
+ * @param[in] grid Stored slice records.
+ * @param need_derivatives Whether to differentiate in rho and z.
+ * @param need_extra Whether to interpolate saved time derivatives or Christoffels.
+ * @param[out] result Interpolated ADM factors, derivatives, and saved fields.
+ * @return Whether the requested fields are finite.
+ */
 static inline NUMERICAL_GEOMETRY_HD bool spatial_hermite_interpolate_slice(
     const NumericalHermiteSpatialStencil *stencil, const double *grid,
     bool need_derivatives, bool need_extra, NumericalHermiteSlice *result) {
@@ -125,13 +169,13 @@ static inline NUMERICAL_GEOMETRY_HD bool spatial_hermite_interpolate_slice(
         result->adm[n] += value * adm[n];
         result->d_rho[n] += d_rho * adm[n];
         result->d_z[n] += d_z * adm[n];
-      } // END LOOP: interpolate ADM factors and native spatial derivatives
+      } // END LOOP: interpolate ADM factors and derivatives
       if (need_extra && value != 0.0) {
         for (int n = 0; n < HERMITE_EXTRA_COMPONENTS; ++n) {
           if (!isfinite(record[HERMITE_ADM_COMPONENTS+n]))
             return false;
           result->extra[n] += value * record[HERMITE_ADM_COMPONENTS+n];
-        } // END LOOP: interpolate stored time derivatives or Christoffels
+        } // END LOOP: interpolate stored geometry
       } // END IF: separate stored fields contribute
     } // END LOOP: rho stencil
   } // END LOOP: z stencil

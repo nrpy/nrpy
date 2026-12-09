@@ -25,7 +25,7 @@ def register_CFunction_interpolation_3d_general__uniform_src_grid(
     Even if `enable_simd` is False, `intrinsics/simd_intrinsics.h` is still required.
 
     :param enable_simd: Whether the rest of the code enables SIMD optimizations, as this code requires simd_intrinsics.h (which includes SIMD-disabled options).
-    :param project_dir: Directory of the project, to set the destination for simd_instrinsics.h .
+    :param project_dir: Directory of the project, to set the destination for simd_intrinsics.h.
     :param use_cpp: If True, emit a C++-compatible variant: map 'restrict'→'__restrict__' under C++, and switch sized array params to unsized pointer params (src_x0x1x2[], src_gf_ptrs[], dst_data[]).
 
     :return: None if in registration phase, else the updated NRPy environment.
@@ -54,11 +54,18 @@ def register_CFunction_interpolation_3d_general__uniform_src_grid(
     includes = [
         "stdio.h",
         "stdlib.h",
+        "stddef.h",
+        "stdint.h",
+        "string.h",
         "math.h",
         "interpolation/interpolation_lagrange_uniform.h",
     ]
 
-    prefunc = """
+    prefunc = r"""
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 #ifndef REAL
 #define REAL double
 #endif
@@ -69,14 +76,752 @@ MAYBE_UNUSED static enum {
   INTERP3D_GENERAL_INTERP_ORDER_GT_NXX123,
   INTERP3D_GENERAL_HORIZON_OUT_OF_BOUNDS
 } error_codes;
-
-#pragma GCC optimize("unroll-loops")
 """
     if use_cpp:
         prefunc += r"""
 #ifndef restrict
 #define restrict __restrict__
 #endif
+"""
+
+    prefunc += r"""
+static inline void interp3d_set_error_flag(int *flag, const int val) {
+#if defined(__GNUC__) || defined(__clang__)
+  __atomic_store_n(flag, val, __ATOMIC_RELAXED);
+#else
+#pragma omp critical
+  {
+    *flag = val;
+  } // END OMP CRITICAL: update shared error flag
+#endif
+} // END FUNCTION: interp3d_set_error_flag
+
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__INTEL_COMPILER) && !defined(__NVCC__)
+#pragma GCC push_options
+#pragma GCC optimize("unroll-loops")
+#endif
+
+#define INTERP3D_STACK_MAX_ORDER 32
+
+// AVX2+FMA fast paths assume REAL == double (matching intrinsics/simd_intrinsics.h).
+#if defined(__AVX2__) && defined(__FMA__) && !defined(__CUDA_ARCH__)
+
+#if defined(__GNUC__) || defined(__clang__)
+#define INTERP3D_LIKELY(x) __builtin_expect(!!(x), 1)
+#define INTERP3D_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#define INTERP3D_NOINLINE __attribute__((noinline))
+#define INTERP3D_ALIGN32 __attribute__((aligned(32)))
+#else
+#define INTERP3D_LIKELY(x) (x)
+#define INTERP3D_UNLIKELY(x) (x)
+#define INTERP3D_NOINLINE
+#define INTERP3D_ALIGN32
+#endif
+
+#ifdef _OPENMP
+static inline int interp3d_thread_num(void) { return omp_get_thread_num(); }
+static inline int interp3d_num_threads(void) { return omp_get_num_threads(); }
+#else
+static inline int interp3d_thread_num(void) { return 0; }
+static inline int interp3d_num_threads(void) { return 1; }
+#endif
+
+static inline void *interp3d_aligned_alloc_64(const size_t bytes, void **raw_out) {
+  void *raw = malloc(bytes + 64u);
+  *raw_out = raw;
+  if (!raw)
+    return NULL;
+  return (void *)(((uintptr_t)raw + 63u) & ~(uintptr_t)63u);
+} // END FUNCTION: interp3d_aligned_alloc_64
+
+static inline double interp3d_hsum256_pd(__m256d v) {
+  __m128d s = _mm_add_pd(_mm256_castpd256_pd128(v), _mm256_extractf128_pd(v, 1));
+  return _mm_cvtsd_f64(_mm_add_sd(s, _mm_unpackhi_pd(s, s)));
+} // END FUNCTION: interp3d_hsum256_pd
+
+static inline void interp3d_store_4gf_1pt(__m256d v, REAL *restrict o0, REAL *restrict o1, REAL *restrict o2, REAL *restrict o3, const int pt) {
+  INTERP3D_ALIGN32 double out4[4];
+  _mm256_storeu_pd(out4, v);
+  o0[pt] = out4[0];
+  o1[pt] = out4[1];
+  o2[pt] = out4[2];
+  o3[pt] = out4[3];
+} // END FUNCTION: interp3d_store_4gf_1pt
+
+/**
+ * Compute normalized uniform-grid Lagrange weights for all three axes using AVX2.
+ *
+ * @param INTERP_ORDER Interpolation stencil order.
+ * @param[in] inv_denom Precomputed inverse Lagrange denominators of length INTERP_ORDER.
+ * @param u0 Dimensionless offset along x0.
+ * @param u1 Dimensionless offset along x1.
+ * @param u2 Dimensionless offset along x2.
+ * @param[out] c0 Output weights along x0 of length INTERP_ORDER.
+ * @param[out] c1 Output weights along x1 of length INTERP_ORDER.
+ * @param[out] c2 Output weights along x2 of length INTERP_ORDER.
+ *
+ * @pre REAL is double; falls back to scalar helper when INTERP_ORDER > INTERP3D_STACK_MAX_ORDER.
+ */
+static inline void interp3d_basis_coeffs_3axes_avx2(const int INTERP_ORDER, const REAL *restrict inv_denom, const REAL u0, const REAL u1,
+                                                    const REAL u2, REAL *restrict c0, REAL *restrict c1, REAL *restrict c2) {
+  if (INTERP_ORDER > INTERP3D_STACK_MAX_ORDER) {
+    compute_lagrange_basis_coeffs_uniform_unit(INTERP_ORDER, inv_denom, u0, c0);
+    compute_lagrange_basis_coeffs_uniform_unit(INTERP_ORDER, inv_denom, u1, c1);
+    compute_lagrange_basis_coeffs_uniform_unit(INTERP_ORDER, inv_denom, u2, c2);
+    return;
+  } // END IF: order exceeds AVX2 stack capacity
+  const __m256d vu = _mm256_set_pd(0.0, (double)u2, (double)u1, (double)u0);
+  const __m256d one = _mm256_set1_pd(1.0);
+  __m256d pref[INTERP3D_STACK_MAX_ORDER];
+  __m256d p = one;
+  __m256d vi = _mm256_setzero_pd();
+  for (int i = 0; i < INTERP_ORDER; i++) {
+    pref[i] = p;
+    p = _mm256_mul_pd(p, _mm256_sub_pd(vu, vi));
+    vi = _mm256_add_pd(vi, one);
+  } // END LOOP: for i over prefix products
+  __m256d s = one;
+  vi = _mm256_set1_pd((double)(INTERP_ORDER - 1));
+  double tmp[4];
+  for (int i = INTERP_ORDER - 1; i >= 0; i--) {
+    _mm256_storeu_pd(tmp, _mm256_mul_pd(_mm256_mul_pd(pref[i], s), _mm256_set1_pd((double)inv_denom[i])));
+    c0[i] = (REAL)tmp[0];
+    c1[i] = (REAL)tmp[1];
+    c2[i] = (REAL)tmp[2];
+    s = _mm256_mul_pd(s, _mm256_sub_pd(vu, vi));
+    vi = _mm256_sub_pd(vi, one);
+  } // END LOOP: for i over suffix products
+} // END FUNCTION: interp3d_basis_coeffs_3axes_avx2
+
+/**
+ * Compute 1D normalized Lagrange weights for four destination points simultaneously into a strided buffer.
+ *
+ * @param INTERP_ORDER Interpolation stencil order.
+ * @param[in] inv_denom Precomputed inverse Lagrange denominators of length INTERP_ORDER.
+ * @param vu Four dimensionless offsets packed into an AVX2 vector.
+ * @param[out] c_out Output weight buffer storing 4 doubles at offset i * stride for each stencil index i.
+ * @param stride Element stride between successive stencil indices in c_out.
+ *
+ * @pre 1 <= INTERP_ORDER <= INTERP3D_STACK_MAX_ORDER and stride >= 4.
+ */
+static inline void interp3d_basis_coeffs_4pts_strided_avx2(const int INTERP_ORDER, const REAL *restrict inv_denom, const __m256d vu,
+                                                           double *restrict c_out, const int stride) {
+  const __m256d one = _mm256_set1_pd(1.0);
+  __m256d pref[INTERP3D_STACK_MAX_ORDER];
+  __m256d p = one;
+  __m256d vi = _mm256_setzero_pd();
+  for (int i = 0; i < INTERP_ORDER; i++) {
+    pref[i] = p;
+    p = _mm256_mul_pd(p, _mm256_sub_pd(vu, vi));
+    vi = _mm256_add_pd(vi, one);
+  } // END LOOP: for i over prefix products
+  __m256d s = one;
+  vi = _mm256_set1_pd((double)(INTERP_ORDER - 1));
+  for (int i = INTERP_ORDER - 1; i >= 0; i--) {
+    _mm256_storeu_pd(c_out + i * stride, _mm256_mul_pd(_mm256_mul_pd(pref[i], s), _mm256_set1_pd((double)inv_denom[i])));
+    s = _mm256_mul_pd(s, _mm256_sub_pd(vu, vi));
+    vi = _mm256_sub_pd(vi, one);
+  } // END LOOP: for i over suffix products
+} // END FUNCTION: interp3d_basis_coeffs_4pts_strided_avx2
+
+/**
+ * Transpose-pack an active 3D sub-grid of four SoA gridfunctions into AoS layout P[j2][j1][j0][4].
+ *
+ * @param b0_min Lower x0 index of the active source bounding box.
+ * @param b1_min Lower x1 index of the active source bounding box.
+ * @param b2_min Lower x2 index of the active source bounding box.
+ * @param sub_N0 Number of source points along x0 in the active bounding box (including stencil width).
+ * @param sub_N1 Number of source points along x1 in the active bounding box.
+ * @param sub_N2 Number of source points along x2 in the active bounding box.
+ * @param s1 Source grid stride along x1.
+ * @param s2 Source grid stride along x2.
+ * @param[in] g0 First source gridfunction.
+ * @param[in] g1 Second source gridfunction.
+ * @param[in] g2 Third source gridfunction.
+ * @param[in] g3 Fourth source gridfunction.
+ * @param[out] packed 32-byte-aligned output AoS buffer of length 4 * sub_N0 * sub_N1 * sub_N2.
+ *
+ * @pre REAL is double, packed is 32-byte aligned, and this function is called inside an active OpenMP parallel region.
+ */
+static void interp3d_pack_4gf_bbox_avx2(const int b0_min, const int b1_min, const int b2_min, const int sub_N0, const int sub_N1,
+                                        const int sub_N2, const ptrdiff_t s1, const ptrdiff_t s2, const REAL *restrict g0,
+                                        const REAL *restrict g1, const REAL *restrict g2, const REAL *restrict g3,
+                                        double *restrict packed) {
+  const ptrdiff_t n12 = (ptrdiff_t)sub_N1 * (ptrdiff_t)sub_N2;
+  const int n0_4 = sub_N0 & ~3;
+#pragma omp for schedule(static)
+  for (ptrdiff_t k12 = 0; k12 < n12; ++k12) {
+    const ptrdiff_t j2 = k12 / (ptrdiff_t)sub_N1;
+    const ptrdiff_t j1 = k12 - j2 * (ptrdiff_t)sub_N1;
+    const ptrdiff_t src_off = (ptrdiff_t)b0_min + ((ptrdiff_t)b1_min + j1) * s1 + ((ptrdiff_t)b2_min + j2) * s2;
+    const REAL *restrict r0 = g0 + src_off;
+    const REAL *restrict r1 = g1 + src_off;
+    const REAL *restrict r2 = g2 + src_off;
+    const REAL *restrict r3 = g3 + src_off;
+    double *restrict dst_row = packed + k12 * (ptrdiff_t)sub_N0 * 4;
+    for (int j0 = 0; j0 < n0_4; j0 += 4) {
+      const __m256d v0 = _mm256_loadu_pd(r0 + j0), v1 = _mm256_loadu_pd(r1 + j0);
+      const __m256d v2 = _mm256_loadu_pd(r2 + j0), v3 = _mm256_loadu_pd(r3 + j0);
+      const __m256d t0 = _mm256_unpacklo_pd(v0, v1), t1 = _mm256_unpackhi_pd(v0, v1);
+      const __m256d t2 = _mm256_unpacklo_pd(v2, v3), t3 = _mm256_unpackhi_pd(v2, v3);
+      double *restrict d = dst_row + (ptrdiff_t)j0 * 4;
+      _mm256_store_pd(d + 0, _mm256_permute2f128_pd(t0, t2, 0x20));
+      _mm256_store_pd(d + 4, _mm256_permute2f128_pd(t1, t3, 0x20));
+      _mm256_store_pd(d + 8, _mm256_permute2f128_pd(t0, t2, 0x31));
+      _mm256_store_pd(d + 12, _mm256_permute2f128_pd(t1, t3, 0x31));
+    } // END LOOP: for j0 packing 4-point blocks
+    for (int j0 = n0_4; j0 < sub_N0; ++j0) {
+      double *restrict d = dst_row + (ptrdiff_t)j0 * 4;
+      d[0] = r0[j0];
+      d[1] = r1[j0];
+      d[2] = r2[j0];
+      d[3] = r3[j0];
+    } // END LOOP: for j0 packing row tail
+  } // END LOOP: for k12 over active rows
+} // END FUNCTION: interp3d_pack_4gf_bbox_avx2
+
+/**
+ * Evaluate a 3rd-order separable AVX2+FMA contraction on a packed 4-GF stencil.
+ *
+ * @param[in] p_z Pointer to the stencil base in the packed 4-GF array.
+ * @param[in] p_pf Optional pointer to the next stencil base for prefetching, or NULL.
+ * @param ps1 Packed array stride along x1 in doubles.
+ * @param ps2 Packed array stride along x2 in doubles.
+ * @param u0 Dimensionless offset along x0.
+ * @param u1 Dimensionless offset along x1.
+ * @param u2 Dimensionless offset along x2.
+ * @return Vector of four interpolated gridfunction values.
+ *
+ * @pre p_z is 32-byte aligned and ps1, ps2 are multiples of 4 doubles.
+ */
+static inline __m256d interp3d_eval_packed4_order3(const double *restrict p_z, const double *restrict p_pf, const ptrdiff_t ps1,
+                                                   const ptrdiff_t ps2, const double u0, const double u1, const double u2) {
+  const double c0[3] = {0.5 * (u0 - 1.0) * (u0 - 2.0), -u0 * (u0 - 2.0), 0.5 * u0 * (u0 - 1.0)};
+  const double c1[3] = {0.5 * (u1 - 1.0) * (u1 - 2.0), -u1 * (u1 - 2.0), 0.5 * u1 * (u1 - 1.0)};
+  const double c2[3] = {0.5 * (u2 - 1.0) * (u2 - 2.0), -u2 * (u2 - 2.0), 0.5 * u2 * (u2 - 1.0)};
+  if (p_pf) {
+    _mm_prefetch((const char *)p_pf, _MM_HINT_T0);
+    _mm_prefetch((const char *)(p_pf + ps1), _MM_HINT_T0);
+    _mm_prefetch((const char *)(p_pf + 2 * ps1), _MM_HINT_T0);
+  } // END IF: prefetch next stencil
+  __m256d a0 = _mm256_setzero_pd(), a1 = _mm256_setzero_pd(), a2 = _mm256_setzero_pd();
+  for (int ix2 = 0; ix2 < 3; ++ix2) {
+    const double *restrict r = p_z;
+    for (int ix1 = 0; ix1 < 3; ++ix1, r += ps1) {
+      const __m256d w = _mm256_set1_pd(c1[ix1] * c2[ix2]);
+      a0 = _mm256_fmadd_pd(_mm256_load_pd(r + 0), w, a0);
+      a1 = _mm256_fmadd_pd(_mm256_load_pd(r + 4), w, a1);
+      a2 = _mm256_fmadd_pd(_mm256_load_pd(r + 8), w, a2);
+    } // END LOOP: for ix1 over x1 stencil
+    p_z += ps2;
+  } // END LOOP: for ix2 over x2 stencil
+  return _mm256_fmadd_pd(a0, _mm256_set1_pd(c0[0]),
+                         _mm256_fmadd_pd(a1, _mm256_set1_pd(c0[1]), _mm256_mul_pd(a2, _mm256_set1_pd(c0[2]))));
+} // END FUNCTION: interp3d_eval_packed4_order3
+"""
+    for order in (5, 7):
+        prefunc += f"""
+/**
+ * Evaluate an order-{order} single-point packed 4-GF AVX2+FMA separable contraction.
+ *
+ * @param[in] p_z Pointer to the stencil base in the packed 4-GF array.
+ * @param ps1 Packed array stride along x1 in doubles.
+ * @param ps2 Packed array stride along x2 in doubles.
+ * @param[in] c0 Normalized Lagrange weights along x0 of length {order}.
+ * @param[in] c1 Normalized Lagrange weights along x1 of length {order}.
+ * @param[in] c2 Normalized Lagrange weights along x2 of length {order}.
+ * @return Vector of four interpolated gridfunction values.
+ *
+ * @pre p_z is 32-byte aligned and ps1, ps2 are multiples of 4 doubles.
+ */
+static inline __m256d interp3d_eval_packed4_acc_{order}(const double *restrict p_z, const ptrdiff_t ps1, const ptrdiff_t ps2,
+                                                        const REAL *restrict c0, const REAL *restrict c1, const REAL *restrict c2) {{
+  __m256d acc[{order}];
+  for (int k = 0; k < {order}; ++k)
+    acc[k] = _mm256_setzero_pd();
+  for (int ix2 = 0; ix2 < {order}; ++ix2, p_z += ps2) {{
+    const double c2_i = c2[ix2];
+    const double *restrict r = p_z;
+    for (int ix1 = 0; ix1 < {order}; ++ix1, r += ps1) {{
+      const __m256d w = _mm256_set1_pd(c1[ix1] * c2_i);
+      for (int k = 0; k < {order}; ++k)
+        acc[k] = _mm256_fmadd_pd(_mm256_load_pd(r + 4 * k), w, acc[k]);
+    }} // END LOOP: for ix1 over x1 stencil
+  }} // END LOOP: for ix2 over x2 stencil
+  __m256d s0 = _mm256_mul_pd(acc[0], _mm256_set1_pd(c0[0]));
+  __m256d s1 = _mm256_mul_pd(acc[1], _mm256_set1_pd(c0[1]));
+  for (int k = 2; k + 1 < {order}; k += 2) {{
+    s0 = _mm256_fmadd_pd(acc[k], _mm256_set1_pd(c0[k]), s0);
+    s1 = _mm256_fmadd_pd(acc[k + 1], _mm256_set1_pd(c0[k + 1]), s1);
+  }} // END LOOP: for k over x0 weights
+  s0 = _mm256_fmadd_pd(acc[{order - 1}], _mm256_set1_pd(c0[{order - 1}]), s0);
+  return _mm256_add_pd(s0, s1);
+}} // END FUNCTION: interp3d_eval_packed4_acc_{order}
+"""
+
+    prefunc += r"""
+/**
+ * Evaluate an arbitrary-order single-point packed 4-GF AVX2+FMA contraction in 8-element x0 blocks.
+ *
+ * @param N Interpolation stencil order.
+ * @param[in] p_z Pointer to the stencil base in the packed 4-GF array.
+ * @param ps1 Packed array stride along x1 in doubles.
+ * @param ps2 Packed array stride along x2 in doubles.
+ * @param[in] c0 Normalized Lagrange weights along x0 of length N.
+ * @param[in] c1 Normalized Lagrange weights along x1 of length N.
+ * @param[in] c2 Normalized Lagrange weights along x2 of length N.
+ * @return Vector of four interpolated gridfunction values.
+ *
+ * @pre p_z is 32-byte aligned and ps1, ps2 are multiples of 4 doubles.
+ */
+static INTERP3D_NOINLINE __m256d interp3d_eval_packed4_blocked8(const int N, const double *restrict p_z, const ptrdiff_t ps1,
+                                                                const ptrdiff_t ps2, const REAL *restrict c0, const REAL *restrict c1,
+                                                                const REAL *restrict c2) {
+  __m256d sum = _mm256_setzero_pd();
+  int k0 = 0;
+  for (; k0 + 7 < N; k0 += 8) {
+    __m256d a[8];
+    for (int k = 0; k < 8; ++k)
+      a[k] = _mm256_setzero_pd();
+    const double *restrict pz = p_z + (ptrdiff_t)k0 * 4;
+    for (int ix2 = 0; ix2 < N; ++ix2, pz += ps2) {
+      const double c2_i = c2[ix2];
+      const double *restrict r = pz;
+      for (int ix1 = 0; ix1 < N; ++ix1, r += ps1) {
+        const __m256d w = _mm256_set1_pd(c1[ix1] * c2_i);
+        for (int k = 0; k < 8; ++k)
+          a[k] = _mm256_fmadd_pd(_mm256_load_pd(r + 4 * k), w, a[k]);
+      } // END LOOP: for ix1 over x1 stencil
+    } // END LOOP: for ix2 over x2 stencil
+    for (int k = 0; k < 8; ++k)
+      sum = _mm256_fmadd_pd(a[k], _mm256_set1_pd(c0[k0 + k]), sum);
+  } // END LOOP: for k0 over 8-point blocks
+  const int rem = N - k0;
+  if (rem > 0) {
+    __m256d a[7];
+    for (int k = 0; k < rem; ++k)
+      a[k] = _mm256_setzero_pd();
+    const double *restrict pz = p_z + (ptrdiff_t)k0 * 4;
+    for (int ix2 = 0; ix2 < N; ++ix2, pz += ps2) {
+      const double c2_i = c2[ix2];
+      const double *restrict r = pz;
+      for (int ix1 = 0; ix1 < N; ++ix1, r += ps1) {
+        const __m256d w = _mm256_set1_pd(c1[ix1] * c2_i);
+        for (int k = 0; k < rem; ++k)
+          a[k] = _mm256_fmadd_pd(_mm256_load_pd(r + 4 * k), w, a[k]);
+      } // END LOOP: for ix1 over x1 stencil
+    } // END LOOP: for ix2 over x2 stencil
+    for (int k = 0; k < rem; ++k)
+      sum = _mm256_fmadd_pd(a[k], _mm256_set1_pd(c0[k0 + k]), sum);
+  } // END IF: remaining x0 points
+  return sum;
+} // END FUNCTION: interp3d_eval_packed4_blocked8
+
+static inline __m256d interp3d_eval_packed4_1pt(const int N, const double *restrict p_z, const ptrdiff_t ps1, const ptrdiff_t ps2,
+                                                const REAL *restrict c0, const REAL *restrict c1, const REAL *restrict c2) {
+  if (N == 5)
+    return interp3d_eval_packed4_acc_5(p_z, ps1, ps2, c0, c1, c2);
+  if (N == 7)
+    return interp3d_eval_packed4_acc_7(p_z, ps1, ps2, c0, c1, c2);
+  return interp3d_eval_packed4_blocked8(N, p_z, ps1, ps2, c0, c1, c2);
+} // END FUNCTION: interp3d_eval_packed4_1pt
+
+/**
+ * Evaluate a single destination point on the bounding-box packed 4-GF grid with bounds checking.
+ *
+ * @param N Interpolation stencil order.
+ * @param Ng Half-stencil width (n_interp_ghosts).
+ * @param[in] inv_denom Precomputed inverse Lagrange denominators of length N.
+ * @param[in] packed Bounding-box packed 4-GF source buffer.
+ * @param b0_min Lower x0 index of the packed bounding box.
+ * @param b1_min Lower x1 index of the packed bounding box.
+ * @param b2_min Lower x2 index of the packed bounding box.
+ * @param ps1 Packed array stride along x1 in doubles.
+ * @param ps2 Packed array stride along x2 in doubles.
+ * @param[in] sx0 Source grid x0 coordinate array.
+ * @param[in] sx1 Source grid x1 coordinate array.
+ * @param[in] sx2 Source grid x2 coordinate array.
+ * @param inv0 Reciprocal source spacing along x0.
+ * @param inv1 Reciprocal source spacing along x1.
+ * @param inv2 Reciprocal source spacing along x2.
+ * @param max_b0 Maximum valid stencil base index along x0.
+ * @param max_b1 Maximum valid stencil base index along x1.
+ * @param max_b2 Maximum valid stencil base index along x2.
+ * @param[in] dst_pt Three destination coordinates (x0, x1, x2).
+ * @param[out] c_buf Thread-local scratch buffer of length at least 3 * N for basis weights.
+ * @param[out] o0 Output array for gridfunction 0.
+ * @param[out] o1 Output array for gridfunction 1.
+ * @param[out] o2 Output array for gridfunction 2.
+ * @param[out] o3 Output array for gridfunction 3.
+ * @param pt Destination point index to write.
+ * @param[in,out] error_flag Shared error flag updated atomically on out-of-bounds points.
+ *
+ * @pre packed is 32-byte aligned, ps1 and ps2 are multiples of 4, and every in-bounds point satisfies b_i >= b_i_min.
+ */
+static INTERP3D_NOINLINE void interp3d_eval_packed4_pt_safe(
+    const int N, const int Ng, const REAL *restrict inv_denom, const double *restrict packed, const int b0_min, const int b1_min,
+    const int b2_min, const ptrdiff_t ps1, const ptrdiff_t ps2, const REAL *restrict sx0, const REAL *restrict sx1,
+    const REAL *restrict sx2, const REAL inv0, const REAL inv1, const REAL inv2, const int max_b0, const int max_b1, const int max_b2,
+    const REAL dst_pt[3], REAL *restrict c_buf, REAL *restrict o0, REAL *restrict o1, REAL *restrict o2, REAL *restrict o3, const int pt,
+    int *error_flag) {
+  const int b0 = (int)((dst_pt[0] - sx0[0]) * inv0 + 0.5) - Ng;
+  const int b1 = (int)((dst_pt[1] - sx1[0]) * inv1 + 0.5) - Ng;
+  const int b2 = (int)((dst_pt[2] - sx2[0]) * inv2 + 0.5) - Ng;
+  if ((unsigned)b0 > (unsigned)max_b0 || (unsigned)b1 > (unsigned)max_b1 || (unsigned)b2 > (unsigned)max_b2) {
+    interp3d_set_error_flag(error_flag, INTERP3D_GENERAL_HORIZON_OUT_OF_BOUNDS);
+    return;
+  } // END IF: destination point out of bounds
+  const double *restrict p_z =
+      packed + (ptrdiff_t)(b0 - b0_min) * 4 + (ptrdiff_t)(b1 - b1_min) * ps1 + (ptrdiff_t)(b2 - b2_min) * ps2;
+  const REAL u0 = (dst_pt[0] - sx0[b0]) * inv0, u1 = (dst_pt[1] - sx1[b1]) * inv1, u2 = (dst_pt[2] - sx2[b2]) * inv2;
+  if (N == 3) {
+    interp3d_store_4gf_1pt(interp3d_eval_packed4_order3(p_z, NULL, ps1, ps2, u0, u1, u2), o0, o1, o2, o3, pt);
+  } else {
+    REAL *c0 = c_buf;
+    REAL *c1 = c0 + N, *c2 = c1 + N;
+    interp3d_basis_coeffs_3axes_avx2(N, inv_denom, u0, u1, u2, c0, c1, c2);
+    interp3d_store_4gf_1pt(interp3d_eval_packed4_1pt(N, p_z, ps1, ps2, c0, c1, c2), o0, o1, o2, o3, pt);
+  } // END ELSE: general order packed4 evaluation
+} // END FUNCTION: interp3d_eval_packed4_pt_safe
+
+/**
+ * Compute 3-axis Lagrange weights for 2 to 4 points sharing a cell base using AVX2.
+ *
+ * @param N Interpolation stencil order.
+ * @param[in] inv_denom Precomputed inverse Lagrange denominators of length N.
+ * @param[in] dst_x0x1x2 Array of destination coordinates.
+ * @param[in] pids Indices of 2 to 4 destination points sharing the cell base.
+ * @param count Active point count in pids (2, 3, or 4).
+ * @param x0_b Source x0 coordinate at the cell base index.
+ * @param x1_b Source x1 coordinate at the cell base index.
+ * @param x2_b Source x2 coordinate at the cell base index.
+ * @param inv0 Reciprocal source spacing along x0.
+ * @param inv1 Reciprocal source spacing along x1.
+ * @param inv2 Reciprocal source spacing along x2.
+ * @param[out] c0 Strided output weight buffer for x0.
+ * @param[out] c1 Strided output weight buffer for x1.
+ * @param[out] c2 Strided output weight buffer for x2.
+ * @param stride Element stride between successive stencil indices in c0, c1, and c2.
+ *
+ * @pre 2 <= count <= 4, N <= INTERP3D_STACK_MAX_ORDER, and stride >= 4.
+ */
+static INTERP3D_NOINLINE void interp3d_weights_4pts_3axes(const int N, const REAL *restrict inv_denom, const REAL dst_x0x1x2[][3],
+                                                          const uint32_t pids[4], const int count, const REAL x0_b, const REAL x1_b,
+                                                          const REAL x2_b, const REAL inv0, const REAL inv1, const REAL inv2,
+                                                          double *restrict c0, double *restrict c1, double *restrict c2, const int stride) {
+  const uint32_t p0 = pids[0], p1 = pids[1];
+  const uint32_t p2 = (count > 2) ? pids[2] : p0, p3 = (count > 3) ? pids[3] : p0;
+  interp3d_basis_coeffs_4pts_strided_avx2(
+      N, inv_denom,
+      _mm256_mul_pd(_mm256_sub_pd(_mm256_set_pd(dst_x0x1x2[p3][0], dst_x0x1x2[p2][0], dst_x0x1x2[p1][0], dst_x0x1x2[p0][0]), _mm256_set1_pd(x0_b)),
+                    _mm256_set1_pd(inv0)),
+      c0, stride);
+  interp3d_basis_coeffs_4pts_strided_avx2(
+      N, inv_denom,
+      _mm256_mul_pd(_mm256_sub_pd(_mm256_set_pd(dst_x0x1x2[p3][1], dst_x0x1x2[p2][1], dst_x0x1x2[p1][1], dst_x0x1x2[p0][1]), _mm256_set1_pd(x1_b)),
+                    _mm256_set1_pd(inv1)),
+      c1, stride);
+  interp3d_basis_coeffs_4pts_strided_avx2(
+      N, inv_denom,
+      _mm256_mul_pd(_mm256_sub_pd(_mm256_set_pd(dst_x0x1x2[p3][2], dst_x0x1x2[p2][2], dst_x0x1x2[p1][2], dst_x0x1x2[p0][2]), _mm256_set1_pd(x2_b)),
+                    _mm256_set1_pd(inv2)),
+      c2, stride);
+} // END FUNCTION: interp3d_weights_4pts_3axes
+"""
+    for batch_q, c_stride, q_word in ((6, 8, "six"), (4, 4, "four")):
+        prefunc += f"""
+/**
+ * Evaluate {q_word} same-cell destination points on a packed 4-GF stencil with a 2-wide AVX2+FMA kernel.
+ *
+ * @param N Interpolation stencil order.
+ * @param[in] p_z Pointer to the stencil base in the packed 4-GF array.
+ * @param ps1 Packed array stride along x1 in doubles.
+ * @param ps2 Packed array stride along x2 in doubles.
+ * @param[in] c0_{c_stride} Stride-{c_stride} x0 weights for the {q_word} points.
+ * @param[in] c1_{c_stride} Stride-{c_stride} x1 weights for the {q_word} points.
+ * @param[in] c2_{c_stride} Stride-{c_stride} x2 weights for the {q_word} points.
+ * @param[out] out Array of {q_word} 4-GF output vectors.
+ *
+ * @pre 1 <= N <= 16, p_z is 32-byte aligned, and ps1, ps2 are multiples of 4 doubles.
+ */
+static INTERP3D_NOINLINE void interp3d_eval_batch{batch_q}_w2(const int N, const double *restrict p_z, const ptrdiff_t ps1, const ptrdiff_t ps2,
+                                                      const double *restrict c0_{c_stride}, const double *restrict c1_{c_stride},
+                                                      const double *restrict c2_{c_stride}, __m256d out[{batch_q}]) {{
+  INTERP3D_ALIGN32 double w[256 * {batch_q}];
+  for (int ix2 = 0; ix2 < N; ++ix2) {{
+    const double *restrict c2p = c2_{c_stride} + ix2 * {c_stride};
+    for (int ix1 = 0; ix1 < N; ++ix1) {{
+      const double *restrict c1p = c1_{c_stride} + ix1 * {c_stride};
+      double *restrict wp = w + (ix2 * N + ix1) * {batch_q};
+      for (int q = 0; q < {batch_q}; ++q)
+        wp[q] = c1p[q] * c2p[q];
+    }} // END LOOP: for ix1 precomputing 2D weights
+  }} // END LOOP: for ix2 precomputing 2D weights
+  __m256d sum[{batch_q}];
+  for (int q = 0; q < {batch_q}; ++q)
+    sum[q] = _mm256_setzero_pd();
+  int k0 = 0;
+  for (; k0 + 1 < N; k0 += 2) {{
+    __m256d a0[{batch_q}], a1[{batch_q}];
+    for (int q = 0; q < {batch_q}; ++q) {{
+      a0[q] = _mm256_setzero_pd();
+      a1[q] = _mm256_setzero_pd();
+    }} // END LOOP: for q zeroing accumulators
+    const double *restrict pz = p_z + (ptrdiff_t)k0 * 4;
+    const double *restrict wp = w;
+    for (int ix2 = 0; ix2 < N; ++ix2, pz += ps2) {{
+      const double *restrict r = pz;
+      for (int ix1 = 0; ix1 < N; ++ix1, r += ps1, wp += {batch_q}) {{
+        const __m256d v0 = _mm256_load_pd(r + 0), v1 = _mm256_load_pd(r + 4);
+        for (int q = 0; q < {batch_q}; ++q) {{
+          const __m256d ww = _mm256_set1_pd(wp[q]);
+          a0[q] = _mm256_fmadd_pd(v0, ww, a0[q]);
+          a1[q] = _mm256_fmadd_pd(v1, ww, a1[q]);
+        }} // END LOOP: for q over batch points
+      }} // END LOOP: for ix1 over x1 stencil
+    }} // END LOOP: for ix2 over x2 stencil
+    const double *restrict ck0 = c0_{c_stride} + k0 * {c_stride}, *restrict ck1 = ck0 + {c_stride};
+    for (int q = 0; q < {batch_q}; ++q)
+      sum[q] = _mm256_fmadd_pd(a0[q], _mm256_set1_pd(ck0[q]), _mm256_fmadd_pd(a1[q], _mm256_set1_pd(ck1[q]), sum[q]));
+  }} // END LOOP: for k0 over 2-point pairs
+  if (k0 < N) {{
+    __m256d a[{batch_q}];
+    for (int q = 0; q < {batch_q}; ++q)
+      a[q] = _mm256_setzero_pd();
+    const double *restrict pz = p_z + (ptrdiff_t)k0 * 4;
+    const double *restrict wp = w;
+    for (int ix2 = 0; ix2 < N; ++ix2, pz += ps2) {{
+      const double *restrict r = pz;
+      for (int ix1 = 0; ix1 < N; ++ix1, r += ps1, wp += {batch_q}) {{
+        const __m256d v0 = _mm256_load_pd(r + 0);
+        for (int q = 0; q < {batch_q}; ++q)
+          a[q] = _mm256_fmadd_pd(v0, _mm256_set1_pd(wp[q]), a[q]);
+      }} // END LOOP: for ix1 over x1 stencil
+    }} // END LOOP: for ix2 over x2 stencil
+    const double *restrict ck0 = c0_{c_stride} + k0 * {c_stride};
+    for (int q = 0; q < {batch_q}; ++q)
+      sum[q] = _mm256_fmadd_pd(a[q], _mm256_set1_pd(ck0[q]), sum[q]);
+  }} // END IF: final odd x0 slice
+  for (int q = 0; q < {batch_q}; ++q)
+    out[q] = sum[q];
+}} // END FUNCTION: interp3d_eval_batch{batch_q}_w2
+"""
+
+    prefunc += r"""
+
+/**
+ * Evaluate two same-cell destination points on a packed 4-GF stencil with a 4-wide AVX2+FMA kernel.
+ *
+ * @param N Interpolation stencil order.
+ * @param[in] p_z Pointer to the stencil base in the packed 4-GF array.
+ * @param ps1 Packed array stride along x1 in doubles.
+ * @param ps2 Packed array stride along x2 in doubles.
+ * @param[in] c0A Normalized x0 weights for point A of length N.
+ * @param[in] c1A Normalized x1 weights for point A of length N.
+ * @param[in] c2A Normalized x2 weights for point A of length N.
+ * @param[in] c0B Normalized x0 weights for point B of length N.
+ * @param[in] c1B Normalized x1 weights for point B of length N.
+ * @param[in] c2B Normalized x2 weights for point B of length N.
+ * @param[out] outA Output 4-GF vector for point A.
+ * @param[out] outB Output 4-GF vector for point B.
+ *
+ * @pre p_z is 32-byte aligned and ps1, ps2 are multiples of 4 doubles.
+ */
+static INTERP3D_NOINLINE void interp3d_eval_batch2_w4(const int N, const double *restrict p_z, const ptrdiff_t ps1, const ptrdiff_t ps2,
+                                                      const REAL *restrict c0A, const REAL *restrict c1A, const REAL *restrict c2A,
+                                                      const REAL *restrict c0B, const REAL *restrict c1B, const REAL *restrict c2B,
+                                                      __m256d *outA, __m256d *outB) {
+  __m256d sumA = _mm256_setzero_pd(), sumB = _mm256_setzero_pd();
+  int k0 = 0;
+  for (; k0 + 3 < N; k0 += 4) {
+    __m256d a[4] = {_mm256_setzero_pd(), _mm256_setzero_pd(), _mm256_setzero_pd(), _mm256_setzero_pd()};
+    __m256d b[4] = {_mm256_setzero_pd(), _mm256_setzero_pd(), _mm256_setzero_pd(), _mm256_setzero_pd()};
+    const double *restrict pz = p_z + (ptrdiff_t)k0 * 4;
+    for (int ix2 = 0; ix2 < N; ++ix2, pz += ps2) {
+      const double c2a = c2A[ix2], c2b = c2B[ix2];
+      const double *restrict r = pz;
+      for (int ix1 = 0; ix1 < N; ++ix1, r += ps1) {
+        const __m256d wa = _mm256_set1_pd(c1A[ix1] * c2a), wb = _mm256_set1_pd(c1B[ix1] * c2b);
+        for (int k = 0; k < 4; ++k) {
+          const __m256d v = _mm256_load_pd(r + 4 * k);
+          a[k] = _mm256_fmadd_pd(v, wa, a[k]);
+          b[k] = _mm256_fmadd_pd(v, wb, b[k]);
+        } // END LOOP: for k over 4-point tile
+      } // END LOOP: for ix1 over x1 stencil
+    } // END LOOP: for ix2 over x2 stencil
+    for (int k = 0; k < 4; ++k) {
+      sumA = _mm256_fmadd_pd(a[k], _mm256_set1_pd(c0A[k0 + k]), sumA);
+      sumB = _mm256_fmadd_pd(b[k], _mm256_set1_pd(c0B[k0 + k]), sumB);
+    } // END LOOP: for k over x0 weights
+  } // END LOOP: for k0 over 4-point blocks
+  const int rem = N - k0;
+  if (rem > 0) {
+    __m256d a[3] = {_mm256_setzero_pd(), _mm256_setzero_pd(), _mm256_setzero_pd()};
+    __m256d b[3] = {_mm256_setzero_pd(), _mm256_setzero_pd(), _mm256_setzero_pd()};
+    const double *restrict pz = p_z + (ptrdiff_t)k0 * 4;
+    for (int ix2 = 0; ix2 < N; ++ix2, pz += ps2) {
+      const double c2a = c2A[ix2], c2b = c2B[ix2];
+      const double *restrict r = pz;
+      for (int ix1 = 0; ix1 < N; ++ix1, r += ps1) {
+        const __m256d wa = _mm256_set1_pd(c1A[ix1] * c2a), wb = _mm256_set1_pd(c1B[ix1] * c2b);
+        for (int k = 0; k < rem; ++k) {
+          const __m256d v = _mm256_load_pd(r + 4 * k);
+          a[k] = _mm256_fmadd_pd(v, wa, a[k]);
+          b[k] = _mm256_fmadd_pd(v, wb, b[k]);
+        } // END LOOP: for k over tail points
+      } // END LOOP: for ix1 over x1 stencil
+    } // END LOOP: for ix2 over x2 stencil
+    for (int k = 0; k < rem; ++k) {
+      sumA = _mm256_fmadd_pd(a[k], _mm256_set1_pd(c0A[k0 + k]), sumA);
+      sumB = _mm256_fmadd_pd(b[k], _mm256_set1_pd(c0B[k0 + k]), sumB);
+    } // END LOOP: for k over tail weights
+  } // END IF: remaining x0 points
+  *outA = sumA;
+  *outB = sumB;
+} // END FUNCTION: interp3d_eval_batch2_w4
+
+/**
+ * Evaluate a single-gridfunction direct-SoA 3rd-order contraction reading strictly within [0, 2].
+ *
+ * @param s1 Source grid stride along x1.
+ * @param s2 Source grid stride along x2.
+ * @param base_offset Flat offset of stencil corner (b0, b1, b2) in g0.
+ * @param[in] g0 Source gridfunction data array.
+ * @param[in] c0 Normalized x0 weights of length 3.
+ * @param[in] c1 Normalized x1 weights of length 3.
+ * @param[in] c2 Normalized x2 weights of length 3.
+ * @param[out] o0 Output interpolated scalar value.
+ *
+ * @pre REAL is double and base_offset addresses an in-bounds 3x3x3 stencil.
+ */
+static inline void interp3d_contract_soa_order3_1gf(const ptrdiff_t s1, const ptrdiff_t s2, const ptrdiff_t base_offset,
+                                                    const REAL *restrict g0, const REAL c0[3], const REAL c1[3], const REAL c2[3],
+                                                    REAL *restrict o0) {
+  __m128d z01 = _mm_setzero_pd();
+  double z2 = 0.0;
+  const REAL *restrict pz = g0 + base_offset;
+  for (int ix2 = 0; ix2 < 3; ++ix2, pz += s2) {
+    const double c2_i = c2[ix2];
+    const REAL *restrict r = pz;
+    for (int ix1 = 0; ix1 < 3; ++ix1, r += s1) {
+      const double w = c1[ix1] * c2_i;
+      z01 = _mm_fmadd_pd(_mm_loadu_pd(r), _mm_set1_pd(w), z01);
+      z2 += w * r[2];
+    } // END LOOP: for ix1 over x1 stencil
+  } // END LOOP: for ix2 over x2 stencil
+  const __m128d prod = _mm_mul_pd(z01, _mm_set_pd(c0[1], c0[0]));
+  *o0 = _mm_cvtsd_f64(_mm_add_sd(prod, _mm_unpackhi_pd(prod, prod))) + c0[2] * z2;
+} // END FUNCTION: interp3d_contract_soa_order3_1gf
+"""
+    for nvec in (2, 3, 4):
+        last_v = nvec - 1
+        min_n = 4 * last_v + 1
+        max_n = 4 * nvec
+        prefunc += f"""
+/**
+ * Evaluate a single-gridfunction direct-SoA AVX2+FMA contraction using {nvec} 4-wide vectors along x0.
+ *
+ * @param N Interpolation stencil order.
+ * @param s1 Source grid stride along x1.
+ * @param s2 Source grid stride along x2.
+ * @param base_offset Flat offset of stencil corner (b0, b1, b2) in g0.
+ * @param[in] g0 Source gridfunction data array.
+ * @param[in] c0 Normalized x0 weights of length N.
+ * @param[in] c1 Normalized x1 weights of length N.
+ * @param[in] c2 Normalized x2 weights of length N.
+ * @param[out] o0 Output interpolated scalar value.
+ *
+ * @pre REAL is double and {min_n} <= N <= {max_n}; all loads stay strictly within [0, N - 1].
+ */
+static INTERP3D_NOINLINE void interp3d_contract_soa_{nvec}v_1gf(
+    const int N, const ptrdiff_t s1, const ptrdiff_t s2, const ptrdiff_t base_offset, const REAL *restrict g0, const REAL *restrict c0,
+    const REAL *restrict c1, const REAL *restrict c2, REAL *restrict o0) {{
+  const int last_off = N - 4;
+  __m256d z[{nvec}];
+  for (int v = 0; v < {nvec}; ++v)
+    z[v] = _mm256_setzero_pd();
+  const REAL *restrict pz = g0 + base_offset;
+  for (int ix2 = 0; ix2 < N; ++ix2, pz += s2) {{
+    const REAL c2_i = c2[ix2];
+    const REAL *restrict r = pz;
+    for (int ix1 = 0; ix1 < N; ++ix1, r += s1) {{
+      const __m256d w = _mm256_set1_pd(c1[ix1] * c2_i);
+      for (int v = 0; v < {last_v}; ++v)
+        z[v] = _mm256_fmadd_pd(_mm256_loadu_pd(r + 4 * v), w, z[v]);
+      z[{last_v}] = _mm256_fmadd_pd(_mm256_loadu_pd(r + last_off), w, z[{last_v}]);
+    }} // END LOOP: for ix1 over x1 stencil
+  }} // END LOOP: for ix2 over x2 stencil
+  double c_hi[4] = {{0.0, 0.0, 0.0, 0.0}};
+  for (int k = {4 * last_v}; k < N; ++k)
+    c_hi[k - last_off] = c0[k];
+  __m256d d = _mm256_mul_pd(z[{last_v}], _mm256_loadu_pd(c_hi));
+  for (int v = 0; v < {last_v}; ++v)
+    d = _mm256_fmadd_pd(z[v], _mm256_loadu_pd(c0 + 4 * v), d);
+  *o0 = interp3d_hsum256_pd(d);
+}} // END FUNCTION: interp3d_contract_soa_{nvec}v_1gf
+
+/**
+ * Evaluate a two-gridfunction direct-SoA AVX2+FMA contraction using {nvec} 4-wide vectors along x0.
+ *
+ * @param N Interpolation stencil order.
+ * @param s1 Source grid stride along x1.
+ * @param s2 Source grid stride along x2.
+ * @param base_offset Flat offset of stencil corner (b0, b1, b2) in g0 and g1.
+ * @param[in] g0 First source gridfunction data array.
+ * @param[in] g1 Second source gridfunction data array.
+ * @param[in] c0 Normalized x0 weights of length N.
+ * @param[in] c1 Normalized x1 weights of length N.
+ * @param[in] c2 Normalized x2 weights of length N.
+ * @param[out] o0 Output interpolated scalar value for g0.
+ * @param[out] o1 Output interpolated scalar value for g1.
+ *
+ * @pre REAL is double and {min_n} <= N <= {max_n}; all loads stay strictly within [0, N - 1].
+ */
+static INTERP3D_NOINLINE void interp3d_contract_soa_{nvec}v_2gf(
+    const int N, const ptrdiff_t s1, const ptrdiff_t s2, const ptrdiff_t base_offset, const REAL *restrict g0, const REAL *restrict g1,
+    const REAL *restrict c0, const REAL *restrict c1, const REAL *restrict c2, REAL *restrict o0, REAL *restrict o1) {{
+  const int last_off = N - 4;
+  __m256d za[{nvec}], zb[{nvec}];
+  for (int v = 0; v < {nvec}; ++v) {{
+    za[v] = _mm256_setzero_pd();
+    zb[v] = _mm256_setzero_pd();
+  }} // END LOOP: for v zeroing accumulators
+  const REAL *restrict pa = g0 + base_offset;
+  const REAL *restrict pb = g1 + base_offset;
+  for (int ix2 = 0; ix2 < N; ++ix2, pa += s2, pb += s2) {{
+    const REAL c2_i = c2[ix2];
+    const REAL *restrict ra = pa;
+    const REAL *restrict rb = pb;
+    for (int ix1 = 0; ix1 < N; ++ix1, ra += s1, rb += s1) {{
+      const __m256d w = _mm256_set1_pd(c1[ix1] * c2_i);
+      for (int v = 0; v < {last_v}; ++v) {{
+        za[v] = _mm256_fmadd_pd(_mm256_loadu_pd(ra + 4 * v), w, za[v]);
+        zb[v] = _mm256_fmadd_pd(_mm256_loadu_pd(rb + 4 * v), w, zb[v]);
+      }} // END LOOP: for v over leading vectors
+      za[{last_v}] = _mm256_fmadd_pd(_mm256_loadu_pd(ra + last_off), w, za[{last_v}]);
+      zb[{last_v}] = _mm256_fmadd_pd(_mm256_loadu_pd(rb + last_off), w, zb[{last_v}]);
+    }} // END LOOP: for ix1 over x1 stencil
+  }} // END LOOP: for ix2 over x2 stencil
+  double c_hi[4] = {{0.0, 0.0, 0.0, 0.0}};
+  for (int k = {4 * last_v}; k < N; ++k)
+    c_hi[k - last_off] = c0[k];
+  const __m256d vchi = _mm256_loadu_pd(c_hi);
+  __m256d da = _mm256_mul_pd(za[{last_v}], vchi);
+  __m256d db = _mm256_mul_pd(zb[{last_v}], vchi);
+  for (int v = 0; v < {last_v}; ++v) {{
+    const __m256d vc = _mm256_loadu_pd(c0 + 4 * v);
+    da = _mm256_fmadd_pd(za[v], vc, da);
+    db = _mm256_fmadd_pd(zb[v], vc, db);
+  }} // END LOOP: for v over x0 weights
+  const __m256d h = _mm256_hadd_pd(da, db);
+  const __m128d s = _mm_add_pd(_mm256_castpd256_pd128(h), _mm256_extractf128_pd(h, 1));
+  *o0 = _mm_cvtsd_f64(s);
+  *o1 = _mm_cvtsd_f64(_mm_unpackhi_pd(s, s));
+}} // END FUNCTION: interp3d_contract_soa_{nvec}v_2gf
+"""
+
+    prefunc += r"""
+#endif // defined(__AVX2__) && defined(__FMA__) && !defined(__CUDA_ARCH__)
 """
 
     desc = r"""Performs 3D Lagrange interpolation from a set of uniform grid points on the source grid to arbitrary destination points.
@@ -100,9 +845,9 @@ using Lagrange interpolation of order INTERP_ORDER.
 
 @return Error code indicating success or type of error encountered.
 
-@note The function interpolates each grid function separately and stores the results independently.
-The source and destination grids are assumed to be uniform in x0, x1, and x2 directions.
-The function assumes that the destination grid points are within the range of the source grid.
+@note The function interpolates each grid function and stores the results independently in dst_data[gf][dst_pt].
+The source grid is assumed to be uniform in the x0, x1, and x2 directions.
+Out-of-bounds destination points are skipped (leaving their dst_data entries untouched) and INTERP3D_GENERAL_HORIZON_OUT_OF_BOUNDS is returned.
 """
 
     cfunc_type = "int"
@@ -118,127 +863,603 @@ The function assumes that the destination grid points are within the range of th
         const int num_dst_pts, const REAL dst_x0x1x2[][3], REAL *restrict dst_data{interp_gfs_suffix}"""
 
     body = r"""
-  // Unpack parameters.
   const int NinterpGHOSTS = n_interp_ghosts;
-  const int INTERP_ORDER = (2 * NinterpGHOSTS + 1); // Interpolation order (number of points in stencil in each dimension).
+  const int INTERP_ORDER = (2 * NinterpGHOSTS + 1);
 
   const REAL src_invdxx0 = 1.0 / src_dxx0;
   const REAL src_invdxx1 = 1.0 / src_dxx1;
   const REAL src_invdxx2 = 1.0 / src_dxx2;
 
-  // Compute normalization factor once to avoid repeated expensive pow() operations.
-  const REAL src_invdxx012_INTERP_ORDERm1 = pow(src_dxx0 * src_dxx1 * src_dxx2, -(INTERP_ORDER - 1));
-
-  // Check for null pointers in source coordinates and output data.
-  if (src_x0x1x2[0] == NULL || src_x0x1x2[1] == NULL || src_x0x1x2[2] == NULL)
+  if (src_x0x1x2 == NULL || src_x0x1x2[0] == NULL || src_x0x1x2[1] == NULL || src_x0x1x2[2] == NULL)
     return INTERP3D_GENERAL_NULL_PTRS;
-  for (int gf = 0; gf < NUM_INTERP_GFS; gf++) {
-    if (dst_data[gf] == NULL)
+  if (NUM_INTERP_GFS > 0) {
+    if (src_gf_ptrs == NULL || dst_data == NULL)
       return INTERP3D_GENERAL_NULL_PTRS;
-  }
-
-  // Ensure interpolation order does not exceed grid dimensions.
-  if (INTERP_ORDER > src_Nxx_plus_2NGHOSTS0 || INTERP_ORDER > src_Nxx_plus_2NGHOSTS1 || INTERP_ORDER > src_Nxx_plus_2NGHOSTS2)
+    for (int gf = 0; gf < NUM_INTERP_GFS; gf++) {
+      if (src_gf_ptrs[gf] == NULL || dst_data[gf] == NULL)
+        return INTERP3D_GENERAL_NULL_PTRS;
+    } // END LOOP: for gf validating gridfunction pointers
+  } // END IF: positive gridfunction count
+  if (num_dst_pts > 0 && dst_x0x1x2 == NULL)
+    return INTERP3D_GENERAL_NULL_PTRS;
+  if (NinterpGHOSTS < 0 || INTERP_ORDER > src_Nxx_plus_2NGHOSTS0 || INTERP_ORDER > src_Nxx_plus_2NGHOSTS1 ||
+      INTERP_ORDER > src_Nxx_plus_2NGHOSTS2)
     return INTERP3D_GENERAL_INTERP_ORDER_GT_NXX123;
+  if (num_dst_pts <= 0 || NUM_INTERP_GFS <= 0)
+    return INTERP_SUCCESS;
 
-  // Precompute inverse denominators for Lagrange interpolation coefficients to optimize performance.
-  REAL inv_denom[INTERP_ORDER];
-  compute_inv_denom(INTERP_ORDER, inv_denom);
-
-  // Perform interpolation for each destination point (x0, x1, x2).
-  const REAL xxmin_incl_ghosts0 = src_x0x1x2[0][0];
-  const REAL xxmin_incl_ghosts1 = src_x0x1x2[1][0];
-  const REAL xxmin_incl_ghosts2 = src_x0x1x2[2][0];
+  const REAL *restrict src_x0 = src_x0x1x2[0], *restrict src_x1 = src_x0x1x2[1], *restrict src_x2 = src_x0x1x2[2];
+  const REAL xmin0 = src_x0[0], xmin1 = src_x1[0], xmin2 = src_x2[0];
+  const ptrdiff_t s1 = (ptrdiff_t)src_Nxx_plus_2NGHOSTS0;
+  const ptrdiff_t s2 = s1 * (ptrdiff_t)src_Nxx_plus_2NGHOSTS1;
+  const int max_b0 = src_Nxx_plus_2NGHOSTS0 - INTERP_ORDER;
+  const int max_b1 = src_Nxx_plus_2NGHOSTS1 - INTERP_ORDER;
+  const int max_b2 = src_Nxx_plus_2NGHOSTS2 - INTERP_ORDER;
   int error_flag = INTERP_SUCCESS;
 
-#pragma omp parallel for
-  for (int dst_pt = 0; dst_pt < num_dst_pts; dst_pt++) {
-    // Extract destination point coordinates.
-    const REAL x0_dst = dst_x0x1x2[dst_pt][0];
-    const REAL x1_dst = dst_x0x1x2[dst_pt][1];
-    const REAL x2_dst = dst_x0x1x2[dst_pt][2];
+  // Order 1 (nearest-neighbor): direct gather with zero packing and zero polynomial weights.
+  if (INTERP_ORDER == 1) {
+#pragma omp parallel for schedule(static)
+    for (int pt = 0; pt < num_dst_pts; ++pt) {
+      const int b0 = (int)((dst_x0x1x2[pt][0] - xmin0) * src_invdxx0 + 0.5);
+      const int b1 = (int)((dst_x0x1x2[pt][1] - xmin1) * src_invdxx1 + 0.5);
+      const int b2 = (int)((dst_x0x1x2[pt][2] - xmin2) * src_invdxx2 + 0.5);
+      if ((unsigned)b0 > (unsigned)max_b0 || (unsigned)b1 > (unsigned)max_b1 || (unsigned)b2 > (unsigned)max_b2) {
+        interp3d_set_error_flag(&error_flag, INTERP3D_GENERAL_HORIZON_OUT_OF_BOUNDS);
+        continue;
+      } // END IF: nearest-neighbor point out of bounds
+      const ptrdiff_t idx = (ptrdiff_t)b0 + s1 * (ptrdiff_t)b1 + s2 * (ptrdiff_t)b2;
+      for (int g = 0; g < NUM_INTERP_GFS; ++g)
+        dst_data[g][pt] = src_gf_ptrs[g][idx];
+    } // END LOOP: for pt over destination points
+    return error_flag;
+  } // END IF: order-1 nearest-neighbor fast path
 
-    // Compute the central index of the interpolation stencil in each dimension.
-    int idx_center_x0 = (int)((x0_dst - xxmin_incl_ghosts0) * src_invdxx0 + 0.5);
-    int idx_center_x1 = (int)((x1_dst - xxmin_incl_ghosts1) * src_invdxx1 + 0.5);
-    int idx_center_x2 = (int)((x2_dst - xxmin_incl_ghosts2) * src_invdxx2 + 0.5);
+  REAL inv_denom_stack[INTERP3D_STACK_MAX_ORDER];
+  REAL *inv_denom_heap = (INTERP_ORDER > INTERP3D_STACK_MAX_ORDER) ? (REAL *)malloc(sizeof(REAL) * (size_t)INTERP_ORDER) : NULL;
+  if (INTERP_ORDER > INTERP3D_STACK_MAX_ORDER && inv_denom_heap == NULL)
+    return INTERP3D_GENERAL_NULL_PTRS;
+  REAL *inv_denom = inv_denom_heap ? inv_denom_heap : inv_denom_stack;
+  compute_inv_denom(INTERP_ORDER, inv_denom);
 
-    // Check if the interpolation stencil goes out of bounds, and adjust indices to prevent memory corruption.
-    {
-      if ((idx_center_x0 - NinterpGHOSTS < 0) || (idx_center_x0 + NinterpGHOSTS >= src_Nxx_plus_2NGHOSTS0) || (idx_center_x1 - NinterpGHOSTS < 0) ||
-          (idx_center_x1 + NinterpGHOSTS >= src_Nxx_plus_2NGHOSTS1) || (idx_center_x2 - NinterpGHOSTS < 0) ||
-          (idx_center_x2 + NinterpGHOSTS >= src_Nxx_plus_2NGHOSTS2)) {
+  int gf_start = 0;
+#if defined(__AVX2__) && defined(__FMA__) && !defined(__CUDA_ARCH__)
+  // Shared control state for the single-parallel-region AVX2+FMA packed-4GF engine.
+  const size_t full_ntot = (size_t)src_Nxx_plus_2NGHOSTS0 * (size_t)src_Nxx_plus_2NGHOSTS1 * (size_t)src_Nxx_plus_2NGHOSTS2;
+  const int do_bbox_scan = (full_ntot > (1u << 26)) || ((uint64_t)num_dst_pts <= (uint64_t)full_ntot * (uint64_t)(NUM_INTERP_GFS / 4));
+  int b0_min = do_bbox_scan ? max_b0 : 0, b1_min = do_bbox_scan ? max_b1 : 0, b2_min = do_bbox_scan ? max_b2 : 0;
+  int b0_max = do_bbox_scan ? -1 : max_b0, b1_max = do_bbox_scan ? -1 : max_b1, b2_max = do_bbox_scan ? -1 : max_b2;
+  int n_valid = do_bbox_scan ? 0 : num_dst_pts;
+  int use_packed4 = 0, use_global_tiled = 0, use_perthread_tiled = 0;
+  int sub_N0 = 0, sub_N1 = 0, sub_N2 = 0;
+  int T0 = 0, T1 = 0, T2 = 0, B0 = 0, B1 = 0, B2 = 0, n_bricks = 0, cells_per_brick = 0;
+  int GCHUNK = 0, t_stride = 0, n_vc = 0, n_slices = 0, slice_pts = 24;
+  ptrdiff_t ps1 = 0, ps2 = 0;
+  size_t sub_pack_bytes = 0, sz_tcnt = 0, sz_boff = 0, sz_perm = 0, sz_u16 = 0;
+  void *packed_raw = NULL, *tile_ws_raw = NULL;
+  double *packed = NULL;
+  char *tile_ws = NULL;
+  const uint64_t n3 = (uint64_t)INTERP_ORDER * (uint64_t)INTERP_ORDER * (uint64_t)INTERP_ORDER;
+  const int try_packed4 = (NUM_INTERP_GFS >= 4) && (num_dst_pts >= 128);
+#endif // defined(__AVX2__) && defined(__FMA__) && !defined(__CUDA_ARCH__)
+
+  // Single OpenMP parallel region covering packed-4GF setup, spatial sort, evaluation, and trailing SoA.
+#pragma omp parallel
+  {
+#if defined(__AVX2__) && defined(__FMA__) && !defined(__CUDA_ARCH__)
+    if (try_packed4) {
+      if (do_bbox_scan) {
+        int l_b0_min = max_b0, l_b1_min = max_b1, l_b2_min = max_b2;
+        int l_b0_max = -1, l_b1_max = -1, l_b2_max = -1;
+        int l_valid = 0;
+#pragma omp for schedule(static) nowait
+        for (int pt = 0; pt < num_dst_pts; ++pt) {
+          const int b0 = (int)((dst_x0x1x2[pt][0] - xmin0) * src_invdxx0 + 0.5) - NinterpGHOSTS;
+          const int b1 = (int)((dst_x0x1x2[pt][1] - xmin1) * src_invdxx1 + 0.5) - NinterpGHOSTS;
+          const int b2 = (int)((dst_x0x1x2[pt][2] - xmin2) * src_invdxx2 + 0.5) - NinterpGHOSTS;
+          if (INTERP3D_UNLIKELY((unsigned)b0 > (unsigned)max_b0 || (unsigned)b1 > (unsigned)max_b1 || (unsigned)b2 > (unsigned)max_b2)) {
+            interp3d_set_error_flag(&error_flag, INTERP3D_GENERAL_HORIZON_OUT_OF_BOUNDS);
+            continue;
+          } // END IF: destination point out of bounds
+          if (b0 < l_b0_min)
+            l_b0_min = b0;
+          if (b0 > l_b0_max)
+            l_b0_max = b0;
+          if (b1 < l_b1_min)
+            l_b1_min = b1;
+          if (b1 > l_b1_max)
+            l_b1_max = b1;
+          if (b2 < l_b2_min)
+            l_b2_min = b2;
+          if (b2 > l_b2_max)
+            l_b2_max = b2;
+          l_valid++;
+        } // END LOOP: for pt scanning bounding box
 #pragma omp critical
         {
-          error_flag = INTERP3D_GENERAL_HORIZON_OUT_OF_BOUNDS;
-          // If out of bounds, set indices to NinterpGHOSTS to avoid accessing invalid memory.
-          idx_center_x0 = idx_center_x1 = idx_center_x2 = NinterpGHOSTS;
-        }
-        continue; // Skip further work for this iteration
-      }
-    } // END BLOCK: out-of-bounds stencil handling for the current destination point
+          if (l_valid > 0) {
+            if (l_b0_min < b0_min)
+              b0_min = l_b0_min;
+            if (l_b0_max > b0_max)
+              b0_max = l_b0_max;
+            if (l_b1_min < b1_min)
+              b1_min = l_b1_min;
+            if (l_b1_max > b1_max)
+              b1_max = l_b1_max;
+            if (l_b2_min < b2_min)
+              b2_min = l_b2_min;
+            if (l_b2_max > b2_max)
+              b2_max = l_b2_max;
+            n_valid += l_valid;
+          } // END IF: thread observed valid points
+        } // END OMP CRITICAL: reduce active bounding box
+#pragma omp barrier
+      } // END IF: scan active bounding box
+#pragma omp single
+      {
+        if (n_valid == 0) {
+          gf_start = NUM_INTERP_GFS;
+        } else {
+          const int sub_n0 = b0_max - b0_min + 1;
+          const int sub_n1 = b1_max - b1_min + 1;
+          const int sub_n2 = b2_max - b2_min + 1;
+          sub_N0 = sub_n0 + INTERP_ORDER - 1;
+          sub_N1 = sub_n1 + INTERP_ORDER - 1;
+          sub_N2 = sub_n2 + INTERP_ORDER - 1;
+          const size_t sub_ntot = (size_t)sub_N0 * (size_t)sub_N1 * (size_t)sub_N2;
+          if (sub_ntot <= (1u << 26) && (uint64_t)n_valid * n3 >= (uint64_t)128u * (uint64_t)sub_ntot) {
+            sub_pack_bytes = sub_ntot * 4u * sizeof(double);
+            packed = (double *)interp3d_aligned_alloc_64(sub_pack_bytes, &packed_raw);
+            if (packed != NULL) {
+              use_packed4 = 1;
+              ps1 = (ptrdiff_t)sub_N0 * 4;
+              ps2 = ps1 * (ptrdiff_t)sub_N1;
+              T0 = (sub_n0 >= 4) ? 4 : sub_n0;
+              T1 = (sub_n1 >= 4) ? 4 : sub_n1;
+              T2 = (sub_n2 >= 4) ? 4 : sub_n2;
+              B0 = (sub_n0 + T0 - 1) / T0;
+              B1 = (sub_n1 + T1 - 1) / T1;
+              B2 = (sub_n2 + T2 - 1) / T2;
+              n_bricks = T0 * T1 * T2;
+              const int64_t cells_per_brick_64 = (int64_t)B0 * (int64_t)B1 * (int64_t)B2;
+              cells_per_brick = (cells_per_brick_64 <= 4096) ? (int)cells_per_brick_64 : 0;
+              const int64_t sub_cells = (int64_t)sub_n0 * (int64_t)sub_n1 * (int64_t)sub_n2;
 
-    // Compute base indices for interpolation stencil.
-    const int base_idx_x0 = idx_center_x0 - NinterpGHOSTS;
-    const int base_idx_x1 = idx_center_x1 - NinterpGHOSTS;
-    const int base_idx_x2 = idx_center_x2 - NinterpGHOSTS;
+              use_global_tiled = (n_valid >= 65536) && (INTERP_ORDER >= 7) && (cells_per_brick > 0) &&
+                                 ((INTERP_ORDER >= 9) || (sub_pack_bytes > (400u << 10)) || ((int64_t)n_valid >= 8 * sub_cells));
+              use_perthread_tiled =
+                  (!use_global_tiled) && (n_valid >= 65536) && (INTERP_ORDER >= 5) && (sub_pack_bytes > (2u << 20));
+              if (use_global_tiled) {
+                const int target_chunk = (sub_n0 >= 48) ? 2097152 : 524288;
+                GCHUNK = (num_dst_pts < target_chunk) ? num_dst_pts : target_chunk;
+                const int nt = interp3d_num_threads();
+                t_stride = (n_bricks + 15) & ~15;
+                sz_tcnt = ((size_t)nt * (size_t)t_stride * sizeof(int) + 63u) & ~(size_t)63u;
+                sz_boff = (((size_t)n_bricks + 1u) * sizeof(int) + 63u) & ~(size_t)63u;
+                sz_perm = ((size_t)GCHUNK * sizeof(uint32_t) + 63u) & ~(size_t)63u;
+                sz_u16 = ((size_t)GCHUNK * sizeof(uint16_t) + 63u) & ~(size_t)63u;
+                const size_t sz_u8 = ((size_t)GCHUNK * sizeof(uint8_t) + 63u) & ~(size_t)63u;
+                tile_ws = (char *)interp3d_aligned_alloc_64(sz_tcnt + sz_boff + 2u * sz_perm + 2u * sz_u16 + sz_u8, &tile_ws_raw);
+                if (tile_ws == NULL)
+                  use_global_tiled = 0;
+              } // END IF: allocate global tiling workspace
+            } // END IF: packed buffer allocation succeeded
+          } // END IF: sub-grid packing amortizes
+        } // END ELSE: valid points present
+      } // END OMP SINGLE: configure packed-4GF engine
 
-    // Compute differences for Lagrange interpolation.
-    REAL diffs_x0[INTERP_ORDER], diffs_x1[INTERP_ORDER], diffs_x2[INTERP_ORDER];
-    compute_diffs_xi(INTERP_ORDER, x0_dst, &src_x0x1x2[0][base_idx_x0], diffs_x0);
-    compute_diffs_xi(INTERP_ORDER, x1_dst, &src_x0x1x2[1][base_idx_x1], diffs_x1);
-    compute_diffs_xi(INTERP_ORDER, x2_dst, &src_x0x1x2[2][base_idx_x2], diffs_x2);
+      if (use_packed4) {
+        REAL c_stack_p4[6 * INTERP3D_STACK_MAX_ORDER];
+        REAL *c_heap_p4 = (INTERP_ORDER > INTERP3D_STACK_MAX_ORDER) ? (REAL *)malloc(sizeof(REAL) * (size_t)(6 * INTERP_ORDER)) : NULL;
+        const int alloc_ok_p4 = !(INTERP_ORDER > INTERP3D_STACK_MAX_ORDER && c_heap_p4 == NULL);
+        if (!alloc_ok_p4)
+          interp3d_set_error_flag(&error_flag, INTERP3D_GENERAL_NULL_PTRS);
+        REAL *c0A = alloc_ok_p4 ? (c_heap_p4 ? c_heap_p4 : c_stack_p4) : NULL;
+        REAL *c1A = alloc_ok_p4 ? (c0A + INTERP_ORDER) : NULL;
+        REAL *c2A = alloc_ok_p4 ? (c1A + INTERP_ORDER) : NULL;
+        REAL *c0B = alloc_ok_p4 ? (c2A + INTERP_ORDER) : NULL;
+        REAL *c1B = alloc_ok_p4 ? (c0B + INTERP_ORDER) : NULL;
+        REAL *c2B = alloc_ok_p4 ? (c1B + INTERP_ORDER) : NULL;
 
-    REAL coeff_x0[INTERP_ORDER], coeff_x1[INTERP_ORDER], coeff_x2[INTERP_ORDER];
-    compute_lagrange_basis_coeffs_xi(INTERP_ORDER, inv_denom, diffs_x0, coeff_x0);
-    compute_lagrange_basis_coeffs_xi(INTERP_ORDER, inv_denom, diffs_x1, coeff_x1);
-    compute_lagrange_basis_coeffs_xi(INTERP_ORDER, inv_denom, diffs_x2, coeff_x2);
+        for (int gfs = 0; gfs + 3 < NUM_INTERP_GFS; gfs += 4) {
+          REAL *restrict o0 = dst_data[gfs], *restrict o1 = dst_data[gfs + 1];
+          REAL *restrict o2 = dst_data[gfs + 2], *restrict o3 = dst_data[gfs + 3];
+          interp3d_pack_4gf_bbox_avx2(b0_min, b1_min, b2_min, sub_N0, sub_N1, sub_N2, s1, s2, src_gf_ptrs[gfs], src_gf_ptrs[gfs + 1],
+                                      src_gf_ptrs[gfs + 2], src_gf_ptrs[gfs + 3], packed);
 
-    // Compute the combined 3D Lagrange coefficients with reordered indices.
-    REAL coeff_3d[INTERP_ORDER][INTERP_ORDER][INTERP_ORDER];
-    for (int ix2 = 0; ix2 < INTERP_ORDER; ix2++) {
-      const REAL coeff_x2_i = coeff_x2[ix2];
-      for (int ix1 = 0; ix1 < INTERP_ORDER; ix1++) {
-        const REAL coeff_x1_i = coeff_x1[ix1];
-        for (int ix0 = 0; ix0 < INTERP_ORDER; ix0++) {
-          coeff_3d[ix2][ix1][ix0] = coeff_x0[ix0] * coeff_x1_i * coeff_x2_i;
-        } // END LOOP: for ix0 over x0 direction
-      } // END LOOP: for ix1 over x1 direction
-    } // END LOOP: for ix2 over x2 direction
+          if (use_global_tiled) {
+            // Brick/cell sort (hoisted once when num_dst_pts <= GCHUNK) + balanced contiguous slice evaluation.
+            int *t_counts = (int *)tile_ws;
+            int *brick_off = (int *)(tile_ws + sz_tcnt);
+            uint32_t *perm = (uint32_t *)(tile_ws + sz_tcnt + sz_boff);
+            uint32_t *perm2 = (uint32_t *)((char *)perm + sz_perm);
+            uint16_t *pt_local_cell = (uint16_t *)((char *)perm2 + sz_perm);
+            uint16_t *cell2 = (uint16_t *)((char *)pt_local_cell + sz_u16);
+            uint8_t *pt_brick = (uint8_t *)((char *)cell2 + sz_u16);
+            // Reuse pt_local_cell and pt_brick after scatter as cell-sorted keys (zero extra workspace).
+            uint16_t *sorted_lc = pt_local_cell;
+            uint8_t *sorted_br = pt_brick;
+            const int can_batch64 = (INTERP_ORDER <= 16);
+            const int tid = interp3d_thread_num(), nt = interp3d_num_threads();
+            const int need_sort = (gfs == 0) || (num_dst_pts > GCHUNK);
 
-#define SRC_IDX3(i0, i1, i2) ((i0) + src_Nxx_plus_2NGHOSTS0 * ((i1) + src_Nxx_plus_2NGHOSTS1 * (i2)))
+            for (int c_start = 0; c_start < num_dst_pts; ) {
+              const int c_len = (num_dst_pts - c_start < GCHUNK) ? (num_dst_pts - c_start) : GCHUNK;
+              if (need_sort) {
+                int *my_cnt = t_counts + (size_t)tid * (size_t)t_stride;
+                memset(my_cnt, 0, (size_t)n_bricks * sizeof(int));
+                const int i0 = (int)((int64_t)c_len * tid / nt), i1 = (int)((int64_t)c_len * (tid + 1) / nt);
+                for (int i = i0; i < i1; ++i) {
+                  const int pt = c_start + i;
+                  const int b0 = (int)((dst_x0x1x2[pt][0] - xmin0) * src_invdxx0 + 0.5) - NinterpGHOSTS;
+                  const int b1 = (int)((dst_x0x1x2[pt][1] - xmin1) * src_invdxx1 + 0.5) - NinterpGHOSTS;
+                  const int b2 = (int)((dst_x0x1x2[pt][2] - xmin2) * src_invdxx2 + 0.5) - NinterpGHOSTS;
+                  if (INTERP3D_UNLIKELY((unsigned)b0 > (unsigned)max_b0 || (unsigned)b1 > (unsigned)max_b1 || (unsigned)b2 > (unsigned)max_b2)) {
+                    interp3d_set_error_flag(&error_flag, INTERP3D_GENERAL_HORIZON_OUT_OF_BOUNDS);
+                    pt_brick[i] = 255u;
+                    continue;
+                  } // END IF: destination point out of bounds
+                  const int sb0 = b0 - b0_min, sb1 = b1 - b1_min, sb2 = b2 - b2_min;
+                  const int t0 = sb0 / B0, t1 = sb1 / B1, t2 = sb2 / B2;
+                  const int br = t0 + T0 * (t1 + T1 * t2);
+                  pt_brick[i] = (uint8_t)br;
+                  pt_local_cell[i] = (uint16_t)((sb0 - t0 * B0) + B0 * ((sb1 - t1 * B1) + B1 * (sb2 - t2 * B2)));
+                  my_cnt[br]++;
+                } // END LOOP: for i histogramming chunk points
+#pragma omp barrier
+#pragma omp single
+                {
+                  int sum = 0;
+                  for (int br = 0; br < n_bricks; ++br) {
+                    brick_off[br] = sum;
+                    for (int t = 0; t < nt; ++t) {
+                      const int c = t_counts[(size_t)t * (size_t)t_stride + br];
+                      t_counts[(size_t)t * (size_t)t_stride + br] = sum;
+                      sum += c;
+                    } // END LOOP: for t prefix-summing threads
+                  } // END LOOP: for br prefix-summing bricks
+                  brick_off[n_bricks] = sum;
+                  n_vc = sum;
+                  if (sum > 0) {
+                    const int target_slices = (sum < 524288) ? (nt * 8) : (nt * 4);
+                    int sp = (sum + target_slices - 1) / target_slices;
+                    sp = ((sp + 5) / 6) * 6;
+                    if (sp < 24)
+                      sp = 24;
+                    slice_pts = sp;
+                    n_slices = (sum + sp - 1) / sp;
+                  } else {
+                    slice_pts = 24;
+                    n_slices = 0;
+                  } // END ELSE: empty sorted chunk
+                } // END OMP SINGLE: build global brick offsets
+                for (int i = i0; i < i1; ++i) {
+                  const uint8_t br = pt_brick[i];
+                  if (INTERP3D_UNLIKELY(br == 255u))
+                    continue;
+                  const int pos = my_cnt[br]++;
+                  perm[pos] = (uint32_t)(c_start + i);
+                  cell2[pos] = pt_local_cell[i];
+                } // END LOOP: for i scattering brick points
+#pragma omp barrier
+#pragma omp for schedule(dynamic, 1)
+                for (int br = 0; br < n_bricks; ++br) {
+                  const int bs = brick_off[br], be = brick_off[br + 1];
+                  if (bs == be)
+                    continue;
+                  int c_cnt[4096];
+                  memset(c_cnt, 0, (size_t)cells_per_brick * sizeof(int));
+                  for (int k = bs; k < be; ++k)
+                    c_cnt[cell2[k]]++;
+                  int acc_c = bs;
+                  for (int c = 0; c < cells_per_brick; ++c) {
+                    const int tmp = c_cnt[c];
+                    c_cnt[c] = acc_c;
+                    acc_c += tmp;
+                  } // END LOOP: for c prefix-summing brick cells
+                  for (int k = bs; k < be; ++k) {
+                    const uint16_t lc = cell2[k];
+                    const int dst = c_cnt[lc]++;
+                    perm2[dst] = perm[k];
+                    sorted_lc[dst] = lc;
+                    sorted_br[dst] = (uint8_t)br;
+                  } // END LOOP: for k sorting brick points
+                } // END LOOP: for br sorting brick cells
+              } // END IF: build cached cell-sorted order
 
-    // For each grid function, compute the interpolated value.
-    for (int gf = 0; gf < NUM_INTERP_GFS; gf++) {
-      REAL sum = 0.0;
+#pragma omp for schedule(dynamic, 1)
+              for (int s = 0; s < n_slices; ++s) {
+                if (!alloc_ok_p4)
+                  continue;
+                const int p_lo = s * slice_pts;
+                const int p_hi = (p_lo + slice_pts < n_vc) ? (p_lo + slice_pts) : n_vc;
+                for (int cur = p_lo; cur < p_hi; ) {
+                  const uint8_t br_u8 = sorted_br[cur];
+                  const uint16_t lc_u16 = sorted_lc[cur];
+                  int end = cur + 1;
+                  while (end < p_hi && sorted_lc[end] == lc_u16 && sorted_br[end] == br_u8)
+                    ++end;
+                  const int br = (int)br_u8, lc = (int)lc_u16;
+                  const int br_t2 = br / (T0 * T1), rem_br = br - br_t2 * (T0 * T1);
+                  const int l2 = lc / (B0 * B1), rem_l = lc - l2 * (B0 * B1);
+                  const int sb0 = (rem_br % T0) * B0 + (rem_l % B0);
+                  const int sb1 = (rem_br / T0) * B1 + (rem_l / B0);
+                  const int sb2 = br_t2 * B2 + l2;
+                  const int b0 = b0_min + sb0, b1 = b1_min + sb1, b2 = b2_min + sb2;
+                  const double *restrict p_z = packed + (ptrdiff_t)sb0 * 4 + (ptrdiff_t)sb1 * ps1 + (ptrdiff_t)sb2 * ps2;
+                  const REAL x0_b = src_x0[b0], x1_b = src_x1[b1], x2_b = src_x2[b2];
+                  int p_idx = cur;
 
-      for (int ix2 = 0; ix2 < INTERP_ORDER; ix2++) {
-        const int idx2 = base_idx_x2 + ix2;
-        const int src_Nxx_plus_2NGHOSTS1_times_idx2 = src_Nxx_plus_2NGHOSTS1 * idx2;
-        for (int ix1 = 0; ix1 < INTERP_ORDER; ix1++) {
-          const int idx1 = base_idx_x1 + ix1;
-          const int base_offset = base_idx_x0 + src_Nxx_plus_2NGHOSTS0 * (idx1 + src_Nxx_plus_2NGHOSTS1_times_idx2);
+                  if (can_batch64) {
+                    for (; p_idx + 5 < end; p_idx += 6) {
+                      const uint32_t *pids = &perm2[p_idx];
+                      INTERP3D_ALIGN32 double c0_8[16 * 8], c1_8[16 * 8], c2_8[16 * 8];
+                      interp3d_weights_4pts_3axes(INTERP_ORDER, inv_denom, dst_x0x1x2, pids, 4, x0_b, x1_b, x2_b, src_invdxx0, src_invdxx1,
+                                                  src_invdxx2, c0_8, c1_8, c2_8, 8);
+                      interp3d_weights_4pts_3axes(INTERP_ORDER, inv_denom, dst_x0x1x2, pids + 4, 2, x0_b, x1_b, x2_b, src_invdxx0, src_invdxx1,
+                                                  src_invdxx2, c0_8 + 4, c1_8 + 4, c2_8 + 4, 8);
+                      __m256d r[6];
+                      interp3d_eval_batch6_w2(INTERP_ORDER, p_z, ps1, ps2, c0_8, c1_8, c2_8, r);
+                      for (int q = 0; q < 6; ++q)
+                        interp3d_store_4gf_1pt(r[q], o0, o1, o2, o3, (int)pids[q]);
+                    } // END LOOP: for p_idx over 6-point batches
+                    if (p_idx + 3 < end) {
+                      const uint32_t *pids = &perm2[p_idx];
+                      INTERP3D_ALIGN32 double c0_4[16 * 4], c1_4[16 * 4], c2_4[16 * 4];
+                      interp3d_weights_4pts_3axes(INTERP_ORDER, inv_denom, dst_x0x1x2, pids, 4, x0_b, x1_b, x2_b, src_invdxx0, src_invdxx1,
+                                                  src_invdxx2, c0_4, c1_4, c2_4, 4);
+                      __m256d r[4];
+                      interp3d_eval_batch4_w2(INTERP_ORDER, p_z, ps1, ps2, c0_4, c1_4, c2_4, r);
+                      for (int q = 0; q < 4; ++q)
+                        interp3d_store_4gf_1pt(r[q], o0, o1, o2, o3, (int)pids[q]);
+                      p_idx += 4;
+                    } // END IF: 4-point batch remainder
+                  } // END IF: batch6/batch4 microkernels enabled
+                  for (; p_idx + 1 < end; p_idx += 2) {
+                    const int pA = (int)perm2[p_idx], pB = (int)perm2[p_idx + 1];
+                    interp3d_basis_coeffs_3axes_avx2(INTERP_ORDER, inv_denom, (dst_x0x1x2[pA][0] - x0_b) * src_invdxx0,
+                                                     (dst_x0x1x2[pA][1] - x1_b) * src_invdxx1, (dst_x0x1x2[pA][2] - x2_b) * src_invdxx2, c0A, c1A, c2A);
+                    interp3d_basis_coeffs_3axes_avx2(INTERP_ORDER, inv_denom, (dst_x0x1x2[pB][0] - x0_b) * src_invdxx0,
+                                                     (dst_x0x1x2[pB][1] - x1_b) * src_invdxx1, (dst_x0x1x2[pB][2] - x2_b) * src_invdxx2, c0B, c1B, c2B);
+                    __m256d rA, rB;
+                    interp3d_eval_batch2_w4(INTERP_ORDER, p_z, ps1, ps2, c0A, c1A, c2A, c0B, c1B, c2B, &rA, &rB);
+                    interp3d_store_4gf_1pt(rA, o0, o1, o2, o3, pA);
+                    interp3d_store_4gf_1pt(rB, o0, o1, o2, o3, pB);
+                  } // END LOOP: for p_idx over 2-point batches
+                  if (p_idx < end) {
+                    const int pA = (int)perm2[p_idx];
+                    interp3d_basis_coeffs_3axes_avx2(INTERP_ORDER, inv_denom, (dst_x0x1x2[pA][0] - x0_b) * src_invdxx0,
+                                                     (dst_x0x1x2[pA][1] - x1_b) * src_invdxx1, (dst_x0x1x2[pA][2] - x2_b) * src_invdxx2, c0A, c1A, c2A);
+                    interp3d_store_4gf_1pt(interp3d_eval_packed4_1pt(INTERP_ORDER, p_z, ps1, ps2, c0A, c1A, c2A), o0, o1, o2, o3, pA);
+                  } // END IF: final single point in cell
+                  cur = end;
+                } // END LOOP: for cur over cell runs
+              } // END LOOP: for s over balanced slices
+              c_start += c_len;
+            } // END LOOP: for c_start over global chunks
+          } else if (use_perthread_tiled) {
+            // Per-thread private chunked 64-brick spatial sort on the active bounding box.
+            const int tid = interp3d_thread_num(), nt = interp3d_num_threads();
+            const int p_start = ((int)((int64_t)num_dst_pts * tid / nt)) & ~7;
+            const int p_end = (tid + 1 == nt) ? num_dst_pts : (((int)((int64_t)num_dst_pts * (tid + 1) / nt)) & ~7);
+            const int TCHUNK = 16384;
+            uint16_t local_perm[16384];
+            uint8_t local_br[16384];
+            if (alloc_ok_p4) {
+              for (int cs = p_start; cs < p_end; ) {
+                const int clen = (p_end - cs < TCHUNK) ? (p_end - cs) : TCHUNK;
+                int cnt[64];
+                memset(cnt, 0, sizeof(cnt));
+                for (int i = 0; i < clen; ++i) {
+                  const int pt = cs + i;
+                  const int b0 = (int)((dst_x0x1x2[pt][0] - xmin0) * src_invdxx0 + 0.5) - NinterpGHOSTS;
+                  const int b1 = (int)((dst_x0x1x2[pt][1] - xmin1) * src_invdxx1 + 0.5) - NinterpGHOSTS;
+                  const int b2 = (int)((dst_x0x1x2[pt][2] - xmin2) * src_invdxx2 + 0.5) - NinterpGHOSTS;
+                  if (INTERP3D_UNLIKELY((unsigned)b0 > (unsigned)max_b0 || (unsigned)b1 > (unsigned)max_b1 || (unsigned)b2 > (unsigned)max_b2)) {
+                    interp3d_set_error_flag(&error_flag, INTERP3D_GENERAL_HORIZON_OUT_OF_BOUNDS);
+                    local_br[i] = 255u;
+                    continue;
+                  } // END IF: destination point out of bounds
+                  const int br = ((b0 - b0_min) / B0) + T0 * (((b1 - b1_min) / B1) + T1 * ((b2 - b2_min) / B2));
+                  local_br[i] = (uint8_t)br;
+                  cnt[br]++;
+                } // END LOOP: for i histogramming local chunk
+                int off[64], acc = 0;
+                for (int b = 0; b < n_bricks; ++b) {
+                  off[b] = acc;
+                  acc += cnt[b];
+                } // END LOOP: for b prefix-summing local bricks
+                for (int i = 0; i < clen; ++i)
+                  if (INTERP3D_LIKELY(local_br[i] != 255u))
+                    local_perm[off[local_br[i]]++] = (uint16_t)i;
+                for (int k = 0; k < acc; ++k) {
+                  const int pt = cs + (int)local_perm[k];
+                  const int b0 = (int)((dst_x0x1x2[pt][0] - xmin0) * src_invdxx0 + 0.5) - NinterpGHOSTS;
+                  const int b1 = (int)((dst_x0x1x2[pt][1] - xmin1) * src_invdxx1 + 0.5) - NinterpGHOSTS;
+                  const int b2 = (int)((dst_x0x1x2[pt][2] - xmin2) * src_invdxx2 + 0.5) - NinterpGHOSTS;
+                  interp3d_basis_coeffs_3axes_avx2(INTERP_ORDER, inv_denom, (dst_x0x1x2[pt][0] - src_x0[b0]) * src_invdxx0,
+                                                   (dst_x0x1x2[pt][1] - src_x1[b1]) * src_invdxx1,
+                                                   (dst_x0x1x2[pt][2] - src_x2[b2]) * src_invdxx2, c0A, c1A, c2A);
+                  const double *restrict p_z =
+                      packed + (ptrdiff_t)(b0 - b0_min) * 4 + (ptrdiff_t)(b1 - b1_min) * ps1 + (ptrdiff_t)(b2 - b2_min) * ps2;
+                  interp3d_store_4gf_1pt(interp3d_eval_packed4_1pt(INTERP_ORDER, p_z, ps1, ps2, c0A, c1A, c2A), o0, o1, o2, o3, pt);
+                } // END LOOP: for k evaluating brick-sorted points
+                cs += clen;
+              } // END LOOP: for cs over thread-local chunks
+            } // END IF: per-thread weight buffer ready
+#pragma omp barrier
+          } else {
+            // Direct no-sort packed4 path (Order 3 everywhere, L2-resident Orders 5 & 7, and smaller point counts).
+            const int n4 = num_dst_pts & ~3;
+            const int do_pf3 = (sub_pack_bytes > (512u << 10));
+#pragma omp for schedule(static)
+            for (int pt_blk = 0; pt_blk < n4; pt_blk += 4) {
+              if (!alloc_ok_p4)
+                continue;
+              int b0_a[4], b1_a[4], b2_a[4], all_ok = 1;
+              for (int sub = 0; sub < 4; ++sub) {
+                const int pt = pt_blk + sub;
+                b0_a[sub] = (int)((dst_x0x1x2[pt][0] - xmin0) * src_invdxx0 + 0.5) - NinterpGHOSTS;
+                b1_a[sub] = (int)((dst_x0x1x2[pt][1] - xmin1) * src_invdxx1 + 0.5) - NinterpGHOSTS;
+                b2_a[sub] = (int)((dst_x0x1x2[pt][2] - xmin2) * src_invdxx2 + 0.5) - NinterpGHOSTS;
+                if ((unsigned)b0_a[sub] > (unsigned)max_b0 || (unsigned)b1_a[sub] > (unsigned)max_b1 || (unsigned)b2_a[sub] > (unsigned)max_b2)
+                  all_ok = 0;
+              } // END LOOP: for sub checking 4-point block
+              if (INTERP3D_LIKELY(all_ok)) {
+                const double *ptrs[4];
+                for (int sub = 0; sub < 4; ++sub)
+                  ptrs[sub] = packed + (ptrdiff_t)(b0_a[sub] - b0_min) * 4 + (ptrdiff_t)(b1_a[sub] - b1_min) * ps1 +
+                              (ptrdiff_t)(b2_a[sub] - b2_min) * ps2;
+                __m256d res[4];
+                if (INTERP_ORDER == 3) {
+                  for (int sub = 0; sub < 4; ++sub) {
+                    const int pt = pt_blk + sub;
+                    res[sub] = interp3d_eval_packed4_order3(ptrs[sub], (do_pf3 && sub < 3) ? ptrs[sub + 1] : NULL, ps1, ps2,
+                                                            (dst_x0x1x2[pt][0] - src_x0[b0_a[sub]]) * src_invdxx0,
+                                                            (dst_x0x1x2[pt][1] - src_x1[b1_a[sub]]) * src_invdxx1,
+                                                            (dst_x0x1x2[pt][2] - src_x2[b2_a[sub]]) * src_invdxx2);
+                  } // END LOOP: for sub evaluating order-3 block
+                } else {
+                  for (int sub = 0; sub < 4; ++sub) {
+                    const int pt = pt_blk + sub;
+                    interp3d_basis_coeffs_3axes_avx2(INTERP_ORDER, inv_denom, (dst_x0x1x2[pt][0] - src_x0[b0_a[sub]]) * src_invdxx0,
+                                                     (dst_x0x1x2[pt][1] - src_x1[b1_a[sub]]) * src_invdxx1,
+                                                     (dst_x0x1x2[pt][2] - src_x2[b2_a[sub]]) * src_invdxx2, c0A, c1A, c2A);
+                    res[sub] = interp3d_eval_packed4_1pt(INTERP_ORDER, ptrs[sub], ps1, ps2, c0A, c1A, c2A);
+                  } // END LOOP: for sub evaluating general-order block
+                } // END ELSE: general order direct packed4
+                const __m256d t0 = _mm256_unpacklo_pd(res[0], res[1]), t1 = _mm256_unpackhi_pd(res[0], res[1]);
+                const __m256d t2 = _mm256_unpacklo_pd(res[2], res[3]), t3 = _mm256_unpackhi_pd(res[2], res[3]);
+                _mm256_storeu_pd(o0 + pt_blk, _mm256_permute2f128_pd(t0, t2, 0x20));
+                _mm256_storeu_pd(o1 + pt_blk, _mm256_permute2f128_pd(t1, t3, 0x20));
+                _mm256_storeu_pd(o2 + pt_blk, _mm256_permute2f128_pd(t0, t2, 0x31));
+                _mm256_storeu_pd(o3 + pt_blk, _mm256_permute2f128_pd(t1, t3, 0x31));
+              } else {
+                for (int sub = 0; sub < 4; ++sub)
+                  interp3d_eval_packed4_pt_safe(INTERP_ORDER, NinterpGHOSTS, inv_denom, packed, b0_min, b1_min, b2_min, ps1, ps2, src_x0,
+                                                src_x1, src_x2, src_invdxx0, src_invdxx1, src_invdxx2, max_b0, max_b1, max_b2,
+                                                dst_x0x1x2[pt_blk + sub], c0A, o0, o1, o2, o3, pt_blk + sub, &error_flag);
+              } // END ELSE: per-point OOB-safe fallback
+            } // END LOOP: for pt_blk over 4-point blocks
+#pragma omp single
+            {
+              if (alloc_ok_p4) {
+                for (int pt = n4; pt < num_dst_pts; ++pt)
+                  interp3d_eval_packed4_pt_safe(INTERP_ORDER, NinterpGHOSTS, inv_denom, packed, b0_min, b1_min, b2_min, ps1, ps2, src_x0,
+                                                src_x1, src_x2, src_invdxx0, src_invdxx1, src_invdxx2, max_b0, max_b1, max_b2,
+                                                dst_x0x1x2[pt], c0A, o0, o1, o2, o3, pt, &error_flag);
+              } // END IF: tail scratch buffer ready
+            } // END OMP SINGLE: evaluate packed4 tail points
+          } // END ELSE: direct no-sort packed4 path
+        } // END LOOP: for gfs over 4-GF groups
+        free(c_heap_p4);
+      } // END IF: packed 4-GF AVX2 path active
+    } // END IF: attempt packed 4-GF path
+    const int soa_gf_start = (try_packed4 && use_packed4) ? ((NUM_INTERP_GFS / 4) * 4) : gf_start;
+#else
+    const int soa_gf_start = gf_start;
+#endif // defined(__AVX2__) && defined(__FMA__) && !defined(__CUDA_ARCH__)
 
-          sum += sum_lagrange_x0_simd(INTERP_ORDER, &src_gf_ptrs[gf][base_offset], &coeff_3d[ix2][ix1][0]);
+    if (soa_gf_start < NUM_INTERP_GFS) {
+      REAL buf_stack[3 * INTERP3D_STACK_MAX_ORDER];
+      REAL *buf_heap = (INTERP_ORDER > INTERP3D_STACK_MAX_ORDER) ? (REAL *)malloc(sizeof(REAL) * (size_t)(3 * INTERP_ORDER)) : NULL;
+      const int alloc_ok = !(INTERP_ORDER > INTERP3D_STACK_MAX_ORDER && buf_heap == NULL);
+      REAL *coeff_x0 = NULL, *coeff_x1 = NULL, *coeff_x2 = NULL;
+      if (alloc_ok) {
+        coeff_x0 = buf_heap ? buf_heap : buf_stack;
+        coeff_x1 = coeff_x0 + INTERP_ORDER;
+        coeff_x2 = coeff_x1 + INTERP_ORDER;
+      } else {
+        interp3d_set_error_flag(&error_flag, INTERP3D_GENERAL_NULL_PTRS);
+      } // END ELSE: SoA weight buffer allocation failed
+#pragma omp for schedule(static)
+      for (int dst_pt = 0; dst_pt < num_dst_pts; dst_pt++) {
+        if (!alloc_ok)
+          continue;
+        const REAL x0_dst = dst_x0x1x2[dst_pt][0], x1_dst = dst_x0x1x2[dst_pt][1], x2_dst = dst_x0x1x2[dst_pt][2];
+        const int b0 = (int)((x0_dst - xmin0) * src_invdxx0 + 0.5) - NinterpGHOSTS;
+        const int b1 = (int)((x1_dst - xmin1) * src_invdxx1 + 0.5) - NinterpGHOSTS;
+        const int b2 = (int)((x2_dst - xmin2) * src_invdxx2 + 0.5) - NinterpGHOSTS;
+        if ((unsigned)b0 > (unsigned)max_b0 || (unsigned)b1 > (unsigned)max_b1 || (unsigned)b2 > (unsigned)max_b2) {
+          interp3d_set_error_flag(&error_flag, INTERP3D_GENERAL_HORIZON_OUT_OF_BOUNDS);
+          continue;
+        } // END IF: destination point out of bounds
+        const REAL u0 = (x0_dst - src_x0[b0]) * src_invdxx0, u1 = (x1_dst - src_x1[b1]) * src_invdxx1,
+                   u2 = (x2_dst - src_x2[b2]) * src_invdxx2;
+#if defined(__AVX2__) && defined(__FMA__) && !defined(__CUDA_ARCH__)
+        interp3d_basis_coeffs_3axes_avx2(INTERP_ORDER, inv_denom, u0, u1, u2, coeff_x0, coeff_x1, coeff_x2);
+#else
+        compute_lagrange_basis_coeffs_uniform_unit(INTERP_ORDER, inv_denom, u0, coeff_x0);
+        compute_lagrange_basis_coeffs_uniform_unit(INTERP_ORDER, inv_denom, u1, coeff_x1);
+        compute_lagrange_basis_coeffs_uniform_unit(INTERP_ORDER, inv_denom, u2, coeff_x2);
+#endif
+        const ptrdiff_t base_offset = (ptrdiff_t)b0 + s1 * (ptrdiff_t)b1 + s2 * (ptrdiff_t)b2;
 
-        } // END LOOP: for ix1 over x1 direction
-      } // END LOOP: for ix2 over x2 direction
+#if defined(__AVX2__) && defined(__FMA__) && !defined(__CUDA_ARCH__)
+        if (INTERP_ORDER == 3) {
+          for (int g = soa_gf_start; g < NUM_INTERP_GFS; ++g)
+            interp3d_contract_soa_order3_1gf(s1, s2, base_offset, src_gf_ptrs[g], coeff_x0, coeff_x1, coeff_x2, &dst_data[g][dst_pt]);
+          continue;
+        } // END IF: AVX2 order-3 SoA
+        if (INTERP_ORDER >= 5 && INTERP_ORDER <= 16) {
+          int g = soa_gf_start;
+          for (; g + 1 < NUM_INTERP_GFS; g += 2) {
+            if (INTERP_ORDER <= 8)
+              interp3d_contract_soa_2v_2gf(INTERP_ORDER, s1, s2, base_offset, src_gf_ptrs[g], src_gf_ptrs[g + 1], coeff_x0, coeff_x1, coeff_x2,
+                                           &dst_data[g][dst_pt], &dst_data[g + 1][dst_pt]);
+            else if (INTERP_ORDER <= 12)
+              interp3d_contract_soa_3v_2gf(INTERP_ORDER, s1, s2, base_offset, src_gf_ptrs[g], src_gf_ptrs[g + 1], coeff_x0, coeff_x1, coeff_x2,
+                                           &dst_data[g][dst_pt], &dst_data[g + 1][dst_pt]);
+            else
+              interp3d_contract_soa_4v_2gf(INTERP_ORDER, s1, s2, base_offset, src_gf_ptrs[g], src_gf_ptrs[g + 1], coeff_x0, coeff_x1, coeff_x2,
+                                           &dst_data[g][dst_pt], &dst_data[g + 1][dst_pt]);
+          } // END LOOP: for g over 2-GF pairs
+          if (g < NUM_INTERP_GFS) {
+            if (INTERP_ORDER <= 8)
+              interp3d_contract_soa_2v_1gf(INTERP_ORDER, s1, s2, base_offset, src_gf_ptrs[g], coeff_x0, coeff_x1, coeff_x2, &dst_data[g][dst_pt]);
+            else if (INTERP_ORDER <= 12)
+              interp3d_contract_soa_3v_1gf(INTERP_ORDER, s1, s2, base_offset, src_gf_ptrs[g], coeff_x0, coeff_x1, coeff_x2, &dst_data[g][dst_pt]);
+            else
+              interp3d_contract_soa_4v_1gf(INTERP_ORDER, s1, s2, base_offset, src_gf_ptrs[g], coeff_x0, coeff_x1, coeff_x2, &dst_data[g][dst_pt]);
+          } // END IF: odd trailing gridfunction
+          continue;
+        } // END IF: AVX2 orders 5 to 16
+#endif // defined(__AVX2__) && defined(__FMA__) && !defined(__CUDA_ARCH__)
+        for (int g = soa_gf_start; g < NUM_INTERP_GFS; g++) {
+          REAL sum2 = 0.0;
+          const REAL *restrict p_z = src_gf_ptrs[g] + base_offset;
+          for (int ix2 = 0; ix2 < INTERP_ORDER; ix2++, p_z += s2) {
+            REAL sum1 = 0.0;
+            const REAL *restrict r = p_z;
+            for (int ix1 = 0; ix1 < INTERP_ORDER; ix1++, r += s1)
+              sum1 += coeff_x1[ix1] * sum_lagrange_x0_simd(INTERP_ORDER, r, coeff_x0);
+            sum2 += coeff_x2[ix2] * sum1;
+          } // END LOOP: for ix2 over x2 stencil
+          dst_data[g][dst_pt] = sum2;
+        } // END LOOP: for g over SoA GFs
+      } // END LOOP: for dst_pt over destination points
+      free(buf_heap);
+    } // END IF: remaining SoA gridfunctions
+  } // END OMP PARALLEL: 3D uniform-grid Lagrange interpolation
 
-      // Store the interpolated value for this grid function and destination point.
-      dst_data[gf][dst_pt] = sum * src_invdxx012_INTERP_ORDERm1;
-    } // END LOOP: for gf over grid functions
-
-  } // END LOOP: for dst_pt over all destination points
-
+#if defined(__AVX2__) && defined(__FMA__) && !defined(__CUDA_ARCH__)
+  free(tile_ws_raw);
+  free(packed_raw);
+#endif
+  free(inv_denom_heap);
   return error_flag;
 """
 
     postfunc = r"""
-#pragma GCC reset_options // Reset compiler optimizations after the function
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__INTEL_COMPILER) && !defined(__NVCC__)
+#pragma GCC pop_options
+#endif
 
 #ifdef STANDALONE
 
-#include <omp.h>
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
 #define NUM_INTERP_GFS 4
 #define NUM_RESOLUTIONS 3

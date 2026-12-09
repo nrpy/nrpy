@@ -15,7 +15,7 @@ import os
 import shlex
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Mapping, Optional, Sequence, Tuple, Union
+from typing import Callable, Mapping, Optional, Sequence, Tuple, Union
 
 import nrpy.params as par
 from nrpy.helpers.generic import copy_files
@@ -115,6 +115,331 @@ def _defaults_for(example_name: str) -> RaytracingDefaults:
     return EXAMPLE_DEFAULTS[example_name]
 
 
+def add_photon_cli(parser: argparse.ArgumentParser, require_fov: bool) -> None:
+    """
+    Add observer, event-plane, and RKF45 options shared by photon examples.
+
+    :param parser: Photon generator argument parser.
+    :param require_fov: Whether the observer field of view must be supplied.
+    """
+    parser.add_argument(
+        "--observer-position",
+        nargs=3,
+        type=float,
+        required=True,
+        metavar=("X", "Y", "Z"),
+        help="Observer coordinate position.",
+    )
+    parser.add_argument(
+        "--observer-look-forward",
+        nargs=3,
+        type=float,
+        required=True,
+        metavar=("X", "Y", "Z"),
+        help="Observer look-forward direction seed.",
+    )
+    parser.add_argument(
+        "--observer-up",
+        nargs=3,
+        type=float,
+        required=True,
+        metavar=("UX", "UY", "UZ"),
+        help="Observer up/roll direction seed.",
+    )
+    for coordinate in ("a", "b"):
+        parser.add_argument(
+            f"--{coordinate}-range",
+            nargs=2,
+            type=float,
+            metavar=("MIN", "MAX"),
+            help=(
+                f"Normalized image-plane {coordinate} range; omitted range defaults to [0, 1]. "
+                "Supplying either range requires one tile; a is horizontal and b is upward."
+            ),
+        )
+    parser.add_argument(
+        "--observer-fov",
+        nargs=2,
+        type=float,
+        required=require_fov,
+        default=None if require_fov else [1.0, 1.0],
+        metavar=("ALPHA_W", "ALPHA_H"),
+        help="Observer width and height fields of view, in radians.",
+    )
+    parser.add_argument(
+        "--escape-radius",
+        type=float,
+        required=True,
+        metavar="R",
+        help="Coordinate-radius termination threshold.",
+    )
+    parser.add_argument(
+        "--terminal-plane-center",
+        nargs=3,
+        type=float,
+        metavar=("X", "Y", "Z"),
+        help="Terminal-plane center; requires all terminal-plane options.",
+    )
+    parser.add_argument(
+        "--terminal-plane-normal",
+        nargs=3,
+        type=float,
+        metavar=("NX", "NY", "NZ"),
+        help="Terminal-plane normal; requires all terminal-plane options.",
+    )
+    parser.add_argument(
+        "--terminal-plane-up",
+        nargs=3,
+        type=float,
+        metavar=("UX", "UY", "UZ"),
+        help="Terminal-plane up direction; requires all terminal-plane options.",
+    )
+    parser.add_argument(
+        "--terminal-plane-radius",
+        nargs=2,
+        type=float,
+        metavar=("MIN_RADIUS", "MAX_RADIUS"),
+        help="Terminal-plane accepted coordinate-radius range.",
+    )
+    parser.add_argument(
+        "--non-terminal-plane-center",
+        nargs=3,
+        type=float,
+        metavar=("X", "Y", "Z"),
+        help="Nonterminal-plane center; requires all nonterminal-plane options.",
+    )
+    parser.add_argument(
+        "--non-terminal-plane-normal",
+        nargs=3,
+        type=float,
+        metavar=("NX", "NY", "NZ"),
+        help="Nonterminal-plane normal; requires all nonterminal-plane options.",
+    )
+    parser.add_argument(
+        "--non-terminal-plane-up",
+        nargs=3,
+        type=float,
+        metavar=("UX", "UY", "UZ"),
+        help="Nonterminal-plane up direction; requires all nonterminal-plane options.",
+    )
+    parser.add_argument(
+        "--plane-crossing-residual-tolerance",
+        type=float,
+        default=1.0e-12,
+        metavar="DISTANCE",
+        help="Maximum absolute signed plane distance after Brent refinement; default: 1e-12.",
+    )
+    parser.add_argument(
+        "--plane-crossing-parameter-tolerance",
+        type=float,
+        default=1.0e-12,
+        metavar="WIDTH",
+        help="Maximum integration-parameter bracket width after Brent refinement; default: 1e-12.",
+    )
+    parser.add_argument(
+        "--initial-step",
+        type=float,
+        metavar="H",
+        help="Initial RKF45 step magnitude; sign follows selected EOM.",
+    )
+    parser.add_argument(
+        "--rkf45-tolerances",
+        nargs=2,
+        type=float,
+        metavar=("ABSOLUTE", "RELATIVE"),
+        help="RKF45 absolute and relative error tolerances.",
+    )
+    parser.add_argument(
+        "--rkf45-step-range",
+        nargs=2,
+        type=float,
+        metavar=("H_MIN", "H_MAX"),
+        help="RKF45 minimum and maximum step magnitudes.",
+    )
+    parser.add_argument(
+        "--rkf45-max-consecutive-min-steps",
+        type=int,
+        metavar="N",
+        help=(
+            "Maximum consecutive RKF45 attempts at the minimum step magnitude, "
+            "including accepted and rejected attempts; default: 100; 0 disables."
+        ),
+    )
+    parser.add_argument(
+        "--rkf45-max-retries",
+        type=int,
+        metavar="N",
+        help="Maximum RKF45 rejected-step retries; default: current value.",
+    )
+    parser.add_argument(
+        "--evolution-measure-max",
+        type=float,
+        metavar="VALUE",
+        help="Upper limit on the common normal-observer log-energy measure ln(abs(alpha*p^0)).",
+    )
+
+
+def validate_photon_plane_cli(args: argparse.Namespace) -> None:
+    """
+    Check complete plane geometry and positive Brent tolerances.
+
+    :param args: Parsed photon generator arguments.
+    :raises ValueError: If a plane is incomplete or a tolerance is invalid.
+    """
+    for option, tolerance in (
+        ("--plane-crossing-residual-tolerance", args.plane_crossing_residual_tolerance),
+        (
+            "--plane-crossing-parameter-tolerance",
+            args.plane_crossing_parameter_tolerance,
+        ),
+    ):
+        if not math.isfinite(tolerance) or tolerance <= 0.0:
+            raise ValueError(f"{option} must be finite and positive.")
+    for plane, values in (
+        (
+            "Terminal",
+            (
+                args.terminal_plane_center,
+                args.terminal_plane_normal,
+                args.terminal_plane_up,
+                args.terminal_plane_radius,
+            ),
+        ),
+        (
+            "Nonterminal",
+            (
+                args.non_terminal_plane_center,
+                args.non_terminal_plane_normal,
+                args.non_terminal_plane_up,
+            ),
+        ),
+    ):
+        present = [value is not None for value in values]
+        if any(present) and not all(present):
+            raise ValueError(
+                f"{plane}-plane options must be supplied as one complete group."
+            )
+
+
+def adjust_photon_observer_defaults(
+    args: argparse.Namespace, a_range: Sequence[float], b_range: Sequence[float]
+) -> None:
+    """
+    Transfer observer and camera settings to the generated parameter file.
+
+    :param args: Parsed photon generator arguments.
+    :param a_range: Horizontal camera-plane interval.
+    :param b_range: Vertical camera-plane interval.
+    """
+    for prefix, vector in (
+        ("observer", args.observer_position),
+        ("observer_look_forward", args.observer_look_forward),
+        ("observer_up", args.observer_up),
+    ):
+        for direction, value in zip("xyz", vector):
+            par.adjust_CodeParam_default(f"{prefix}_{direction}", value)
+    par.adjust_CodeParam_default("alpha_w", args.observer_fov[0])
+    par.adjust_CodeParam_default("alpha_h", args.observer_fov[1])
+    par.adjust_CodeParam_default(
+        "image_plane_crop_enabled", args.a_range is not None or args.b_range is not None
+    )
+    for prefix, bounds in (("a", a_range), ("b", b_range)):
+        par.adjust_CodeParam_default(f"{prefix}_min", bounds[0])
+        par.adjust_CodeParam_default(f"{prefix}_max", bounds[1])
+
+
+def adjust_photon_plane_defaults(args: argparse.Namespace) -> None:
+    """
+    Set terminal and nonterminal plane parameters.
+
+    :param args: Parsed and validated plane options.
+    """
+    for plane, center, normal, up in (
+        (
+            "terminal",
+            args.terminal_plane_center,
+            args.terminal_plane_normal,
+            args.terminal_plane_up,
+        ),
+        (
+            "non_terminal",
+            args.non_terminal_plane_center,
+            args.non_terminal_plane_normal,
+            args.non_terminal_plane_up,
+        ),
+    ):
+        enabled = center is not None
+        par.adjust_CodeParam_default(f"{plane}_plane_enabled", enabled)
+        for prefix, vector in (
+            ("center", center if enabled else (-1.0e4, 0.0, 0.0)),
+            ("normal", normal if enabled else (1.0, 0.0, 0.0)),
+            ("up", up if enabled else (0.0, 0.0, 1.0)),
+        ):
+            for direction, value in zip("xyz", vector):
+                par.adjust_CodeParam_default(
+                    f"{plane}_plane_{prefix}_{direction}", value
+                )
+    radial_bounds = (
+        args.terminal_plane_radius
+        if args.terminal_plane_center is not None
+        else (0.0, 1.0)
+    )
+    par.adjust_CodeParam_default("terminal_plane_min_coord_radius", radial_bounds[0])
+    par.adjust_CodeParam_default("terminal_plane_max_coord_radius", radial_bounds[1])
+
+
+def adjust_numerical_rkf45_defaults(
+    args: argparse.Namespace, normalized_eom: bool, require: Callable[[bool, str], None]
+) -> None:
+    """
+    Set numerical RKF45 defaults and validate their CLI overrides.
+
+    :param args: Parsed photon generator arguments.
+    :param normalized_eom: Whether coordinate time is the integration parameter.
+    :param require: Argument validation function for the selected example.
+    """
+    par.adjust_CodeParam_default("initial_h", -0.05 if normalized_eom else 0.05)
+    par.adjust_CodeParam_default("rkf45_absolute_error_tolerance", 1.0e-8)
+    par.adjust_CodeParam_default("rkf45_error_tolerance", 1.0e-8)
+    par.adjust_CodeParam_default("rkf45_h_max", 10.0)
+    par.adjust_CodeParam_default("rkf45_h_min", 1.0e-8)
+    if args.initial_step is not None:
+        require(args.initial_step > 0.0, "--initial-step must be positive.")
+        par.adjust_CodeParam_default(
+            "initial_h", -args.initial_step if normalized_eom else args.initial_step
+        )
+    if args.rkf45_tolerances is not None:
+        absolute_tolerance, relative_tolerance = args.rkf45_tolerances
+        require(
+            absolute_tolerance > 0.0 and relative_tolerance > 0.0,
+            "RKF45 tolerances must be positive.",
+        )
+        par.adjust_CodeParam_default(
+            "rkf45_absolute_error_tolerance", absolute_tolerance
+        )
+        par.adjust_CodeParam_default("rkf45_error_tolerance", relative_tolerance)
+    if args.rkf45_step_range is not None:
+        h_min, h_max = args.rkf45_step_range
+        require(0.0 < h_min <= h_max, "Invalid RKF45 step range.")
+        par.adjust_CodeParam_default("rkf45_h_min", h_min)
+        par.adjust_CodeParam_default("rkf45_h_max", h_max)
+    if args.rkf45_max_retries is not None:
+        require(args.rkf45_max_retries >= 0, "--rkf45-max-retries must be nonnegative.")
+        par.adjust_CodeParam_default("rkf45_max_retries", args.rkf45_max_retries)
+    if args.rkf45_max_consecutive_min_steps is not None:
+        par.adjust_CodeParam_default(
+            "rkf45_max_consecutive_min_steps", args.rkf45_max_consecutive_min_steps
+        )
+    if args.evolution_measure_max is not None:
+        require(
+            args.evolution_measure_max > 0.0,
+            "--evolution-measure-max must be positive.",
+        )
+        par.adjust_CodeParam_default(
+            "evolution_measure_max", args.evolution_measure_max
+        )
+
+
 def add_numerical_photon_interpolation_cli(parser: argparse.ArgumentParser) -> None:
     """
     Add numerical photon interpolation and time-window options.
@@ -143,7 +468,7 @@ def add_numerical_photon_interpolation_cli(parser: argparse.ArgumentParser) -> N
         "--hermite-temporal-degree",
         type=int,
         choices=(3, 5, 7),
-        help="Temporal polynomial degree for Hermite interpolation. Defaults to 3.",
+        help="Temporal Hermite polynomial degree. Degrees 3, 5, and 7 need at least 5, 7, and 9 retained slices, respectively. Defaults to 3.",
     )
     parser.add_argument(
         "--spatial-mask-threshold",

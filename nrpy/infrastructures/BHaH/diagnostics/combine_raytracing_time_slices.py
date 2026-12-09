@@ -177,6 +177,10 @@ class SliceEntry:
     source_total_file_bytes: int
 
 
+# Preserve the name used by combined-file readers.
+SliceEntryInfo = SliceEntry
+
+
 @dataclass(frozen=True)
 class CombinedHeaderInfo:
     """Parsed fixed-header fields from a combined container."""
@@ -192,24 +196,6 @@ class CombinedHeaderInfo:
     first_payload_offset: int
     payload_bytes_total: int
     total_file_bytes: int
-
-
-@dataclass(frozen=True)
-class SliceEntryInfo:
-    """Parsed slice-table entry from a combined container."""
-
-    output_index: int
-    simulation_time: float
-    payload_offset: int
-    payload_bytes: int
-    point_record_count: int
-    point_record_bytes: int
-    source_file_size: int
-    source_header_size: int
-    source_simulation_time_offset: int
-    source_point_records_offset: int
-    source_point_records_bytes: int
-    source_total_file_bytes: int
 
 
 def align_up(n: int, alignment: int) -> int:
@@ -1074,7 +1060,7 @@ def _unpack_fixed_header(header_bytes: bytes) -> CombinedHeaderInfo:
     )
 
 
-def _unpack_slice_entry(raw_entry: bytes) -> SliceEntryInfo:
+def _unpack_slice_entry(raw_entry: bytes) -> SliceEntry:
     """
     Unpack one fixed-width slice-table entry.
 
@@ -1085,7 +1071,7 @@ def _unpack_slice_entry(raw_entry: bytes) -> SliceEntryInfo:
         Tuple[int, float, int, int, int, int, int, int, int, int, int, int],
         struct.unpack(SLICE_TABLE_ENTRY_FORMAT, raw_entry),
     )
-    return SliceEntryInfo(
+    return SliceEntry(
         output_index=unpacked[0],
         simulation_time=unpacked[1],
         payload_offset=unpacked[2],
@@ -1182,7 +1168,7 @@ def inspect_combined_file(path: Path) -> None:
             raise RuntimeError(f"{path}: metadata JSON was not an object.")
 
         fp.seek(header.slice_table_offset)
-        slice_entries: List[SliceEntryInfo] = []
+        slice_entries: List[SliceEntry] = []
         for _ in range(header.num_time_slices):
             raw_entry = _read_exact(fp, SLICE_TABLE_ENTRY_BYTES, "slice table entry")
             slice_entries.append(_unpack_slice_entry(raw_entry))

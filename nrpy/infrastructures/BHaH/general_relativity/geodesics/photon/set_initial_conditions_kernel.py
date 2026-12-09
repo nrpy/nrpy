@@ -1203,7 +1203,6 @@ __INTEGRATION_PARAM_INITIALIZATION__
     @param[in] observer_metric Ten independent covariant metric components at the
         observer event, ordered ``(g00,g01,g02,g03,g11,g12,g13,g22,g23,g33)``.
     @param[out] observer_tetrad_out Output tetrad with indexing ``[a][mu]``.
-    @param stream_idx CUDA stream identifier when CUDA is enabled.
     """
     cfunc_type = "void"
     name = "set_initial_conditions_kernel"
@@ -1216,6 +1215,7 @@ __INTEGRATION_PARAM_INITIALIZATION__
         "double observer_tetrad_out[4][4]"
     )
     if stream_param:
+        desc += "\n    @param stream_idx CUDA stream identifier."
         params += f", {stream_param}"
 
     cfc.register_CFunction(

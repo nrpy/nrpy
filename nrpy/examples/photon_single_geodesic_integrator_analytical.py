@@ -55,6 +55,12 @@ from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon import (
     set_initial_conditions_kernel,
     single_integrator_analytical,
 )
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.raytracing_example_helper import (
+    add_photon_cli,
+    adjust_photon_observer_defaults,
+    adjust_photon_plane_defaults,
+    validate_photon_plane_cli,
+)
 
 SUPPORTED_ANALYTICAL_SPACETIMES = (
     "KerrSchild_Cartesian",
@@ -92,165 +98,12 @@ def _build_parser() -> argparse.ArgumentParser:
         default="geodesic",
         help="Photon equations of motion; default: geodesic.",
     )
-    parser.add_argument(
-        "--observer-position",
-        nargs=3,
-        type=float,
-        required=True,
-        metavar=("X", "Y", "Z"),
-        help="Observer coordinate position.",
-    )
-    parser.add_argument(
-        "--observer-look-forward",
-        nargs=3,
-        type=float,
-        required=True,
-        metavar=("X", "Y", "Z"),
-        help="Observer look-forward direction seed.",
-    )
-    parser.add_argument(
-        "--observer-up",
-        nargs=3,
-        type=float,
-        required=True,
-        metavar=("UX", "UY", "UZ"),
-        help="Observer up/roll direction seed.",
-    )
-    for coordinate in ("a", "b"):
-        parser.add_argument(
-            f"--{coordinate}-range",
-            nargs=2,
-            type=float,
-            metavar=("MIN", "MAX"),
-            help=(
-                f"Normalized image-plane {coordinate} range; omitted range defaults to [0, 1]. "
-                "Supplying either range requires one tile; a is horizontal and b is upward."
-            ),
-        )
-    parser.add_argument(
-        "--observer-fov",
-        nargs=2,
-        type=float,
-        default=[1.0, 1.0],
-        metavar=("ALPHA_W", "ALPHA_H"),
-        help="Observer width and height fields of view, in radians.",
-    )
+    add_photon_cli(parser, require_fov=False)
     parser.add_argument(
         "--t-start",
         type=float,
         default=0.0,
         help="Initial observer-event coordinate time; default: 0.0.",
-    )
-    parser.add_argument(
-        "--escape-radius",
-        type=float,
-        required=True,
-        metavar="R",
-        help="Coordinate-radius termination threshold.",
-    )
-    parser.add_argument(
-        "--terminal-plane-center",
-        nargs=3,
-        type=float,
-        metavar=("X", "Y", "Z"),
-        help="Terminal-plane center; requires all terminal-plane options.",
-    )
-    parser.add_argument(
-        "--terminal-plane-normal",
-        nargs=3,
-        type=float,
-        metavar=("NX", "NY", "NZ"),
-        help="Terminal-plane normal; requires all terminal-plane options.",
-    )
-    parser.add_argument(
-        "--terminal-plane-up",
-        nargs=3,
-        type=float,
-        metavar=("UX", "UY", "UZ"),
-        help="Terminal-plane up direction; requires all terminal-plane options.",
-    )
-    parser.add_argument(
-        "--terminal-plane-radius",
-        nargs=2,
-        type=float,
-        metavar=("MIN_RADIUS", "MAX_RADIUS"),
-        help="Terminal-plane accepted coordinate-radius range.",
-    )
-    parser.add_argument(
-        "--non-terminal-plane-center",
-        nargs=3,
-        type=float,
-        metavar=("X", "Y", "Z"),
-        help="Nonterminal-plane center; requires all nonterminal-plane options.",
-    )
-    parser.add_argument(
-        "--non-terminal-plane-normal",
-        nargs=3,
-        type=float,
-        metavar=("NX", "NY", "NZ"),
-        help="Nonterminal-plane normal; requires all nonterminal-plane options.",
-    )
-    parser.add_argument(
-        "--non-terminal-plane-up",
-        nargs=3,
-        type=float,
-        metavar=("UX", "UY", "UZ"),
-        help="Nonterminal-plane up direction; requires all nonterminal-plane options.",
-    )
-    parser.add_argument(
-        "--initial-step",
-        type=float,
-        metavar="H",
-        help="Initial RKF45 step magnitude; default: current analytical value.",
-    )
-    parser.add_argument(
-        "--plane-crossing-residual-tolerance",
-        type=float,
-        default=1.0e-12,
-        metavar="DISTANCE",
-        help="Maximum absolute signed plane distance after Brent refinement; default: 1e-12.",
-    )
-    parser.add_argument(
-        "--plane-crossing-parameter-tolerance",
-        type=float,
-        default=1.0e-12,
-        metavar="WIDTH",
-        help="Maximum integration-parameter bracket width after Brent refinement; default: 1e-12.",
-    )
-    parser.add_argument(
-        "--rkf45-tolerances",
-        nargs=2,
-        type=float,
-        metavar=("ABSOLUTE", "RELATIVE"),
-        help="RKF45 absolute and relative error tolerances.",
-    )
-    parser.add_argument(
-        "--rkf45-step-range",
-        nargs=2,
-        type=float,
-        metavar=("H_MIN", "H_MAX"),
-        help="RKF45 minimum and maximum step magnitudes.",
-    )
-    parser.add_argument(
-        "--rkf45-max-consecutive-min-steps",
-        type=int,
-        metavar="N",
-        help=(
-            "Maximum consecutive RKF45 attempts at the minimum step magnitude, "
-            "including accepted and rejected attempts; default: 100; 0 disables."
-        ),
-    )
-    parser.add_argument(
-        "--rkf45-max-retries",
-        type=int,
-        metavar="N",
-        help="Maximum RKF45 rejected-step retries; default: current value.",
-    )
-    parser.add_argument(
-        "--evolution-measure-max",
-        type=float,
-        metavar="VALUE",
-        help="Upper limit on the common normal-observer log-energy measure ln(abs(alpha*p^0)).",
     )
     parser.add_argument(
         "--rkf45-log-energy-tolerance",
@@ -290,7 +143,6 @@ if __name__ == "__main__":
             "--rkf45-max-consecutive-min-steps must be between 0 and 2147483647."
         )
 
-    image_plane_crop_enabled = args.a_range is not None or args.b_range is not None
     a_range = args.a_range if args.a_range is not None else [0.0, 1.0]
     b_range = args.b_range if args.b_range is not None else [0.0, 1.0]
     for option, bounds in (("--a-range", a_range), ("--b-range", b_range)):
@@ -305,38 +157,7 @@ if __name__ == "__main__":
         raise ValueError("--observer-fov values must be positive.")
     if args.escape_radius <= 0.0:
         raise ValueError("--escape-radius must be positive.")
-    for name, value in (
-        ("--plane-crossing-residual-tolerance", args.plane_crossing_residual_tolerance),
-        (
-            "--plane-crossing-parameter-tolerance",
-            args.plane_crossing_parameter_tolerance,
-        ),
-    ):
-        if not math.isfinite(value) or value <= 0.0:
-            raise ValueError(f"{name} must be finite and positive.")
-    terminal_plane_values = (
-        args.terminal_plane_center,
-        args.terminal_plane_normal,
-        args.terminal_plane_up,
-        args.terminal_plane_radius,
-    )
-    if any(value is not None for value in terminal_plane_values) and not all(
-        value is not None for value in terminal_plane_values
-    ):
-        raise ValueError(
-            "Terminal-plane options must be supplied as one complete group."
-        )
-    non_terminal_plane_values = (
-        args.non_terminal_plane_center,
-        args.non_terminal_plane_normal,
-        args.non_terminal_plane_up,
-    )
-    if any(value is not None for value in non_terminal_plane_values) and not all(
-        value is not None for value in non_terminal_plane_values
-    ):
-        raise ValueError(
-            "Nonterminal-plane options must be supplied as one complete group."
-        )
+    validate_photon_plane_cli(args)
     normalized_eom = args.eom == "normalized"
 
     # Step 1: Select the BHaH OpenMP backend for this example.
@@ -443,96 +264,13 @@ if __name__ == "__main__":
     par.adjust_CodeParam_default(
         "plane_crossing_parameter_tolerance", args.plane_crossing_parameter_tolerance
     )
-    for name, value in zip(
-        ["observer_x", "observer_y", "observer_z"], args.observer_position
-    ):
-        par.adjust_CodeParam_default(name, value)
-    for name, value in zip(
-        [
-            "observer_look_forward_x",
-            "observer_look_forward_y",
-            "observer_look_forward_z",
-        ],
-        args.observer_look_forward,
-    ):
-        par.adjust_CodeParam_default(name, value)
-    for name, value in zip(
-        ["observer_up_x", "observer_up_y", "observer_up_z"], args.observer_up
-    ):
-        par.adjust_CodeParam_default(name, value)
-    par.adjust_CodeParam_default("alpha_w", args.observer_fov[0])
-    par.adjust_CodeParam_default("alpha_h", args.observer_fov[1])
-    par.adjust_CodeParam_default("image_plane_crop_enabled", image_plane_crop_enabled)
-    for name, value in zip(("a_min", "a_max", "b_min", "b_max"), a_range + b_range):
-        par.adjust_CodeParam_default(name, value)
+    adjust_photon_observer_defaults(args, a_range, b_range)
     par.adjust_CodeParam_default("t_start", args.t_start)
     par.adjust_CodeParam_default("initial_h", -0.1 if normalized_eom else 0.1)
     par.adjust_CodeParam_default("r_escape", args.escape_radius)
     par.adjust_CodeParam_default("evolution_measure_max", 3.0)
 
-    terminal_plane_defaults = {
-        "terminal_plane_center_x": -1.0e4,
-        "terminal_plane_center_y": 0.0,
-        "terminal_plane_center_z": 0.0,
-        "terminal_plane_normal_x": 1.0,
-        "terminal_plane_normal_y": 0.0,
-        "terminal_plane_normal_z": 0.0,
-        "terminal_plane_up_x": 0.0,
-        "terminal_plane_up_y": 0.0,
-        "terminal_plane_up_z": 1.0,
-        "terminal_plane_min_coord_radius": 0.0,
-        "terminal_plane_max_coord_radius": 1.0,
-        "terminal_plane_enabled": False,
-    }
-    if args.terminal_plane_center is not None:
-        terminal_plane_defaults.update(
-            {
-                "terminal_plane_center_x": args.terminal_plane_center[0],
-                "terminal_plane_center_y": args.terminal_plane_center[1],
-                "terminal_plane_center_z": args.terminal_plane_center[2],
-                "terminal_plane_normal_x": args.terminal_plane_normal[0],
-                "terminal_plane_normal_y": args.terminal_plane_normal[1],
-                "terminal_plane_normal_z": args.terminal_plane_normal[2],
-                "terminal_plane_up_x": args.terminal_plane_up[0],
-                "terminal_plane_up_y": args.terminal_plane_up[1],
-                "terminal_plane_up_z": args.terminal_plane_up[2],
-                "terminal_plane_min_coord_radius": args.terminal_plane_radius[0],
-                "terminal_plane_max_coord_radius": args.terminal_plane_radius[1],
-                "terminal_plane_enabled": True,
-            }
-        )
-    non_terminal_plane_defaults = {
-        "non_terminal_plane_center_x": -1.0e4,
-        "non_terminal_plane_center_y": 0.0,
-        "non_terminal_plane_center_z": 0.0,
-        "non_terminal_plane_normal_x": 1.0,
-        "non_terminal_plane_normal_y": 0.0,
-        "non_terminal_plane_normal_z": 0.0,
-        "non_terminal_plane_up_x": 0.0,
-        "non_terminal_plane_up_y": 0.0,
-        "non_terminal_plane_up_z": 1.0,
-        "non_terminal_plane_enabled": False,
-    }
-    if args.non_terminal_plane_center is not None:
-        non_terminal_plane_defaults.update(
-            {
-                "non_terminal_plane_center_x": args.non_terminal_plane_center[0],
-                "non_terminal_plane_center_y": args.non_terminal_plane_center[1],
-                "non_terminal_plane_center_z": args.non_terminal_plane_center[2],
-                "non_terminal_plane_normal_x": args.non_terminal_plane_normal[0],
-                "non_terminal_plane_normal_y": args.non_terminal_plane_normal[1],
-                "non_terminal_plane_normal_z": args.non_terminal_plane_normal[2],
-                "non_terminal_plane_up_x": args.non_terminal_plane_up[0],
-                "non_terminal_plane_up_y": args.non_terminal_plane_up[1],
-                "non_terminal_plane_up_z": args.non_terminal_plane_up[2],
-                "non_terminal_plane_enabled": True,
-            }
-        )
-    for name, value in {
-        **terminal_plane_defaults,
-        **non_terminal_plane_defaults,
-    }.items():
-        par.adjust_CodeParam_default(name, value)
+    adjust_photon_plane_defaults(args)
 
     if args.initial_step is not None:
         if args.initial_step <= 0.0:

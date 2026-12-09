@@ -1,6 +1,6 @@
 # Diagnostics Output And Checkpointing
 
-> Explain BHaH diagnostics scheduling, temporary diagnostic buffers, raytracing export, progress output, and checkpoint/restart files. · Status: confirmed
+> Explain BHaH diagnostics scheduling, temporary diagnostic buffers, raytracing export, CCE worldtube output, progress output, and checkpoint/restart files. · Status: confirmed
 > Up: [BHaH](index.md)
 
 ## Summary
@@ -216,8 +216,22 @@ sequence. Configured automation therefore does not establish file integrity,
 restored values, CUDA restart, multipatch selection, malformed-input rejection,
 allocation failure, or BHaHAHA horizon-history restart behavior.
 
+### SpECTRE CCE Worldtube Output
+
+`diagnostics/CCE/` adds optional SpECTRE Cauchy-characteristic extraction (CCE) worldtube output.
+`cce_rfm_to_Cart_metric_single_point.py` registers per-`CoordSystem` C kernels that evaluate the [CCE metric quantities](../../equations/general-relativity/metric-conversions-and-matter.md#cce-worldtube-metric-quantities) pointwise.
+`cce_worldtube_data_output.py` registers the four CCE CodeParameters and rejects CUDA and non-`double` builds.
+Its C function requires `NUMGRIDS == 1`, recomputes `rhs_gfs` with the evolution's `rhs_string`, interpolates to `fd_order + 1` concentric Gauss-Legendre spheres, and takes radial finite differences of the Cartesian values.
+It aborts on non-finite values or non-positive `alpha`, `gxx`, 2x2 minor, `det(gamma)`, or `g^{rr}`.
+It appends rows to the 30 `MetricNodal` datasets in `BHaH_CCE_MetricNodal_conv_factor%.2f_R%04d.h5` (`R%09.4f` for non-integer radii), truncating them on restart to rows before the current time.
+`_register_CFunction_diagnostics` emits the call outside `diagnostic_gfs` when `enable_cce_diagnostics=True`.
+
+Evidence (descriptive behavior): `BHaH/diagnostics/CCE/cce_rfm_to_Cart_metric_single_point.py`; `BHaH/diagnostics/CCE/cce_worldtube_data_output.py`; `BHaH/diagnostics/diagnostics.py::_register_CFunction_diagnostics`.
+
 ## Sources
 
+- [cce_rfm_to_Cart_metric_single_point.py](../../../nrpy/infrastructures/BHaH/diagnostics/CCE/cce_rfm_to_Cart_metric_single_point.py) - `register_CFunction_cce_rfm_to_Cart_metric_single_point`
+- [cce_worldtube_data_output.py](../../../nrpy/infrastructures/BHaH/diagnostics/CCE/cce_worldtube_data_output.py) - `register_CFunction_cce_worldtube_data_output`
 - [diagnostics.py](../../../nrpy/infrastructures/BHaH/diagnostics/diagnostics.py) - `register_all_diagnostics`, `_register_CFunction_diagnostics`
 - [diagnostic_gfs_h_create.py](../../../nrpy/infrastructures/BHaH/diagnostics/diagnostic_gfs_h_create.py) - `diagnostics_gfs_h_create`
 - [diagnostic_gfs_set.py](../../../nrpy/infrastructures/BHaH/general_relativity/diagnostic_gfs_set.py) - `register_CFunction_diagnostic_gfs_set`
