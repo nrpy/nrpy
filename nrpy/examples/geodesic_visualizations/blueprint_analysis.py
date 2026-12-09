@@ -17,7 +17,7 @@ from typing import BinaryIO, Dict, List, NamedTuple, Optional, Tuple, cast
 import matplotlib.pyplot as plt
 import numpy as np
 import numpy.typing as npt
-from matplotlib.backend_bases import MouseEvent
+from matplotlib.backend_bases import Event, MouseEvent
 from matplotlib.colors import ListedColormap
 from matplotlib.figure import Figure
 from matplotlib.widgets import TextBox
@@ -353,12 +353,14 @@ def plot_domains(
             toolbar.push_current()
         fig.canvas.draw_idle()
 
-    def on_click(event: MouseEvent) -> None:
+    def on_click(event: Event) -> None:
         """
         Select an image sample while leaving toolbar gestures available.
 
-        :param event: Matplotlib mouse-button event.
+        :param event: Event delivered by the Matplotlib canvas.
         """
+        if not isinstance(event, MouseEvent):
+            return
         if event.inaxes is ax and event.button == 1 and ax.get_navigate_mode() is None:
             domain_id = image.get_cursor_data(event)
             if domain_id is not None:
