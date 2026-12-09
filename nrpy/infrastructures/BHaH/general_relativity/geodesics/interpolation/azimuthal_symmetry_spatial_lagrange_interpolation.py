@@ -557,9 +557,7 @@ static void azimuthal_symmetry_spatial_lagrange_rotate_gamma_about_z(
 } // END FUNCTION: azimuthal_symmetry_spatial_lagrange_rotate_gamma_about_z
         """.replace(
                 "{direct_gamma_metric_assignments}", direct_gamma_metric_assignments
-            ).replace(
-                "{direct_gamma_assignments}", direct_gamma_assignments
-            )
+            ).replace("{direct_gamma_assignments}", direct_gamma_assignments)
         )
     else:
         rfm = reference_metric[CoordSystem]
