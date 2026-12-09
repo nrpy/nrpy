@@ -582,9 +582,8 @@ static void azimuthal_symmetry_spatial_lagrange_rotate_gamma_about_z(
                 symbol_name = str(symbol)
                 if symbol_name not in ("xx0", "xx1", "xx2"):
                     substitutions[symbol] = sp.Symbol(f"params->{symbol_name}")
-        expressions = [expression.xreplace(substitutions) for expression in expressions]
         inverse_jacobian_assignments = c_codegen(
-            expressions,
+            [expression.xreplace(substitutions) for expression in expressions],
             output_names,
             include_braces=False,
             verbose=False,

@@ -414,7 +414,7 @@ class GeodesicEquations:
         for alpha in range(4):
             for mu in range(4):
                 for nu in range(4):
-                    sum_term = sp.sympify(0)
+                    sum_term: sp.Expr = sp.sympify(0)
 
                     for beta in range(4):
                         sum_term += g4UU[alpha][beta] * (
@@ -488,7 +488,7 @@ class GeodesicEquations:
         for mu in range(4):
             for nu in range(mu, 4):
                 for derivative_direction in range(4):
-                    derivative = sp.sympify(0)
+                    derivative: sp.Expr = sp.sympify(0)
                     for alpha_index in range(4):
                         derivative += (
                             g4DD[mu][alpha_index]
@@ -507,7 +507,7 @@ class GeodesicEquations:
         betaU_dD = ixp.zerorank2(dimension=3)
         KDD = ixp.zerorank2(dimension=3)
         for i in range(3):
-            inverse_lapse_derivative = sp.sympify(0)
+            inverse_lapse_derivative: sp.Expr = sp.sympify(0)
             for mu in range(4):
                 for nu in range(4):
                     inverse_lapse_derivative -= (
@@ -544,8 +544,8 @@ class GeodesicEquations:
                 PiU[i] += gammaUU[i][j] * PiD[j]
 
         # Step 3: Build contractions shared by the normalized equations.
-        alpha_grad_dot_PiU = sp.sympify(0)
-        KDD_contract = sp.sympify(0)
+        alpha_grad_dot_PiU: sp.Expr = sp.sympify(0)
+        KDD_contract: sp.Expr = sp.sympify(0)
         for i in range(3):
             alpha_grad_dot_PiU += alpha_dD[i] * PiU[i]
             for j in range(3):
@@ -565,7 +565,7 @@ class GeodesicEquations:
             rhs = -alpha_dD[i] + common_scalar * PiD[i]
             for k in range(3):
                 rhs += betaU_dD[k][i] * PiD[k]
-            inverse_metric_derivative_contract = sp.sympify(0)
+            inverse_metric_derivative_contract: sp.Expr = sp.sympify(0)
             for j in range(3):
                 for k in range(3):
                     inverse_metric_derivative_contract += (
@@ -687,7 +687,7 @@ class GeodesicEquations:
         # (g^00)_,sigma = -g^0mu g^0nu g_munu,sigma
         alpha_dD = ixp.zerorank1(dimension=4)
         for sigma in range(4):
-            g4UU00_dD = sp.sympify(0)
+            g4UU00_dD: sp.Expr = sp.sympify(0)
             for mu in range(4):
                 for nu in range(4):
                     g4UU00_dD -= g4UU[0][mu] * g4UU[0][nu] * g4DD_dD[mu][nu][sigma]
@@ -696,7 +696,7 @@ class GeodesicEquations:
         # The time component of the contravariant geodesic equation gives
         # d/dt ln|p^0| = -Gamma^0_munu V^mu V^nu. Construct only the required
         # contraction directly from g_munu and its first derivatives.
-        Gamma0_contract = sp.sympify(0)
+        Gamma0_contract: sp.Expr = sp.sympify(0)
         for mu in range(4):
             for nu in range(mu, 4):
                 Gamma0_munu = sp.sympify(0)
@@ -719,7 +719,7 @@ class GeodesicEquations:
         # u = ln|alpha p^0|, so
         # du/dt = V^mu alpha_,mu / alpha
         #         - Gamma^0_munu V^mu V^nu
-        alpha_transport = sp.sympify(0)
+        alpha_transport: sp.Expr = sp.sympify(0)
         for mu in range(4):
             alpha_transport += alpha_dD[mu] * coordinate_velocityU[mu]
 
@@ -733,7 +733,7 @@ class GeodesicEquations:
         #           - (du/dt) Pi_i.
         Pi_rhs = ixp.zerorank1(dimension=3)
         for i in range(3):
-            metric_derivative_contract = sp.sympify(0)
+            metric_derivative_contract: sp.Expr = sp.sympify(0)
             for mu in range(4):
                 for nu in range(mu, 4):
                     term = (
@@ -793,7 +793,7 @@ class GeodesicEquations:
 
         PiD = ixp.declarerank1("PiD", dimension=3)
 
-        constraint = sp.sympify(0)
+        constraint: sp.Expr = sp.sympify(0)
         for i in range(3):
             for j in range(i, 3):
                 term = gammaUU[i][j] * PiD[i] * PiD[j]
@@ -975,7 +975,8 @@ class GeodesicEquations:
         """
         g4DD = ixp.declarerank2("metric_g4DD", symmetry="sym01", dimension=4)
         g4UU, _ = ixp.symm_matrix_inverter4x4(g4DD)
-        return sp.sympify(1) / sp.sqrt(-g4UU[0][0])
+        lapse: sp.Expr = sp.sympify(1) / sp.sqrt(-g4UU[0][0])
+        return lapse
 
     @staticmethod
     def photon_momentum_to_normalized_quantities() -> Tuple[sp.Expr, List[sp.Expr]]:
