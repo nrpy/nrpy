@@ -295,7 +295,10 @@ reference_metric::CoordSystem = {CoordSystem}. Boundary conditions in curvilinea
 #ifdef __CUDACC__
     bhahaha_gpu_set_error(&commondata->error_flag, BCSTRUCT_EIGENCOORD_FAILURE);
 #else
-    commondata->error_flag = BCSTRUCT_EIGENCOORD_FAILURE; 
+#pragma omp critical 
+    {{
+      commondata->error_flag = BCSTRUCT_EIGENCOORD_FAILURE; 
+    }}
 #endif
 return BCSTRUCT_EIGENCOORD_FAILURE;
   }}
@@ -316,7 +319,10 @@ REAL xCart[3];  // where (x,y,z) is output
 #ifdef __CUDACC__
     bhahaha_gpu_set_error(&commondata->error_flag, BCSTRUCT_EIGENCOORD_FAILURE);
 #else
-    commondata->error_flag = BCSTRUCT_EIGENCOORD_FAILURE; 
+#pragma omp critical 
+    {{
+      commondata->error_flag = BCSTRUCT_EIGENCOORD_FAILURE; 
+    }}
 #endif
       return BCSTRUCT_EIGENCOORD_FAILURE;
     }}
@@ -376,7 +382,10 @@ REAL Cart_to_xx0_inbounds, Cart_to_xx1_inbounds, Cart_to_xx2_inbounds;
 #ifdef __CUDACC__
     bhahaha_gpu_set_error(&commondata->error_flag, BCSTRUCT_EIGENCOORD_FAILURE);
 #else
-    commondata->error_flag = BCSTRUCT_EIGENCOORD_FAILURE; 
+#pragma omp critical 
+    {{
+      commondata->error_flag = BCSTRUCT_EIGENCOORD_FAILURE; 
+    }}
 #endif
       return BCSTRUCT_EIGENCOORD_FAILURE;
     }}
@@ -396,7 +405,10 @@ REAL Cart_to_xx0_inbounds, Cart_to_xx1_inbounds, Cart_to_xx2_inbounds;
 #ifdef __CUDACC__
       bhahaha_gpu_set_error(&commondata->error_flag, BCSTRUCT_EIGENCOORD_FAILURE);
 #else
-      commondata->error_flag = BCSTRUCT_EIGENCOORD_FAILURE; 
+#pragma omp critical 
+      {{
+        commondata->error_flag = BCSTRUCT_EIGENCOORD_FAILURE; 
+      }}
 #endif
       return BCSTRUCT_EIGENCOORD_FAILURE;
     }}
@@ -428,7 +440,10 @@ REAL Cart_to_xx0_inbounds, Cart_to_xx1_inbounds, Cart_to_xx2_inbounds;
 #ifdef __CUDACC__
     bhahaha_gpu_set_error(&commondata->error_flag, BCSTRUCT_EIGENCOORD_FAILURE);
 #else
-    commondata->error_flag = BCSTRUCT_EIGENCOORD_FAILURE; 
+#pragma omp critical 
+    {{
+      commondata->error_flag = BCSTRUCT_EIGENCOORD_FAILURE; 
+    }}
 #endif
     return BCSTRUCT_EIGENCOORD_FAILURE;
   }
@@ -883,12 +898,9 @@ static void set_inner_pts(commondata_struct *restrict commondata, const params_s
   const int Nxx_plus_2NGHOSTS1 = commondata->bcstruct_Nxx_plus_2NGHOSTS1;
   const int Nxx_plus_2NGHOSTS2 = commondata->bcstruct_Nxx_plus_2NGHOSTS2;
 
-#ifdef __CUDACC__
-  if (threadIdx.x == 0)
-    which_inner_s[0] = 0;
-  __syncthreads();
-#else
-  int which_inner = 0;
+  int  which_inner;
+#ifndef __CUDACC__
+  which_inner = 0;
 #endif
   LOOP(i0, 0, Nxx_plus_2NGHOSTS0, i1, 0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2) {
     const int i0i1i2[3] = {i0, i1, i2};
@@ -902,7 +914,7 @@ static void set_inner_pts(commondata_struct *restrict commondata, const params_s
         // this is a pure outer boundary point.
       } else {
 #ifdef __CUDACC__
-        int which_inner = atomicAdd(&which_inner_s[0], 1);
+        which_inner = atomicAdd(&which_inner_s[0], 1);
 #endif
         
         bcstruct->inner_bc_array[which_inner].dstpt = IDX3(i0, i1, i2);
@@ -938,6 +950,7 @@ static void count_num_inner_pts(commondata_struct *restrict commondata, const pa
   CUDA_ONE_THREAD(gpu_grid) {
     bcstruct->bc_info.num_inner_boundary_points = 0;
   } END_CUDA_ONE_THREAD;
+  gpu_grid.sync();
 
   REAL *restrict xx[3] = {xx0, xx1, xx2};
 #endif
@@ -947,7 +960,7 @@ static void count_num_inner_pts(commondata_struct *restrict commondata, const pa
 
 #ifdef __CUDACC__
   __shared__ int num_inner[1];
-  if (threadIdx.x == 0);
+  if (threadIdx.x == 0)
     num_inner[0] = 0;
   __syncthreads();
 #else
@@ -977,12 +990,14 @@ static void count_num_inner_pts(commondata_struct *restrict commondata, const pa
   }
   END_LOOP;
 
+#ifdef __CUDACC__
+  __syncthreads();
+#endif
   if (commondata->error_flag != BHAHAHA_SUCCESS)
     return;
 
   // Store num_inner to bc_info:
 #ifdef __CUDACC__
-  __syncthreads();
   if (threadIdx.x == 0)
     atomicAdd(&bcstruct->bc_info.num_inner_boundary_points, num_inner[0]);
 #else
@@ -1027,7 +1042,8 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
           REAL x0x1x2_inbounds[3];
           int i0i1i2_inbounds[3];
           if (EigenCoord_set_x0x1x2_inbounds__i0i1i2_inbounds_single_pt(commondata, bc_params, xx, i0, i1, i2, x0x1x2_inbounds, i0i1i2_inbounds)) {
-            return;
+            // Eigencoord failure
+            continue; // Skip further processing
           }
           if (i0 == i0i1i2_inbounds[0] && i1 == i0i1i2_inbounds[1] && i2 == i0i1i2_inbounds[2]) {
 #ifdef __CUDACC__
@@ -1058,7 +1074,8 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
           REAL x0x1x2_inbounds[3];
           int i0i1i2_inbounds[3];
           if (EigenCoord_set_x0x1x2_inbounds__i0i1i2_inbounds_single_pt(commondata, bc_params, xx, i0, i1, i2, x0x1x2_inbounds, i0i1i2_inbounds)) {
-            return;
+            // Eigencoord failure
+            continue; // Skip further processing
           }
           if (i0 == i0i1i2_inbounds[0] && i1 == i0i1i2_inbounds[1] && i2 == i0i1i2_inbounds[2]) {
 #ifdef __CUDACC__
@@ -1079,6 +1096,8 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
       } // END LOOP over upper faces
 #ifdef __CUDACC__
       __syncthreads();
+      if (commondata->error_flag != BHAHAHA_SUCCESS)
+        return;
       bcstruct->bc_info.num_pure_outer_boundary_points[which_gz][dirn] = idx2d_s[0];
 #else
       bcstruct->bc_info.num_pure_outer_boundary_points[which_gz][dirn] = idx2d;
@@ -1146,28 +1165,24 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
 *    regardless of whether the point is an outer or inner point. However
 *    the struct is set only at outer boundary points. This is slightly
 *    wasteful, but only in memory, not in CPU."""
-    cfunc_type = "int"
+    cfunc_type = "void"
     name = "bcstruct_set_up"
     params = """commondata_struct *restrict commondata, const params_struct *restrict bc_params, REAL *restrict xx[3],
                 bc_struct *restrict bcstruct"""
     body = r"""
-#ifdef __CUDACC__
-  commondata_struct *h_commondata = (commondata_struct*)malloc(sizeof(commondata_struct));
-  BHAH_COPY_FROM_DEVICE(h_commondata, commondata, sizeof(commondata_struct));
-  const int Nxx_plus_2NGHOSTS0 = h_commondata->bcstruct_Nxx_plus_2NGHOSTS0;
-  const int Nxx_plus_2NGHOSTS1 = h_commondata->bcstruct_Nxx_plus_2NGHOSTS1;
-  const int Nxx_plus_2NGHOSTS2 = h_commondata->bcstruct_Nxx_plus_2NGHOSTS2;
-#else
   const int Nxx_plus_2NGHOSTS0 = commondata->bcstruct_Nxx_plus_2NGHOSTS0;
   const int Nxx_plus_2NGHOSTS1 = commondata->bcstruct_Nxx_plus_2NGHOSTS1;
   const int Nxx_plus_2NGHOSTS2 = commondata->bcstruct_Nxx_plus_2NGHOSTS2;
-#endif
 
 #ifdef __CUDACC__
+  commondata_struct *d_commondata = NULL;
+  BHAH_MALLOC_DEVICE(d_commondata, sizeof(commondata_struct));
+  BHAH_COPY_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
+
   bc_struct *d_bcstruct = NULL;
   BHAH_MALLOC_DEVICE(d_bcstruct, sizeof(bc_struct));
   BHAH_COPY_TO_DEVICE(d_bcstruct, bcstruct, sizeof(bc_struct));
-  
+
   params_struct *d_bc_params = NULL;
   if (bc_params != NULL) {
     BHAH_MALLOC_DEVICE(d_bc_params, sizeof(params_struct));
@@ -1180,12 +1195,21 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
   {
     // First count the number of inner points
 #ifdef __CUDACC__
-    void *Args[] = {(void *)&commondata, (void *)&d_bc_params, (void *)&xx[0], (void *)&xx[1], (void *)&xx[2], &d_bcstruct};
+    void *Args[] = {(void *)&d_commondata, (void *)&d_bc_params, (void *)&xx[0], (void *)&xx[1], (void *)&xx[2], &d_bcstruct};
     COOPERATIVE_KERNEL(count_num_inner_pts, Args); 
+    BHAH_COPY_FROM_DEVICE(commondata, d_commondata, sizeof(commondata_struct));
     BHAH_COPY_FROM_DEVICE(bcstruct, d_bcstruct, sizeof(bc_struct));
 #else 
     count_num_inner_pts(commondata, bc_params, xx, bcstruct);
 #endif
+    if (commondata->error_flag != BHAHAHA_SUCCESS) {
+#ifdef __CUDACC__
+      BHAH_FREE(d_commondata);
+      BHAH_FREE(d_bcstruct);
+      BHAH_FREE(d_bc_params);
+#endif
+      return;
+    }
     int num_inner = bcstruct->bc_info.num_inner_boundary_points;
 
     // Next allocate memory for inner_boundary_points:
@@ -1199,14 +1223,25 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
 #ifdef __CUDACC__
     int *which_inner = NULL;
     BHAH_MALLOC_DEVICE(which_inner, sizeof(int));
-    set_inner_pts<<<12,64>>>(commondata, d_bc_params, xx[0], xx[1], xx[2], d_bcstruct, which_inner);
+    cudaMemset(which_inner, 0, sizeof(int));
+    set_inner_pts<<<12,64>>>(d_commondata, d_bc_params, xx[0], xx[1], xx[2], d_bcstruct, which_inner);
     cudaCheckErrors(cudaKernel, "set_inner_pts failure");
     cudaDeviceSynchronize();
     BHAH_FREE_DEVICE(which_inner);
-    BHAH_COPY_FROM_DEVICE(h_commondata, commondata, sizeof(commondata_struct));
+    BHAH_COPY_FROM_DEVICE(commondata, d_commondata, sizeof(commondata_struct));
 #else
     set_inner_pts(commondata, bc_params, xx, bcstruct);
 #endif
+    if (commondata->error_flag != BHAHAHA_SUCCESS) {
+#ifdef __CUDACC__
+      BHAH_FREE(d_commondata);
+      BHAH_FREE(d_bcstruct);
+      BHAH_FREE(d_bc_params);
+#endif
+      BHAH_FREE_HYBRID(bcstruct->inner_bc_array);
+      return;
+    }
+
   }
 
   ////////////////////////////////////////
@@ -1290,16 +1325,25 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
 
 #ifdef __CUDACC__
   BHAH_COPY_TO_DEVICE(d_bcstruct, bcstruct, sizeof(bc_struct));
-  set_outer_pts<<<1, 64>>>(commondata, d_bc_params, xx[0], xx[1], xx[2], d_bcstruct);
+  set_outer_pts<<<1, 64>>>(d_commondata, d_bc_params, xx[0], xx[1], xx[2], d_bcstruct);
   cudaCheckErrors(cudaKernel, "set_outer_points failure");
+  BHAH_COPY_FROM_DEVICE(commondata, d_commondata, sizeof(commondata_struct));
   BHAH_COPY_FROM_DEVICE(bcstruct, d_bcstruct, sizeof(bc_struct));
+  BHAH_FREE_DEVICE(d_commondata);
   BHAH_FREE_DEVICE(d_bcstruct);
   BHAH_FREE_DEVICE(d_bc_params);
 #else
   set_outer_pts(commondata, bc_params, xx, bcstruct);
 #endif
+  if (commondata->error_flag != BHAHAHA_SUCCESS) {
+    BHAH_FREE_HYBRID(bcstruct->inner_bc_array);
+    for (int ng = 0; ng < NGHOSTS * 3; ng++) {
+      BHAH_FREE_HYBRID(bcstruct->pure_outer_bc_array[ng]);
+    }
+    return;
+  }
 
-  return BHAHAHA_SUCCESS;
+  return;
 """
     cfc.register_CFunction(
         subdirectory="",

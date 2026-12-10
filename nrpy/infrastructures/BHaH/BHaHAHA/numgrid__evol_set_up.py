@@ -266,12 +266,7 @@ void bah_numgrid__evol_set_up_kernel(commondata_struct *restrict commondata, gri
     BHAH_COPY_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
 #endif
     
-#ifdef __CUDACC__
-    bah_bcstruct_set_up(d_commondata, &griddata->params, griddata[grid].xx, &griddata[grid].bcstruct);
-    BHAH_COPY_FROM_DEVICE(commondata, d_commondata, sizeof(commondata_struct));
-#else
     bah_bcstruct_set_up(commondata, &griddata->params, griddata[grid].xx, &griddata[grid].bcstruct);
-#endif
   }
 
   // Step 9: Initialize time-stepping parameters

@@ -469,18 +469,9 @@ and computes necessary spatial derivatives.
     commondata->bcstruct_Nxx_plus_2NGHOSTS0 = commondata->interp_src_Nxx_plus_2NGHOSTS0;
     commondata->bcstruct_Nxx_plus_2NGHOSTS1 = commondata->interp_src_Nxx_plus_2NGHOSTS1;
     commondata->bcstruct_Nxx_plus_2NGHOSTS2 = commondata->interp_src_Nxx_plus_2NGHOSTS2;
-#ifdef __CUDACC__
-    // Update device side commondata 
-    BHAH_COPY_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
-#endif
 
     // Set up boundary conditions based on the initialized grid.
-#ifdef __CUDACC__
-    bah_bcstruct_set_up(d_commondata, NULL, commondata->interp_src_r_theta_phi, &interp_src_bcstruct);
-    BHAH_COPY_FROM_DEVICE(commondata, d_commondata, sizeof(commondata_struct));
-#else
     bah_bcstruct_set_up(commondata, NULL, commondata->interp_src_r_theta_phi, &interp_src_bcstruct);
-#endif
     if (commondata->error_flag != BHAHAHA_SUCCESS) {
       for (int ii = 0; ii < 3; ii++)
         BHAH_FREE_HYBRID(commondata->interp_src_r_theta_phi[ii]);
@@ -504,6 +495,7 @@ and computes necessary spatial derivatives.
 
     // Apply boundary conditions and compute necessary spacial derivatives
 #ifdef __CUDACC__
+    BHAH_COPY_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
     void *Args[] = {&d_commondata, &d_interp_src_bcstruct};
     COOPERATIVE_KERNEL(apply_bcs_interp_src, Args);
 #else

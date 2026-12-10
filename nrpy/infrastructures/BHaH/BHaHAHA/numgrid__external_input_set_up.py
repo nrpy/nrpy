@@ -516,21 +516,10 @@ This function performs the following steps:
     commondata->bcstruct_Nxx_plus_2NGHOSTS0 = Nxx_plus_2NGHOSTS0;
     commondata->bcstruct_Nxx_plus_2NGHOSTS1 = Nxx_plus_2NGHOSTS1;
     commondata->bcstruct_Nxx_plus_2NGHOSTS2 = Nxx_plus_2NGHOSTS2;
-#ifdef __CUDACC__
-    // Update device side commondata
-    BHAH_COPY_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
-#endif
 
     // Step 5.b: Initialize the boundary condition structure for external input data.
     bc_struct external_input_bcstruct;
-#ifdef __CUDACC__
-    bah_bcstruct_set_up(d_commondata, NULL, commondata->external_input_r_theta_phi, &external_input_bcstruct);
-#else
     bah_bcstruct_set_up(commondata, NULL, commondata->external_input_r_theta_phi, &external_input_bcstruct);
-#endif
-#ifdef __CUDACC__
-    BHAH_COPY_FROM_DEVICE(commondata, d_commondata, sizeof(commondata_struct));
-#endif
     if (commondata->error_flag != BHAHAHA_SUCCESS) {
       BHAH_FREE_HYBRID(external_input_gfs);
       for (int ii = 0; ii < 3; ii++)
@@ -551,6 +540,7 @@ This function performs the following steps:
     // Step 5.c: Apply boundary conditions
     {
 #ifdef __CUDACC__
+      BHAH_COPY_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
       void *Args[] = {&d_commondata, &d_external_input_bcstruct};
       COOPERATIVE_KERNEL(apply_bcs_external_src, Args);
 #else
