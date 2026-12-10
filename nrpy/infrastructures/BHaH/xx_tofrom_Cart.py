@@ -735,7 +735,7 @@ def register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
   const double relative_tolerance = 8.0 * (sizeof(REAL) == sizeof(float) ? FLT_EPSILON : DBL_EPSILON);
 """)
         for i in range(3):
-            residual = rfm_obj.NewtonRaphson_f_of_xx[i]
+            residual: sp.Expr = rfm_obj.NewtonRaphson_f_of_xx[i]
             if residual != sp.sympify(0):
                 native_coordinate = rfm_obj.xx[i]
                 target_expression = -residual.subs(native_coordinate, 0)
@@ -751,11 +751,14 @@ def register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
                 )
                 # Use sinh near zero to avoid subtracting nearly equal exponentials.
                 argument = sp.Wild("argument")
-                residual = residual.subs(target_expression, target).replace(
-                    sp.exp(argument) - sp.exp(-argument), 2 * sp.sinh(argument)
+                residual = cast(
+                    sp.Expr,
+                    residual.subs(target_expression, target).replace(
+                        sp.exp(argument) - sp.exp(-argument), 2 * sp.sinh(argument)
+                    ),
                 )
                 width = next(
-                    symbol
+                    cast(sp.Symbol, symbol)
                     for symbol in residual.free_symbols
                     if str(symbol).startswith("SINHW")
                 )
