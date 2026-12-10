@@ -13,7 +13,7 @@ from inspect import currentframe as cfr
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import FrameType as FT
-from typing import Dict, List, Set, Tuple, Union, cast
+from typing import Callable, Dict, List, Set, Tuple, Union, cast
 
 import sympy as sp
 
@@ -335,26 +335,26 @@ def _remove_c_includes(c_source: str) -> str:
     )
 
 
-def _run_generalrfm_fisheye_inverse_roundtrip_check(real_type: str) -> None:
+def _run_generalrfm_fisheye_inverse_roundtrip_check(
+    real_type: str,
+    register_generalrfm_inverse: Callable[[str], Union[None, pcg.NRPyEnv_type]],
+) -> None:
     """
     Compile and run a semantic round-trip check for the GeneralRFM fisheye inverse.
 
     :param real_type: C floating-point type to use for `REAL`; must be `float` or `double`.
+    :param register_generalrfm_inverse: Function that registers the GeneralRFM inverse.
     :raises ValueError: If `real_type` is unsupported.
     :raises RuntimeError: If the generated C test program fails to compile or run.
     """
     if real_type not in {"float", "double"}:
         raise ValueError("real_type must be 'float' or 'double'.")
 
-    from nrpy.infrastructures.BHaH.generalrfm_cart_to_xx import (
-        register_CFunction_generalrfm_Cart_to_xx,
-    )
-
     par.set_parval_from_str("parallelization", "openmp")
     cfc.CFunction_dict.clear()
     with contextlib.redirect_stdout(io.StringIO()):
         _ = register_CFunction_xx_to_Cart("GeneralRFM_fisheyeN2")
-        _ = register_CFunction_generalrfm_Cart_to_xx("GeneralRFM_fisheyeN2")
+        _ = register_generalrfm_inverse("GeneralRFM_fisheyeN2")
         _ = register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
             "GeneralRFM_fisheyeN2"
         )
@@ -497,6 +497,8 @@ def register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
     CoordSystem: str,
     relative_to: str = "local_grid_center",
     gridding_approach: str = "independent grid(s)",
+    use_numerical_spacetime_nghosts: bool = False,
+    device_callable: bool = False,
 ) -> Union[None, pcg.NRPyEnv_type]:
     """
     Construct and register a C function that maps Cartesian coordinates to xx and finds the nearest grid indices.
@@ -510,6 +512,8 @@ def register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
     :param relative_to: Whether the computation is relative to the "local_grid_center"
                         (default) or "global_grid_center".
     :param gridding_approach: Choices: "independent grid(s)" (default) or "multipatch".
+    :param use_numerical_spacetime_nghosts: Use the numerical file's ghost-zone count for nearest grid indices.
+    :param device_callable: Compile the inverse for both host and device calls in a hybrid project.
     :raises ValueError: If `gridding_approach` is invalid, a GeneralRFM provider is
                         unsupported or missing, or GeneralRFM conversion is requested
                         with CUDA parallelization.
@@ -550,8 +554,11 @@ def register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
     Setting up reference_metric[UWedgeHSinhSph]...
     Setting up reference_metric[RingHoleySinhSpherical]...
     Setting up reference_metric[HoleySinhSpherical]...
-    >>> _run_generalrfm_fisheye_inverse_roundtrip_check("float")
-    >>> _run_generalrfm_fisheye_inverse_roundtrip_check("double")
+    >>> from nrpy.infrastructures.BHaH.generalrfm_cart_to_xx import (
+    ...     register_CFunction_generalrfm_Cart_to_xx,
+    ... )
+    >>> _run_generalrfm_fisheye_inverse_roundtrip_check("float", register_CFunction_generalrfm_Cart_to_xx)
+    >>> _run_generalrfm_fisheye_inverse_roundtrip_check("double", register_CFunction_generalrfm_Cart_to_xx)
     >>> for parallelization in supported_Parallelizations:
     ...    par.set_parval_from_str("parallelization", parallelization)
     ...    cfc.CFunction_dict.clear()
@@ -624,8 +631,15 @@ def register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
 
     namesuffix = f"_{relative_to}" if relative_to == "global_grid_center" else ""
     name = f"Cart_to_xx_and_nearest_i0i1i2_assume_valid{namesuffix}"
+    ghost_zone_count = (
+        "params->numerical_spacetime_nghosts"
+        if use_numerical_spacetime_nghosts
+        else "NGHOSTS"
+    )
     params = "const params_struct *restrict params, const REAL xCart[3], REAL xx[3], int Cart_to_i0i1i2[3]"
-    cfunc_decorators = "__host__ __device__" if parallelization == "cuda" else ""
+    cfunc_decorators = (
+        "__host__ __device__" if parallelization == "cuda" or device_callable else ""
+    )
 
     desc = "Given Cartesian point (x,y,z), this function "
     if gridding_approach == "multipatch":
@@ -715,63 +729,161 @@ def register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
             )
 
         core_body_list.append("""
-  // Next perform Newton-Raphson iterations as needed:
-  const REAL XX_TOLERANCE = 1e-12;  // that's 1 part in 1e12 dxxi.
-  const REAL F_OF_XX_TOLERANCE = 1e-12;  // tolerance of function for which we're finding the root.
-  const int ITER_MAX = 100;
-  int iter;
+  // Next perform safeguarded Newton-Raphson iterations as needed:
+  const int ITER_MAX = 256;
+  const int EXPANSION_MAX = 1024;
+  const double relative_tolerance = 8.0 * (sizeof(REAL) == sizeof(float) ? FLT_EPSILON : DBL_EPSILON);
 """)
         for i in range(3):
-            if rfm_obj.NewtonRaphson_f_of_xx[i] != sp.sympify(0):
-                nr_input_exprs = [
-                    rfm_obj.NewtonRaphson_f_of_xx[i],
-                    sp.diff(
-                        rfm_obj.NewtonRaphson_f_of_xx[i],
-                        rfm_obj.xx[i],
+            residual: sp.Expr = rfm_obj.NewtonRaphson_f_of_xx[i]
+            if residual != sp.sympify(0):
+                native_coordinate = rfm_obj.xx[i]
+                target_expression = -residual.subs(native_coordinate, 0)
+                target = sp.Symbol(f"target{i}")
+                target_c = (
+                    "Cartz"
+                    if i == 2
+                    else (
+                        "hypot(Cartx, Carty)"
+                        if CoordSystem.startswith("SinhCylindrical")
+                        else "hypot(hypot(Cartx, Carty), Cartz)"
+                    )
+                )
+                # Use sinh near zero to avoid subtracting nearly equal exponentials.
+                argument = sp.Wild("argument")
+                residual = cast(
+                    sp.Expr,
+                    residual.subs(target_expression, target).replace(
+                        sp.exp(argument) - sp.exp(-argument), 2 * sp.sinh(argument)
                     ),
+                )
+                width = next(
+                    cast(sp.Symbol, symbol)
+                    for symbol in residual.free_symbols
+                    if str(symbol).startswith("SINHW")
+                )
+                sinh_ratio = sp.Symbol(f"sinh_ratio{i}")
+                cosh_ratio = sp.Symbol(f"cosh_ratio{i}")
+                ratios = {
+                    sp.sinh(1 / width): sp.Integer(1),
+                    sp.sinh(native_coordinate / width): sinh_ratio,
+                    sp.cosh(native_coordinate / width): cosh_ratio,
+                }
+                nr_input_exprs = [
+                    expression.xreplace(ratios)
+                    for expression in (residual, sp.diff(residual, native_coordinate))
                 ]
                 nr_processed_exprs = _prepare_sympy_exprs_for_codegen(
-                    nr_input_exprs, local_C_vars
+                    nr_input_exprs,
+                    local_C_vars | {str(target), str(sinh_ratio), str(cosh_ratio)},
                 )
                 nr_codegen_output = ccg.c_codegen(
                     nr_processed_exprs,
                     [f"f_of_xx{i}", f"fprime_of_xx{i}"],
-                    include_braces=True,
+                    include_braces=False,
                     verbose=False,
                 )
                 core_body_list.append(f"""
   {{
   int tolerance_has_been_met = 0;
-  iter = 0;
-  REAL xx{i} = (REAL)0.5 * (params->xxmin{i} + params->xxmax{i});
-  while(iter < ITER_MAX && !tolerance_has_been_met) {{
+  REAL xx{i}_lo = params->xxmin{i};
+  REAL xx{i}_hi = params->xxmax{i};
+  REAL xx{i} = xx{i}_lo;
+  REAL f_of_xx{i}_lo = 0.0, f_of_xx{i}_hi = 0.0;
+  const double target{i} = {target_c};
+  const double inverse_width = 1.0 / params->{width};
+  const double denominator = -expm1(-2.0 * inverse_width);
+  const REAL expansion_step = fmin(1.0, xx{i}_hi - xx{i}_lo);
+  int expansion_count = 0;
+  int expanding_lower = 0;
+  // Evaluate the endpoints and extend the bracket if needed.
+  for (int iter = -2; iter < ITER_MAX; ++iter) {{
     REAL f_of_xx{i}, fprime_of_xx{i};
 
+    {{
+      const double x_scaled = xx{i} * inverse_width;
+      const double abs_x_scaled = fabs(x_scaled);
+      const double scaled_exp = exp((fabs(xx{i}) - 1.0) * inverse_width) / denominator;
+      const double sinh_ratio{i} = copysign(scaled_exp * -expm1(-2.0 * abs_x_scaled), x_scaled);
+      const double cosh_ratio{i} = scaled_exp * (1.0 + exp(-2.0 * abs_x_scaled));
 {nr_codegen_output}
-    if(fprime_of_xx{i} == (REAL)0.0) {{
+    }} // END BLOCK: coordinate map and derivative
+    if (isnan(f_of_xx{i}) || !isfinite(target{i}))
       break;
-    }}
-    const REAL xx{i}_np1 = xx{i} - f_of_xx{i} / fprime_of_xx{i};
-
-    if( fabs(xx{i} - xx{i}_np1) <= XX_TOLERANCE * params->dxx{i} && fabs(f_of_xx{i}) <= F_OF_XX_TOLERANCE ) {{
+    if (fabs(f_of_xx{i}) <= relative_tolerance * fabs(target{i})) {{
       tolerance_has_been_met = 1;
-    }}
-    xx{i} = xx{i}_np1;
-    iter++;
-  }} // END Newton-Raphson iterations to compute xx{i}
-  if(iter >= ITER_MAX || !tolerance_has_been_met) {{
+      break;
+    }} // END IF: residual at roundoff
+    if (iter == -2) {{
+      f_of_xx{i}_lo = f_of_xx{i};
+      xx{i} = xx{i}_hi;
+      continue;
+    }} // END IF: lower endpoint evaluated
+    if (iter == -1) {{
+      if (expanding_lower)
+        f_of_xx{i}_lo = f_of_xx{i};
+      else
+        f_of_xx{i}_hi = f_of_xx{i};
+      if ((f_of_xx{i}_lo < 0.0) == (f_of_xx{i}_hi < 0.0)) {{
+        if (++expansion_count > EXPANSION_MAX || !(expansion_step > 0.0))
+          break;
+        expanding_lower = f_of_xx{i}_lo > 0.0;
+        if (expanding_lower) {{
+          xx{i}_lo -= expansion_step;
+          xx{i} = xx{i}_lo;
+        }} else {{
+          xx{i}_hi += expansion_step;
+          xx{i} = xx{i}_hi;
+        }} // END ELSE: extend upper endpoint
+        if (!isfinite(xx{i}))
+          break;
+        --iter;
+        continue;
+      }} // END IF: extend monotone bracket
+    }} // END IF: check bracket signs
+    else if ((f_of_xx{i}_lo < 0.0) == (f_of_xx{i} < 0.0)) {{
+      xx{i}_lo = xx{i};
+      f_of_xx{i}_lo = f_of_xx{i};
+    }} // END ELSE IF: replace lower endpoint
+    else {{
+      xx{i}_hi = xx{i};
+      f_of_xx{i}_hi = f_of_xx{i};
+    }} // END ELSE: replace upper endpoint
+
+    const REAL midpoint = xx{i}_lo + (REAL)0.5 * (xx{i}_hi - xx{i}_lo);
+    if (midpoint == xx{i}_lo || midpoint == xx{i}_hi) {{
+      // The sign change lies between adjacent logical coordinates.
+      xx{i} = fabs(f_of_xx{i}_lo) <= fabs(f_of_xx{i}_hi) ? xx{i}_lo : xx{i}_hi;
+      tolerance_has_been_met = 1;
+      break;
+    }} // END IF: adjacent representable coordinates
+    if (iter >= 0 && isfinite(f_of_xx{i}) && isfinite(fprime_of_xx{i}) && fprime_of_xx{i} != (REAL)0.0) {{
+      const REAL newton = xx{i} - f_of_xx{i} / fprime_of_xx{i};
+      if (newton == xx{i}) {{
+        // The Newton correction is below the precision of the logical coordinate.
+        tolerance_has_been_met = 1;
+        break;
+      }} // END IF: converged in logical coordinates
+      if (newton > xx{i}_lo && newton < xx{i}_hi) {{
+        xx{i} = newton;
+        continue;
+      }} // END IF: Newton step inside bracket
+    }} // END IF: attempt Newton step
+    xx{i} = midpoint;
+  }} // END LOOP: safeguarded Newton iterations for xx{i}
+  if(!tolerance_has_been_met) {{
 #ifdef __CUDA_ARCH__
-    printf("ERROR: Newton-Raphson failed for {CoordSystem}: xx{i}=%.15e, x,y,z = %.15e %.15e %.15e\\n",
+    printf("ERROR: safeguarded Newton-Raphson failed for {CoordSystem}: xx{i}=%.15e, x,y,z = %.15e %.15e %.15e\\n",
            (double)xx{i}, (double)Cartx, (double)Carty, (double)Cartz);
     asm("trap;");
 #else
-    fprintf(stderr, "ERROR: Newton-Raphson failed for {CoordSystem}: xx{i}=%.15e, x,y,z = %.15e %.15e %.15e\\n",
+    fprintf(stderr, "ERROR: safeguarded Newton-Raphson failed for {CoordSystem}: xx{i}=%.15e, x,y,z = %.15e %.15e %.15e\\n",
             (double)xx{i}, (double)Cartx, (double)Carty, (double)Cartz);
     exit(1);
 #endif
-  }}
+  }} // END IF: safeguarded Newton-Raphson failed
   xx[{i}] = xx{i};
-  }}
+  }} // END BLOCK: inverse coordinate xx{i}
 """)
     else:
         # Step 2.b: Handle purely analytical inversions.
@@ -796,20 +908,32 @@ def register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
 
       // Find the nearest grid indices (i0, i1, i2) for the given Cartesian coordinates (x, y, z).
       // Assuming a cell-centered grid, which follows the pattern:
-      //   xx0[i0] = params->xxmin0 + ((REAL)(i0 - NGHOSTS) + 0.5) * params->dxx0
+      //   xx0[i0] = params->xxmin0 + ((REAL)(i0 - grid_ghost_zones) + 0.5) * params->dxx0
       // The index i0 can be derived as:
-      //   i0 = (xx0[i0] - params->xxmin0) / params->dxx0 - 0.5 + NGHOSTS
+      //   i0 = (xx0[i0] - params->xxmin0) / params->dxx0 - 0.5 + grid_ghost_zones
       // Now, including typecasts:
-      //   i0 = (int)((xx[0] - params->xxmin0) / params->dxx0 - 0.5 + (REAL)NGHOSTS)
+      //   i0 = (int)((xx[0] - params->xxmin0) / params->dxx0 - 0.5 + (REAL)grid_ghost_zones)
       // C integer conversion truncates toward zero. For valid in-domain cell-centered
       // coordinates, adding 0.5 converts the center-based quantity to the nearest index:
-      //   i0 = (int)((xx[0] - params->xxmin0) / params->dxx0 - 0.5 + (REAL)NGHOSTS + 0.5)
+      //   i0 = (int)((xx[0] - params->xxmin0) / params->dxx0 - 0.5 + (REAL)grid_ghost_zones + 0.5)
       // The 0.5 values cancel out:
-      //   i0 =           (int)( ( xx[0] - params->xxmin0 ) / params->dxx0 + (REAL)NGHOSTS )
-      Cart_to_i0i1i2[0] = (int)( ( xx[0] - params->xxmin0 ) / params->dxx0 + (REAL)NGHOSTS );
-      Cart_to_i0i1i2[1] = (int)( ( xx[1] - params->xxmin1 ) / params->dxx1 + (REAL)NGHOSTS );
-      Cart_to_i0i1i2[2] = (int)( ( xx[2] - params->xxmin2 ) / params->dxx2 + (REAL)NGHOSTS );
-""")
+      //   i0 =           (int)( ( xx[0] - params->xxmin0 ) / params->dxx0 + (REAL)grid_ghost_zones )
+      Cart_to_i0i1i2[0] = (int)( ( xx[0] - params->xxmin0 ) / params->dxx0 + (REAL)grid_ghost_zones );
+      Cart_to_i0i1i2[1] = (int)( ( xx[1] - params->xxmin1 ) / params->dxx1 + (REAL)grid_ghost_zones );
+      Cart_to_i0i1i2[2] = (int)( ( xx[2] - params->xxmin2 ) / params->dxx2 + (REAL)grid_ghost_zones );
+""".replace("grid_ghost_zones", ghost_zone_count))
+    if rfm_obj.requires_NewtonRaphson_for_Cart_to_xx:
+        core_body_list[-1] = """
+      if (Cart_to_i0i1i2 == NULL)
+        return;
+      for (int dirn = 0; dirn < 3; ++dirn) {
+        const REAL bounds[3] = {params->xxmin0, params->xxmin1, params->xxmin2};
+        const REAL spacing[3] = {params->dxx0, params->dxx1, params->dxx2};
+        const double index = ((double)xx[dirn] - bounds[dirn]) / spacing[dirn] + grid_ghost_zones;
+        // Saturate before converting an out-of-domain index to int.
+        Cart_to_i0i1i2[dirn] = index <= INT_MIN ? INT_MIN : index >= INT_MAX ? INT_MAX : (int)index;
+      } // END LOOP: nearest grid indices
+""".replace("grid_ghost_zones", ghost_zone_count)
     core_body = "".join(core_body_list)
 
     # Step 3: Assemble the full C function body.
@@ -848,12 +972,13 @@ if(params->grid_rotates) {
         body_parts.append(core_body)
 
     # Step 4: Register the C function.
+    includes = ["BHaH_defines.h"]
+    if gridding_approach == "multipatch":
+        includes.append("BHaH_function_prototypes.h")
+    if rfm_obj.requires_NewtonRaphson_for_Cart_to_xx:
+        includes.extend(["<float.h>", "<limits.h>"])
     cfc.register_CFunction(
-        includes=(
-            ["BHaH_defines.h", "BHaH_function_prototypes.h"]
-            if gridding_approach == "multipatch"
-            else ["BHaH_defines.h"]
-        ),
+        includes=includes,
         desc=desc,
         cfunc_type="void",
         CoordSystem_for_wrapper_func=CoordSystem,

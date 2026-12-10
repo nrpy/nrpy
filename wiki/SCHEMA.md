@@ -59,7 +59,9 @@ Active rows in [contradictions.md](contradictions.md) `## Register` use the 4-co
 
 `ID | Claim status | Affected pages | Summary`
 
-Rows stay `<= 220` B with `ID` in `CONTR-0001` form and `Claim status` in `{"contested", "stale"}`. Each active ID has a matching `### CONTR-XXXX` subsection recording competing sources, authority decision, `Evidence (<role>): ...` (`<= 300` B), recheck trigger, and `Resolution check:`. Every active affected leaf carries `Claim status: contested; contradiction: CONTR-0001.` (or `stale`) outside code fences with a link to `contradictions.md#contr-0001`. When the resolution check passes and affected leaves are reconciled, remove all `#contr-*` links, delete the register row and `### CONTR-*` subsection in the same commit, and append the ID to `Retired IDs:` in `contradictions.md` (retired IDs are never reused).
+Rows stay `<= 220` B with `ID` in `CONTR-0001` form and `Claim status` in `{"contested", "stale"}`. Each active ID has a matching `### CONTR-XXXX` subsection recording competing sources, authority decision, `Evidence (<role>): ...` (`<= 300` B), recheck trigger, and `Resolution check:`. Every active affected leaf carries `Claim status: contested; contradiction: CONTR-0001.` (or `stale`) outside code fences with a link to `contradictions.md#contr-0001`. When the resolution check passes and affected leaves are reconciled, remove all `#contr-*` links, delete the register row and `### CONTR-*` subsection in the same commit, and append the ID to [retired-contradiction-ids.txt](retired-contradiction-ids.txt).
+
+Keep one ID per line in the append-only list. Retired IDs are never reused. Git combines concurrent additions to this list with the `union` merge driver.
 
 ## Checker And Frozen Scope
 

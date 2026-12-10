@@ -1,94 +1,13 @@
 /**
  * @file interpolation_lagrange_uniform.h
- * @brief Lagrange interpolation helpers on a uniform source grid.
+ * Lagrange interpolation helpers on a uniform source grid.
  */
 
 #ifndef INTERPOLATION_LAGRANGE_UNIFORM_H_
 #define INTERPOLATION_LAGRANGE_UNIFORM_H_
 
 #include "intrinsics/simd_intrinsics.h"
-
-/**
- * @brief Define REAL data type. Defaults to double.
- */
-#ifndef REAL
-#define REAL double
-#endif
-
-#ifndef RESTRICT
-#if defined(_MSC_VER)
-/* MSVC */
-#define RESTRICT __restrict
-#elif defined(__cplusplus)
-/* GNU/Clang C++ */
-#define RESTRICT __restrict__
-#else
-/* C99 */
-#define RESTRICT restrict
-#endif
-#endif
-
-/**
- * @brief Precompute inverse denominators for Lagrange interpolation coefficients.
- *
- * Precomputes inverse denominators to optimize performance by avoiding repeated divisions during interpolation.  This significantly speeds up the
- * computation of Lagrange basis coefficients.
- *
- * @param INTERP_ORDER The order of the interpolation.
- * @param inv_denom Array to store the precomputed inverse denominators.  Must be of size INTERP_ORDER.
- */
-static inline void compute_inv_denom(const int INTERP_ORDER, REAL *RESTRICT inv_denom) {
-  for (int i = 0; i < INTERP_ORDER; i++) {
-    REAL denom = 1.0;
-    for (int j = 0; j < i; j++)
-      denom *= (REAL)(i - j);
-    for (int j = i + 1; j < INTERP_ORDER; j++)
-      denom *= (REAL)(i - j);
-    inv_denom[i] = 1.0 / denom;
-  } // END LOOP: Precompute inverse denominators.
-} // END FUNCTION: compute_inv_denom()
-
-/**
- * @brief Compute differences between a destination point and source stencil points.
- *
- * Calculates the differences between a destination coordinate and each coordinate in the source stencil.  These differences are crucial for computing
- * Lagrange basis coefficients.
- *
- * @param INTERP_ORDER The order of the interpolation.
- * @param dst_xi The destination coordinate.
- * @param src_xi_stencil Pointer to the array of source stencil coordinates.
- * @param diffs Array to store the computed differences. Must be of size INTERP_ORDER.
- */
-static inline void compute_diffs_xi(const int INTERP_ORDER, const REAL dst_xi, const REAL *RESTRICT src_xi_stencil, REAL *RESTRICT diffs) {
-#pragma omp simd
-  for (int j = 0; j < INTERP_ORDER; j++)
-    diffs[j] = dst_xi - src_xi_stencil[j];
-} // END FUNCTION: compute_diffs_xi
-
-/**
- * @brief Compute Lagrange basis coefficients in O(INTERP_ORDER) operations using prefix/suffix products.
- *
- * Computes the Lagrange basis coefficients using precomputed inverse denominators and the differences between the destination and source stencil
- * coordinates.
- *
- * @param INTERP_ORDER The order of the interpolation.
- * @param inv_denom Array of precomputed inverse denominators.
- * @param diffs Array of differences between destination and source stencil coordinates.
- * @param lagrange_basis_coeffs_xi Array to store the computed Lagrange basis coefficients. Must be of size INTERP_ORDER.
- */
-static inline void compute_lagrange_basis_coeffs_xi(const int INTERP_ORDER, const REAL *RESTRICT inv_denom, const REAL *RESTRICT diffs,
-                                                    REAL *RESTRICT lagrange_basis_coeffs_xi) {
-  REAL prefix = 1.0;
-  for (int i = 0; i < INTERP_ORDER; i++) {
-    lagrange_basis_coeffs_xi[i] = prefix;
-    prefix *= diffs[i];
-  } // END LOOP: for i over prefix products
-  REAL suffix = 1.0;
-  for (int i = INTERP_ORDER - 1; i >= 0; i--) {
-    lagrange_basis_coeffs_xi[i] *= suffix * inv_denom[i];
-    suffix *= diffs[i];
-  } // END LOOP: for i over suffix products
-} // END FUNCTION: compute_lagrange_basis_coeffs_xi
+#include "interpolation_lagrange_uniform_scalar.h"
 
 /**
  * Compute normalized 1D uniform-grid Lagrange basis coefficients directly from dimensionless offset u = (dst_xi - src_xi[base]) / dx.
@@ -118,7 +37,7 @@ static inline void compute_lagrange_basis_coeffs_uniform_unit(const int INTERP_O
 } // END FUNCTION: compute_lagrange_basis_coeffs_uniform_unit
 
 /**
- * @brief Compute the weighted sum of Lagrange basis coefficients and source data using SIMD instructions where possible.
+ * Compute the weighted sum of Lagrange basis coefficients and source data using SIMD instructions where possible.
  *
  * This function computes the weighted sum of the Lagrange basis coefficients and the corresponding source data values.  It leverages SIMD
  * instructions for improved performance when the interpolation order allows.  The code handles cases where the interpolation order is not a multiple

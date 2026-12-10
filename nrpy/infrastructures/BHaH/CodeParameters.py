@@ -52,8 +52,8 @@ def register_CFunctions_params_commondata_struct_set_to_default() -> None:
       for (int grid = 0; grid < MAXNUMGRIDS; grid++) {
         params_struct *restrict params = &griddata[grid].params;
         // Set params_struct variables to default
-        params->BHaH_is_amazing = true;               // CodeParameters_c_files::BHaH_is_amazing
-        snprintf(params->some_string, 100, "cheese"); // CodeParameters_c_files::some_string
+        params->BHaH_is_amazing = true;                     // CodeParameters_c_files::BHaH_is_amazing
+        snprintf(params->some_string, 100, "%s", "cheese"); // CodeParameters_c_files::some_string
       } // END LOOP over grids
     } // END FUNCTION: params_struct_set_to_default
     <BLANKLINE>
@@ -105,7 +105,7 @@ def register_CFunctions_params_commondata_struct_set_to_default() -> None:
                     defaultval = CodeParam.defaultvalue
                     if "char" in CPtype and "[" in CPtype and "]" in CPtype:
                         chararray_size = CPtype.split("[")[1].replace("]", "")
-                        c_output = f'snprintf({struct}->{parname}, {chararray_size}, "{defaultval}");{comment}\n'
+                        c_output = f'snprintf({struct}->{parname}, {chararray_size}, "%s", "{defaultval}");{comment}\n'
                     elif "[" in CPtype and "]" in CPtype:
                         # Handle REAL[N] and int[N] arrays
                         c_output = "{\n"
