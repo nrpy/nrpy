@@ -1,51 +1,79 @@
 # SEOBNR Precessing Rotations And Ringdown
 
-> Map co-precessing frame rotations, inertial polarizations, and precessing merger-ringdown frame quantities. · Status: contested
+> J-frame gauge, quaternion Wigner rotations, signed inertial modes, observer strain, and separate merger-ringdown quantities. · Status: contested
 > Up: [SEOBNR And BOB](index.md)
 
 ## Summary
 
-The rotations and ringdown SEOBNR modules turn precessing-frame ingredients into
-observer-frame and post-merger symbolic quantities. `SEOBNRv5_Coprecessing_Rotations`
-constructs the final-angular-momentum frame triad, inertial Euler-angle extraction,
-Wigner small-d rotations, and inertial plus/cross polarizations.
-`SEOBNRv5_MergerRingdown_Quantities` constructs post-merger Euler angles, precession
-frequency selection, and QNM-frequency conversion from the final-angular-momentum
-frame to the co-precessing frame.
+`SEOBNRv5_Coprecessing_Rotations` constructs a final-angular-momentum basis,
+quaternion Wigner rotations into complete signed inertial modes, and observer
+harmonics. `SEOBNRv5_MergerRingdown_Quantities` separately constructs post-merger
+Euler angles and QNM shifts. Its `omega_prec` coordinate weights remain
+contested near zero ([CONTR-0020](../../contradictions.md#contr-0020)); the
+inspiral quaternion calculation does not resolve that defect or continue the
+frame through ringdown.
 
 ## Detail
 
-### Co-Precessing Rotations And Inertial Polarizations
+### Bases And Quaternion Convention
 
-`SEOBNRv5_Coprecessing_Rotations` defaults to the mode set `(2,2)`, `(2,1)`,
-`(3,3)`, `(3,2)`, `(4,4)`, `(4,3)`, and `(5,5)`. Callers may pass another
-nonempty list of `(l, m)` modes. The constructor directly rejects negative `m`
-values because negative-mode symmetries are handled internally; subsequent
-`wigner_d_small` calls reject `l < 0` and `|m| > l`. No duplicate-mode check is
-performed.
+`R_AB` maps B components into A components. Write `B = R_IJ`, `Q = R_JP`,
+and `R_IP = B Q`. Scalar-first Hamilton quaternions `(w,x,y,z)` act actively
+as `q v conjugate(q)`, so `q_IP = q_IJ*q_JP` in that order.
 
-The class first constructs the `J_f`-frame triad from symbols
-`J_f_x`, `J_f_y`, and `J_f_z`. To keep generated code well behaved near
-coordinate degeneracies, the construction normalizes with small lower bounds
-and blends Gram-Schmidt seed directions before storing the matrix entries as
-`R_Eq15_00` through `R_Eq15_22`.
+`j_frame` takes nonzero `J_f = (J_f_x,J_f_y,J_f_z)` and returns basis
+columns `(e1,e2,e3)`, with `e3 = J_f/|J_f|`. It projects `e_x` perpendicular
+to `e3` when `abs(e3_x) < 0.9`, otherwise `e_y`; normalizes the projection
+to get `e1`; and sets `e2 = e3 cross e1`. The chart switch changes axial
+gauge without blending seeds. `j_frame_quaternion` represents the same basis
+without Z-Y-Z extraction. Generated evaluation requires a nonzero J with
+representable squared norm and normalized components; finite components alone
+are insufficient. J=0 defines no physical J frame.
 
-The rotation module then combines observer-angle rotations, the transposed
-`J_f` frame, and co-precessing Euler angles `alpha_JP`, `beta_JP`, and
-`gamma_JP` to build an inertial transformation matrix. It stores `M33`,
-clamps it before computing `beta_PI`, and exposes explicit Euler-angle
-branches: `alpha_PI_generic`, `gamma_PI_generic`, `alpha_PI_pole_pos`,
-`gamma_PI_pole_pos`, `alpha_PI_pole_neg`, and `gamma_PI_pole_neg`. The aliases
-`alpha_PI` and `gamma_PI` point at the generic branch.
+Evidence (descriptive behavior): `seobnr/SEOBNRv5_coprecessing_rotations_quantities.py::j_frame`, `j_frame_quaternion`, `SEOBNRv5_Coprecessing_Rotations`.
 
-Wigner rotations are implemented by the cached
-`wigner_d_small_template` and checked wrapper `wigner_d_small`. The projection
-helper `_polarizations_from_angles` combines each co-precessing mode's real and
-imaginary symbols with Wigner small-d factors and Euler phases. The constructor
-stores branch-specific polarizations `h_plus_I_generic`, `h_cross_I_generic`,
-`h_plus_I_pole_pos`, `h_cross_I_pole_pos`, `h_plus_I_pole_neg`, and
-`h_cross_I_pole_neg`, with `h_plus_I` and `h_cross_I` as generic-branch
-aliases.
+### Complete Inertial Modes And Observer Strain
+
+The default nonnegative co-precessing inputs are `(2,2)`, `(2,1)`, `(3,3)`,
+`(3,2)`, `(4,4)`, `(4,3)`, `(5,5)`. `modes` preserves caller order; the
+constructor rejects empty or duplicate lists and indices outside `l >= 2`,
+`0 <= m <= l`. Missing coefficients are zero. Positive m supplies
+`hP[l,-m] = (-1)^l conjugate(hP[l,m])`; an explicitly selected complex
+`m=0` is included once with its imaginary part intact. The default omits it;
+acceptance does not provide a physical memory-waveform model.
+
+`inertial_modes` includes every `m=-l..l` for each selected degree, sorted by
+l then m: 32 coefficients for default `l=2..5`, or five for `(2,2)` alone.
+The class computes `hI = D(BQ) hP` without imposing negative-mode symmetry on
+`hI`. `wigner_D_quaternion` is homogeneous of degree `2*l` in the quaternion,
+using `a = w-i*z`, `b = y+i*x`, with convention
+
+```text
+D[m,k](Rz(alpha) Ry(beta) Rz(gamma))
+    = exp(-i*m*alpha) d[m,k](beta) exp(-i*k*gamma).
+```
+
+It is defined at Euler poles and invariant under `q -> -q` for integer l.
+
+Evidence (descriptive behavior): `seobnr/SEOBNRv5_coprecessing_rotations_quantities.py::SEOBNRv5_Coprecessing_Rotations.__init__`, `wigner_D_quaternion`.
+
+`observer_harmonic` gives
+`{}_-2 Y_lm(iota,varphi_0) = sqrt((2*l+1)/(4*pi))*d[l,m,2](iota)*exp(i*m*varphi_0)`.
+Observer strain sums those weights against the same complete signed modes:
+`h = h_plus - i*h_cross = sum(hI[l,m] * {}_-2 Y_lm)`. Its polarization basis
+is `(e_theta,e_phi)`, with the supplied azimuth fixing the limiting basis at
+either observer pole. `wigner_d_small_template` and `wigner_d_small` supply
+the small-d factors; mode rotation itself uses quaternions.
+
+Evidence (descriptive behavior): `seobnr/SEOBNRv5_coprecessing_rotations_quantities.py::observer_harmonic`; `SEOBNRv5_coprecessing_rotations.py::register_CFunction_SEOBNRv5_coprecessing_rotations`.
+
+The symbolic outputs are `B`, `quat_IJ`, `quat_IP`, `hI`, and `harmonics`;
+`modes` and `inertial_modes` specify coefficient orders. Intermediate symbols
+allow generated C to evaluate the fixed J basis once per history and harmonics
+once per observer call. The [time-based C interfaces and PN adapter](../../infrastructures/bhah/seobnr-bob-generated-library.md#prescribed-frames-and-mode-rotation)
+use these expressions directly.
+
+Evidence (descriptive behavior): `seobnr/SEOBNRv5_coprecessing_rotations_quantities.py::SEOBNRv5_Coprecessing_Rotations`; `SEOBNRv5_coprecessing_rotations.py::register_CFunction_SEOBNRv5_coprecessing_rotations`.
 
 ### Merger-Ringdown Precession Frequency And QNM Shifts
 
@@ -76,20 +104,33 @@ J-frame QNM symbols for `(2,2)`, `(2,1)`, `(3,3)`, `(3,2)`, `(4,4)`, `(4,3)`,
 and `(5,5)`, then stores co-precessing-frame QNM outputs with names such as
 `omega_QNM_P_l2_m2`, `omega_QNM_P_l3_m3`, and `omega_QNM_P_l5_m5`.
 
-Both modules validate by running doctests, converting an instantiated object's
-state through `process_dictionary_of_expressions`, and comparing against the
-module's trusted dictionary. Representative trusted keys cover rotation matrix
-entries, Euler-angle branches, inertial polarizations, post-merger Euler angles,
-`omega_prec`, and J-frame/P-frame QNM frequencies.
+These symbolic ringdown expressions are separate from the SEBOBv2
+[inspiral sandbox](../../examples/waveform-jax-pn-generators.md#inspiral-rotation-sandbox),
+which rotates the projected inspiral before NQC and leaves ordinary stdout as
+unrotated `(2,2)` IMR strain. That calculation implements neither full
+vector-spin/orbital coupling nor ringdown-frame continuation.
 
-The trusted rotation object uses only the default mode list, and the trusted
-merger-ringdown object uses its fixed implemented mode list; alternate caller
-mode lists and Euler-pole branch selection in generated code have no separate
-runtime evidence here.
+### Expression And Generated-C Checks
+
+Rotation doctests check J-basis identities, quaternion composition, Wigner
+identities, harmonic signs, and mode ordering. Its script entry point compares
+default `quat_IP`, `hI`, `harmonics`, and J-basis samples in both charts with
+the sibling `trusted_dict`. The merger-ringdown script separately compares
+post-merger angles, `omega_prec`, and J/P QNM frequencies with its dictionary;
+that comparison does not resolve the shifted-weight defect.
+
+Evidence (descriptive behavior): `seobnr/SEOBNRv5_coprecessing_rotations_quantities.py::__main__`; `seobnr/SEOBNRv5_merger_ringdown.py::__main__`.
+
+The [prescribed-frame checker](../../validation/generated-project-ci.md#prescribed-frame-checker)
+tests the public generated C functions with analytic full-frame histories and
+independent Cartesian STF and angular-momentum matrix calculations. Its scope
+is frame construction, signed modes, and strain under the tested sampling
+assumptions, not PN dynamics or numerical-relativity waveform accuracy.
 
 ## Sources
 
-- [SEOBNRv5_coprecessing_rotations_quantities.py](../../../nrpy/equations/seobnr/SEOBNRv5_coprecessing_rotations_quantities.py) - `SEOBNRv5_Coprecessing_Rotations`, `wigner_d_small_template`, `wigner_d_small`, `_polarizations_from_angles`; `R_Eq15_00`, `R_Eq15_22`, `M33`, `beta_PI`, `alpha_PI_generic`, `h_plus_I_generic`, `h_cross_I_generic`
+- [SEOBNRv5_coprecessing_rotations_quantities.py](../../../nrpy/equations/seobnr/SEOBNRv5_coprecessing_rotations_quantities.py) - `SEOBNRv5_Coprecessing_Rotations`, `j_frame`, `j_frame_quaternion`, `wigner_D_quaternion`, `wigner_d_small_template`, `wigner_d_small`, `observer_harmonic`, `__main__`
+- [SEOBNRv5_coprecessing_rotations.py](../../../nrpy/infrastructures/BHaH/seobnr/SEOBNRv5_coprecessing_rotations.py) - `register_CFunction_SEOBNRv5_coprecessing_rotations`, generated observer projection
 - [SEOBNRv5_merger_ringdown.py](../../../nrpy/equations/seobnr/SEOBNRv5_merger_ringdown.py) - `SEOBNRv5_MergerRingdown_Quantities`, `chi_f_dot_L_f`, `omega_prec`, `alpha_merger_RD`
 - [SEOBNRv5_coprecessing_rotations_quantities.py](../../../nrpy/equations/seobnr/tests/SEOBNRv5_coprecessing_rotations_quantities.py) - `trusted_dict`
 - [SEOBNRv5_merger_ringdown.py](../../../nrpy/equations/seobnr/tests/SEOBNRv5_merger_ringdown.py) - `trusted_dict`

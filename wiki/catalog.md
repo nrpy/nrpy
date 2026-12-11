@@ -47,7 +47,7 @@ Search this table with `rg -n -i -F '<term>' wiki/catalog.md` when router titles
 | [Aligned-Spin Waveforms](equations/seobnr/aligned-spin-waveforms.md) | SEOBNRv5 factorized modes, radiation flux, strain, and NQC. | SEOBNRv5_aligned_spin_waveform_quantities, hlm, Omega_circ, vphi |
 | [BOB Waveforms](equations/seobnr/bob-waveforms.md) | Backwards-One-Body merger-ringdown strain, NQC, and BOBv2 modes. | BOB_aligned_spin_waveform_quantities, BOB_v2_waveform_quantities, QNM |
 | [SEOBNR Precessing Dynamics](equations/seobnr/precessing-dynamics.md) | Quasi-precessing SEOBNRv5 Hamiltonian and spin/orbital RHSs. | SEOBNRv5_quasi_precessing_spin_Hamiltonian, spin_evolution, ln_dot |
-| [SEOBNR Precessing Rotations And Ringdown](equations/seobnr/precessing-rotations-and-ringdown.md) | Co-precessing Euler/Wigner rotations, inertial polarizations, omega_prec. | SEOBNRv5_Coprecessing_Rotations, wigner_d_small, J_f |
+| [SEOBNR Precessing Rotations And Ringdown](equations/seobnr/precessing-rotations-and-ringdown.md) | Quaternion/Wigner rotations, signed modes, strain, omega_prec. | SEOBNRv5_Coprecessing_Rotations, wigner_D_quaternion, J_f |
 | [TOV Equations](equations/tov-equations.md) | Tolman-Oppenheimer-Volkoff stellar-equilibrium ODE RHSs. | TOV_Equations, r_Schw, rho_energy, dP_dr, dM_dr |
 | [Wave Equation](equations/wave-equation.md) | Cartesian/curvilinear scalar wave RHSs and analytic solutions. | WaveEquation_RHSs, WaveEquationCurvilinear_RHSs, initial data |
 | [Apparent Horizon Library](examples/apparent-horizon-library.md) | Standalone libBHaHAHA.a generator and horizon-enabled examples. | bhahaha.py, BHaHAHA_header.h, find_horizons, bah_find_horizon |

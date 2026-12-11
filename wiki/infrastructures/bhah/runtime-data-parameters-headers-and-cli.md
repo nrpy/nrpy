@@ -1,6 +1,6 @@
 # Runtime Data, Parameters, Headers, And CLI
 
-> BHaH route for generated runtime structs, parameter defaults, headers, parfiles, and command-line overrides. Status: confirmed.
+> BHaH generated runtime structs, parameter defaults, headers, parfiles, and command-line overrides. · Status: confirmed
 > Up: [BHaH](index.md)
 
 ## Summary
@@ -24,6 +24,13 @@ differencing is present, and appends grid macros plus `griddata_struct`. The
 struct split is controlled by each CodeParameter's `commondata` flag:
 non-`#define` parameters with `commondata=True` become members of
 `commondata_struct`; the rest become members of `params_struct`.
+
+Declarations supplied through `register_BHaH_defines` are emitted after the
+general definitions of `REAL` and `DOUBLE`, so registered value types can use
+`REAL` members. The [SEOBNR shared spin-state type](seobnr-bob-generated-library.md#shared-spin-state-sampler-and-cleanup)
+uses this registration path rather than the copied spline-container header.
+
+Evidence (descriptive behavior): `BHaH_defines_h.py::register_BHaH_defines`, `_register_general_defines`, `output_BHaH_defines_h`.
 
 `griddata_struct` always contains `REAL *xx[3]` and then collects registered
 per-grid declarations from `griddata_commondata`. The BHaH core registers
@@ -54,9 +61,24 @@ only CodeParameters that are both `commondata=True` and `add_to_parfile=True`.
 It builds a parameter descriptor table, strips comments and whitespace, accepts
 scalar values and array values of at most `MAX_ARRAY_SIZE` (currently 100),
 rejects oversized arrays before writing temporary storage, rejects duplicate
-definitions, warns on unrecognized parameters, and writes parsed values into
-`commondata`. The default parfile writer emits a project-named parfile, grouped
-by CodeParameter module, with only commondata parfile parameters.
+definitions, and writes recognized values into `commondata`. The default
+parfile writer emits a project-named parfile, grouped by CodeParameter module,
+with only commondata parfile parameters.
+
+`register_CFunction_cmdline_input_and_parfile_parser` defaults to
+`enable_strict_parfile=False`: an unrecognized parameter produces a warning and
+parsing continues. Opting into `enable_strict_parfile=True` instead emits
+`Error: Unrecognized parameter <name>.`, closes the parfile, and exits with
+`EXIT_FAILURE`. This generation option changes unknown-field handling; it does
+not require every registered field to appear in the file. The registration
+doctest compares default and strict OpenMP parser text through
+`validate_strings`; those comparisons alone do not execute the generated C.
+
+Evidence (descriptive behavior): `cmdline_input_and_parfiles.py::register_CFunction_cmdline_input_and_parfile_parser`, `_generate_c_body`; corroboration: `cmdline_input_and_parfiles_cmdline_input_and_parfile_parser__openmp__strict.c`.
+
+The [SEBOBv2 scalar/vector input lists](../../examples/waveform-jax-pn-generators.md#sebobv2-generation-and-runtime-inputs)
+select strict parsing; [Generated Project CI](../../validation/generated-project-ci.md#projected-attachment-references-and-strict-input-checks)
+defines their compiled rejection checks.
 
 Command-line steerable parameters are explicitly validated at generation time:
 duplicate names, unsupported names, and array parameters are rejected. For a
@@ -105,7 +127,8 @@ does not establish compiled-C oversized-array behavior.
 - [BHaH_defines_h.py](../../../nrpy/infrastructures/BHaH/BHaH_defines_h.py) - `output_BHaH_defines_h`, `register_BHaH_defines`, `parse_cparam_type`, `_register_param_structs`, `register_griddata_struct_and_return_griddata_struct_str`
 - [BHaH_device_defines_h.py](../../../nrpy/infrastructures/BHaH/BHaH_device_defines_h.py) - `CUDA_BHaH_device_defines_h`, `BHaH_CUDA_global_init_h`, `BHaH_CUDA_global_defines_h`, `output_device_headers`
 - [CodeParameters.py](../../../nrpy/infrastructures/BHaH/CodeParameters.py) - `register_CFunctions_params_commondata_struct_set_to_default`, `write_CodeParameters_h_files`
-- [cmdline_input_and_parfiles.py](../../../nrpy/infrastructures/BHaH/cmdline_input_and_parfiles.py) - `_C_PARSE_VALUE_FUNC`, `register_CFunction_cmdline_input_and_parfile_parser` and its `Doctests:`, `generate_default_parfile`
+- [cmdline_input_and_parfiles.py](../../../nrpy/infrastructures/BHaH/cmdline_input_and_parfiles.py) - `_C_PARSE_VALUE_FUNC`, `_generate_c_body`, `register_CFunction_cmdline_input_and_parfile_parser` and its `Doctests:`, `generate_default_parfile`
+- [strict OpenMP parser reference](../../../nrpy/infrastructures/BHaH/tests/cmdline_input_and_parfiles_cmdline_input_and_parfile_parser__openmp__strict.c) - `cmdline_input_and_parfile_parser` for `example_project` with `runtime_mode`
 - [generic.py](../../../nrpy/helpers/generic.py) - `clang_format`, `validate_strings`
 - [griddata_commondata.py](../../../nrpy/infrastructures/BHaH/griddata_commondata.py) - `GridCommonData`, `register_griddata_commondata`, `register_CFunction_griddata_free`, `register_CFunction_griddata_free__device`
 - [cuda_utilities.py](../../../nrpy/infrastructures/BHaH/parallelization/cuda_utilities.py) - `register_CFunctions_HostDevice__operations`, `register_CFunction_cpyHosttoDevice_commondata__constant`, `register_CFunction_cpyHosttoDevice_params__constant`, `register_CFunction_cpyHosttoDevice_bc_struct`, `register_CFunction_cpyDevicetoHost__grid`, `register_CFunction_cpyDevicetoHost__gf`, `register_CFunction_cpyHosttoDevice__gf`

@@ -66,7 +66,9 @@ Add an exact local path here only when no aggregate row above covers it.
 | `https://arxiv.org/pdf/gr-qc/9810065v1` | external-spec | Baumgarte and Shapiro, arXiv:gr-qc/9810065v1. | frozen | ingested | Zero-shift harmonic lapse relation, Eqs. (30)-(32). |
 | `https://arxiv.org/pdf/gr-qc/9902024v1` | external-spec | Baumgarte, Hughes, and Shapiro, arXiv:gr-qc/9902024v1. | frozen | ingested | Zero-shift harmonic slicing `partial_t(alpha)=partial_t(exp(6*phi))`. |
 | `https://arxiv.org/pdf/1712.07658v2` | external-spec | Ruchlin, Etienne, and Baumgarte, arXiv:1712.07658v2. | frozen | ingested | StaticTrumpet gauge pairing in Eqs. (65), (67), and (69). |
-| `https://arxiv.org/pdf/2303.18143v2` | external-spec | Khalil et al., arXiv:2303.18143v2. | frozen | ingested | Precessing spin-evolution Eqs. (65)-(66), (69), and (71)-(72). |
+| `https://arxiv.org/pdf/2303.18143v2` | external-spec | Khalil et al., arXiv:2303.18143v2. | frozen | ingested | EOB energy, tortoise momentum, in-plane potential, and PN mean-axis equations. |
+| `https://arxiv.org/src/2303.18143v2/anc/Hamiltonian.m` | external-spec | Versioned supplement to Khalil et al., arXiv:2303.18143v2. | frozen | ingested | ASSplane and circular orbit averaging in the black-hole specialization. |
+| `https://arxiv.org/src/2303.18143v2/anc/PNexp_EOMs.m` | external-spec | Versioned supplement to Khalil et al., arXiv:2303.18143v2. | frozen | ingested | PN spin, angular-momentum, direction, and chirp expressions. |
 | `https://github.com/zachetienne/nrpytutorial` | background | Historical NRPy+ tutorial notebooks (URL prefix). | living | partial | Computational-physics style, `HarmonicSlicing` name, and Step 2.b chain rule. |
 | `https://arxiv.org/abs/1605.01938` | background | HBR2016 final-spin paper landing page. | living | partial | Final-spin fit background. |
 | `https://arxiv.org/abs/1611.00332` | background | UIB2016 final-state paper landing page. | living | partial | Final-mass/spin fit background. |

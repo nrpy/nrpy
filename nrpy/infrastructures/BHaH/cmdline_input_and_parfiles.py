@@ -527,7 +527,10 @@ def _generate_c_preamble(
 
 
 def _generate_c_body(
-    project_name: str, cmdline_inputs: List[str], parameters_list: List[CParameter]
+    project_name: str,
+    cmdline_inputs: List[str],
+    parameters_list: List[CParameter],
+    enable_strict_parfile: bool,
 ) -> str:
     """
     Generate the main body of the C parser function by filling in a template.
@@ -535,6 +538,8 @@ def _generate_c_body(
     :param project_name: The name of the project.
     :param cmdline_inputs: A list of steerable command-line inputs.
     :param parameters_list: A list of CParameter objects.
+    :param enable_strict_parfile: If True, generate an error exit for unrecognized parameters;
+                                 otherwise, generate a warning and continue parsing.
     :return: A string containing the body of the main C parser function.
     """
     assignment_code = ""
@@ -679,9 +684,17 @@ def _generate_c_body(
 
         // Lookup the parameter descriptor.
         param_descriptor *param_desc = find_param_descriptor(param_name);
-        if (param_desc == NULL) {{
+        if (param_desc == NULL) {{"""
+    if enable_strict_parfile:
+        body += r"""
+          fprintf(stderr, "Error: Unrecognized parameter %s.\n", param_name);
+          fclose(file);
+          exit(EXIT_FAILURE);"""
+    else:
+        body += r"""
           fprintf(stderr, "Warning: Unrecognized parameter %s.\n", param_name);
-          continue; // Decide whether to exit or ignore
+          continue; // Decide whether to exit or ignore"""
+    body += rf"""
         }}
 
         // Check for duplicate parameter definitions.
@@ -739,6 +752,7 @@ def _generate_c_body(
 def register_CFunction_cmdline_input_and_parfile_parser(
     project_name: str,
     cmdline_inputs: Optional[List[str]] = None,
+    enable_strict_parfile: bool = False,
 ) -> None:
     """
     Register a C function to handle command-line input and parse parameter files for a given project.
@@ -753,6 +767,9 @@ def register_CFunction_cmdline_input_and_parfile_parser(
     :param project_name: Name of the project. Used for file naming and error messaging.
     :param cmdline_inputs: Optional list of command-line inputs that can be used to overwrite specific
                            parameters defined in the parameter file.
+    :param enable_strict_parfile: If True, report an unrecognized parameter as an error, close the
+                                 parameter file, and terminate with EXIT_FAILURE. If False (default),
+                                 warn about unrecognized parameters and continue parsing.
 
     Doctests:
     >>> from nrpy.helpers.generic import clang_format, validate_strings
@@ -770,6 +787,16 @@ def register_CFunction_cmdline_input_and_parfile_parser(
     >>> validate_strings(
     ...     clang_format(generated),
     ...     "cmdline_input_and_parfile_parser__openmp",
+    ...     file_ext="c",
+    ... )
+    >>> del cfc.CFunction_dict["cmdline_input_and_parfile_parser"]
+    >>> register_CFunction_cmdline_input_and_parfile_parser(
+    ...     "example_project", cmdline_inputs=["runtime_mode"], enable_strict_parfile=True
+    ... )
+    >>> generated = cfc.CFunction_dict["cmdline_input_and_parfile_parser"].full_function
+    >>> validate_strings(
+    ...     clang_format(generated),
+    ...     "cmdline_input_and_parfile_parser__openmp__strict",
     ...     file_ext="c",
     ... )
     >>> try:
@@ -811,7 +838,9 @@ def register_CFunction_cmdline_input_and_parfile_parser(
     )
 
     # Step 3: Generate the main C function body.
-    body = _generate_c_body(project_name, cmdline_inputs, parameters_list)
+    body = _generate_c_body(
+        project_name, cmdline_inputs, parameters_list, enable_strict_parfile
+    )
 
     # Step 4: Register the complete C function with NRPy.
     cfc.register_CFunction(

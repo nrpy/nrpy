@@ -10,12 +10,12 @@ standalone product only when all twelve conditions below hold. They include
 that the tested behavior is observable only at the generated program's process
 boundary, that no cheaper module-level check proves the same regression,
 same-change CI wiring, and `shell=False` subprocesses with timeouts and bounded
-output. Checked-in SEOB and Dendro application helpers under
+output. The legacy SEOB consistency scripts and Dendro application helper under
 `nrpy/examples/tests/` are audited below against these twelve conditions.
 
 Like [Code Test Policy](code-test-policy.md), these twelve conditions govern new
-generated-application tests prospectively; existing checked-in SEOB helpers
-predate several of the twelve requirements (`Status: provisional`).
+generated-application tests prospectively; `sebob_consistency_check.py` and
+`sebobv2_consistency_check.py` predate several requirements (`Status: provisional`).
 
 ## Detail
 
@@ -64,7 +64,8 @@ authorizes general pytest or unittest adoption in examples.
 
 ### Checked-In SEOB And Dendro Precedents
 
-The checked-in SEOB helpers are finite-input numerical-and-argument precedents:
+`sebob_consistency_check.py` and `sebobv2_consistency_check.py` are legacy
+finite-input numerical-and-argument precedents:
 they use deterministic samples, argument-vector subprocesses with checked
 failure, parsed stdout, and a numerical failure criterion, and the workflow
 invokes them explicitly. They lack explicit subprocess timeouts, bounded or
@@ -73,6 +74,10 @@ the current resource-limit policy; their CI jobs also lack `timeout-minutes`.
 None of those gaps may be copied.
 
 Evidence (descriptive behavior): `tests/sebob_consistency_check.py::run_sebob`, `process_input_set`; `tests/sebobv2_consistency_check.py::run_sebobv2`, `process_input_set`; `.github/workflows/main.yml::sebob-consistency-test` and `sebobv2-consistency-test`.
+
+That description applies specifically to those two consistency scripts. The
+projected-attachment, prescribed-frame, and PN-sampling checkers use the bounded
+execution and cleanup described in [Generated Project CI](generated-project-ci.md).
 
 The Dendro application helper passes argument vectors with `shell=False`,
 gives every generation, configure, build, run, and rejection subprocess an

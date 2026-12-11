@@ -1,5 +1,5 @@
 """
-Generate SEOBNRv5 quasi-precessing coefficients and QNM interpolation data.
+Generate SEBOBv2 coefficients, QNM data, and optional vector-spin inputs.
 
 Authors: Siddharth Mahesh
         sm0193 **at** mix **dot** wvu **dot** edu
@@ -19,19 +19,20 @@ import nrpy.params as par
 
 
 def register_CFunction_SEOBNRv5_quasi_precessing_spin_coefficients(
-    use_projected_attachment_default: bool,
+    enable_vector_spins: bool = True,
 ) -> Union[None, pcg.NRPyEnv_type]:
     """
-    Register the C function that initializes masses and quasi-precessing coefficients.
+    Register the C function that initializes SEBOBv2 masses and coefficients.
 
     The function derives individual masses and Hamiltonian coefficients from the
     mass ratio and scalar spin projections, initializes mode-specific QNM data,
-    and exposes spin-evolution storage used by the quasi-precessing pipeline.
+    and optionally registers the vector inputs and frequency interval used by
+    the separate PN spin evolution. Scalar projections are internal quantities
+    in the vector-input configuration.
     It calls ``SEOBNRv5_evaluate_l2m2_qnm``; composition roots must register that
     helper before code generation.
 
-    :param use_projected_attachment_default: Default runtime selection for
-        projected-spin attachment instead of the aligned-spin fallback.
+    :param enable_vector_spins: Register vector-spin inputs instead of scalar-spin inputs.
     :return: None if in registration phase, else the updated NRPy environment.
     """
     if pcg.pcg_registration_phase():
@@ -90,12 +91,9 @@ def register_CFunction_SEOBNRv5_quasi_precessing_spin_coefficients(
         "b_2_NQC",
         "r_stop",
         "r_ISCO",
-        "J_f_x",
-        "J_f_y",
-        "J_f_z",
-        "omega_spin_min",
-        "omega_spin_max",
     ]
+    if enable_vector_spins:
+        base_param_names += ["omega_spin_min", "omega_spin_max"]
     qnm_param_names = [
         "omega_qnm_l2m2",
         "tau_qnm_l2m2",
@@ -117,78 +115,9 @@ def register_CFunction_SEOBNRv5_quasi_precessing_spin_coefficients(
         "REAL",
         __name__,
         all_param_names,
-        [
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            1.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-        ],
+        [0.0] * len(all_param_names),
         commondata=True,
         add_to_parfile=False,
-    )
-
-    # Central registration for the requested mode. The SEBOBv2 main generator
-    # and register_Cfunction_SEOBNRv5_aligned_spin_special_amplitude_coefficients()
-    # depend on this function having been called.
-    par.register_CodeParameters(
-        "bool",
-        __name__,
-        ["use_projected_attachment"],
-        [use_projected_attachment_default],
-        commondata=True,
-        add_to_parfile=True,
-        descriptions=[
-            "Use projected-spin attachment instead of the aligned-spin fallback."
-        ],
-    )
-
-    # Central registration for the shared projected-attachment state. Downstream
-    # register_Cfunction_SEOBNRv5_aligned_spin_special_amplitude_coefficients()
-    # and register_CFunction_SEBOBv2_NQC_corrections() depend on this function
-    # having been called.
-    par.register_CodeParameters(
-        "bool",
-        __name__,
-        ["projected_attachment_active"],
-        [False],
-        commondata=True,
-        add_to_parfile=False,
-        add_to_set_CodeParameters_h=False,
     )
 
     par.register_CodeParameters(
@@ -198,9 +127,6 @@ def register_CFunction_SEOBNRv5_quasi_precessing_spin_coefficients(
             "dynamics_low",
             "dynamics_fine",
             "dynamics_raw",
-            "alpha_JP",
-            "beta_JP",
-            "gamma_JP",
         ],
         commondata=True,
         add_to_parfile=False,
@@ -272,30 +198,43 @@ def register_CFunction_SEOBNRv5_quasi_precessing_spin_coefficients(
     par.register_CodeParameters(
         "REAL",
         __name__,
+        ["chi1", "chi2"],
+        [0.4, -0.3],
+        commondata=True,
+        add_to_parfile=not enable_vector_spins,
+        descriptions=[
+            "Dimensionless aligned spin of body 1.",
+            "Dimensionless aligned spin of body 2.",
+        ],
+    )
+    if enable_vector_spins:
+        par.register_CodeParameters(
+            "REAL",
+            __name__,
+            ["chi1_x", "chi1_y", "chi1_z", "chi2_x", "chi2_y", "chi2_z"],
+            [0.0, 0.1, 0.4, 0.0, -0.2, -0.3],
+            commondata=True,
+            add_to_parfile=True,
+            descriptions=[
+                "Dimensionless spin x-component of body 1 at initial_omega.",
+                "Dimensionless spin y-component of body 1 at initial_omega.",
+                "Dimensionless spin z-component of body 1; sets the initial aligned projection.",
+                "Dimensionless spin x-component of body 2 at initial_omega.",
+                "Dimensionless spin y-component of body 2 at initial_omega.",
+                "Dimensionless spin z-component of body 2; sets the initial aligned projection.",
+            ],
+        )
+    par.register_CodeParameters(
+        "REAL",
+        __name__,
         [
             "mass_ratio",
-            "chi1",
-            "chi2",
-            "chi1_x",
-            "chi1_y",
-            "chi1_z",
-            "chi2_x",
-            "chi2_y",
-            "chi2_z",
             "initial_omega",
             "total_mass",
             "dt",
         ],
         [
             1,
-            0.4,
-            -0.3,
-            0.0,
-            0.1,
-            0.4,
-            0.0,
-            -0.2,
-            -0.3,
             0.01118,
             50,
             2.4627455127717882e-05,
@@ -304,14 +243,6 @@ def register_CFunction_SEOBNRv5_quasi_precessing_spin_coefficients(
         add_to_parfile=True,
         descriptions=[
             "Mass ratio convention is m_greater/m_lesser.",
-            "Aligned-spin projection for body 1; ignored when projected attachment is enabled.",
-            "Aligned-spin projection for body 2; ignored when projected attachment is enabled.",
-            "Dimensionless precessing spin x-component for body 1.",
-            "Dimensionless precessing spin y-component for body 1.",
-            "Dimensionless precessing spin z-component for body 1; authoritative for projected attachment.",
-            "Dimensionless precessing spin x-component for body 2.",
-            "Dimensionless precessing spin y-component for body 2.",
-            "Dimensionless precessing spin z-component for body 2; authoritative for projected attachment.",
             "Initial dimensionless orbital frequency; default chosen for r ~ 20M.",
             "Total mass in solar masses.",
             "Output timestep in seconds.",
