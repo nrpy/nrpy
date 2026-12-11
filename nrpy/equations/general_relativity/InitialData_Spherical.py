@@ -8,9 +8,10 @@ Author: Zachariah B. Etienne
         zachetie **at** gmail **dot* com
 """
 
-from typing import List, Tuple, cast
+from typing import List, Optional, Tuple, cast
 
 import sympy as sp
+from typing_extensions import Literal
 
 # NRPy: This module depends on the parameter EvolvedConformalFactor_cf,
 #        which is defined in BSSN.BSSN_quantities
@@ -54,6 +55,19 @@ class InitialData_Spherical:
                 self.betaU,
                 self.BU,
             ) = self.OffsetKerrSchild()
+        elif IDtype in ("TeukolskyWave", "TeukolskyWave21", "TeukolskyWave22"):
+            # Teukolsky waves are defined in the alpha=1, beta^i=0 gauge; overriding it is an error.
+            if override_gauge_with_standard:
+                raise ValueError(f"{IDtype} requires alpha=1 and betaU=0")
+            ID_defines_gauge_quantities = True
+            mode = 20 if IDtype == "TeukolskyWave" else int(IDtype[-2:])
+            (
+                self.gammaDD,
+                self.KDD,
+                self.alpha,
+                self.betaU,
+                self.BU,
+            ) = self.TeukolskyWave(mode=mode)
         else:
             raise ValueError(f"IDtype = {IDtype} is not supported.")
 
@@ -307,12 +321,261 @@ class InitialData_Spherical:
 
     # fmt: on
 
+    def TeukolskyWave(
+        self,
+        branch: Literal["outgoing", "ingoing", "regular"] = "regular",
+        mode: int = 20,
+    ) -> Tuple[
+        List[List[sp.Expr]], List[List[sp.Expr]], sp.Expr, List[sp.Expr], List[sp.Expr]
+    ]:
+        """
+        Set ADM quantities for a linearized (l=2) Teukolsky wave in flat space, Teukolsky (1982) https://doi.org/10.1103/PhysRevD.26.745.
+        Explicit formulas follow Rinne (2009) https://arxiv.org/pdf/0809.1761.pdf, with pulse F(q) = q exp(-lambda q^2).
+
+        Conventions: gamma_{ij} = eta_{ij} + h_{ij}, where eta_{ij} = diag(1, r^2, r^2 sin^2 theta) is the flat
+        spherical metric, with both indices down in (r, theta, phi) order. K_{ij} = -1/2 partial_t gamma_{ij} in the
+        gauge alpha = 1, beta^i = 0, B^i = 0. Angular functions are Rinne's unnormalized real functions (cosine
+        branch for m > 0). The outgoing wave depends on u = t - r, the ingoing wave on v = t + r.
+
+        Note: near r = 0 the regular branch stays finite only through cancellation between large terms, so
+        evaluating these expressions at very small r loses floating-point precision. A grid kernel that samples
+        r -> 0 needs a series expansion there.
+
+        :param branch: Wave branch: "outgoing", "ingoing", or "regular" (outgoing + ingoing; regular at the origin).
+        :param mode: Teukolsky-wave mode: 20 for even-parity (2,0), 21 for odd-parity (2,1), or 22 for even-parity (2,2).
+        :return: A tuple containing the 3-metric (gammaDD), the extrinsic curvature (KDD), the lapse function (alpha), the shift vector (betaU), and its time derivative (BU).
+        :raises ValueError: If the requested mode or branch is unsupported.
+        """
+        if mode not in (20, 21, 22):
+            raise ValueError("TeukolskyWave mode must be 20, 21 or 22")
+        if branch not in ("outgoing", "ingoing", "regular"):
+            raise ValueError("branch must be 'outgoing', 'ingoing', or 'regular'")
+
+        Amp, lam, t0 = par.register_CodeParameters(
+            "REAL",
+            __name__,
+            ["TW_Amp", "TW_lambda", "TW_t0"],
+            [1.0e-6, 1.0, 0.0],
+            commondata=True,
+        )
+        r = self.r
+        th = self.th
+        ph = self.ph
+
+        # Step 1: Set the pulse derivatives F^(n)(q) = P_n(q) exp(-lambda q^2) for the pulse
+        #         F(q) = q exp(-lambda q^2), with P_0 = q and P_{n+1} = dP_n/dq - 2 lambda q P_n.
+        #         Build the polynomials once (lowest power first) in a dummy variable, then
+        #         evaluate them at any argument q. The outgoing wave uses q = u = t - rr and the
+        #         ingoing wave q = v = t + rr; t stays symbolic until Step 4.
+        t = sp.symbols("t", real=True)
+        q_dummy = sp.Symbol("q_dummy", real=True)
+        P_coeffs = [[sp.sympify(0), sp.sympify(1)]]
+        for _ in range(5):
+            P_n = sum(coeff * q_dummy**k for k, coeff in enumerate(P_coeffs[-1]))
+            P_next = sp.expand(sp.diff(P_n, q_dummy) - 2 * lam * q_dummy * P_n)
+            P_coeffs.append(sp.Poly(P_next, q_dummy).all_coeffs()[::-1])
+
+        def pulse_deriv(q: sp.Expr, n: int) -> sp.Expr:
+            P_n_at_q = sum(coeff * q**k for k, coeff in enumerate(P_coeffs[n]))
+            return P_n_at_q * sp.exp(-lam * q**2)
+
+        # Step 2: Set the radial coefficients: A, B, C (even parity; modes 20, 22) and
+        #         K_rad, L_rad (odd parity; mode 21; not the extrinsic curvature K_{ij}),
+        #         as functions of the radius rr at which they are evaluated. The ingoing
+        #         coefficients equal the outgoing ones with rr -> -rr (F evaluated at t + rr),
+        #         times -1 for the odd K_rad and L_rad.
+        def radial(F: List[sp.Expr], rr: sp.Expr) -> List[sp.Expr]:
+            return [
+                24 * Amp * (F[2] / rr**3 + 3 * F[1] / rr**4 + 3 * F[0] / rr**5),
+                -4
+                * Amp
+                * (
+                    F[3] / rr**2
+                    + 3 * F[2] / rr**3
+                    + 6 * F[1] / rr**4
+                    + 6 * F[0] / rr**5
+                ),
+                2
+                * Amp
+                * (
+                    F[4] / rr
+                    + 2 * F[3] / rr**2
+                    + 3 * F[2] / rr**3
+                    + 3 * F[1] / rr**4
+                    + 3 * F[0] / rr**5
+                ),
+                -4 * Amp * (F[2] / rr**2 + 3 * F[1] / rr**3 + 3 * F[0] / rr**4),
+                2
+                * Amp
+                * (F[3] / rr + 2 * F[2] / rr**2 + 3 * F[1] / rr**3 + 3 * F[0] / rr**4),
+            ]
+
+        in_sign = [1, 1, 1, -1, -1]
+
+        def outgoing(rr: sp.Expr) -> List[sp.Expr]:
+            return radial([pulse_deriv(t - rr, n) for n in range(5)], rr)
+
+        def ingoing(rr: sp.Expr) -> List[sp.Expr]:
+            F_in = [pulse_deriv(t + rr, n) for n in range(5)]
+            return [sign * coeff for sign, coeff in zip(in_sign, radial(F_in, -rr))]
+
+        # Step 2.a: The regular wave is outgoing + ingoing. In this closed form its
+        #           1/rr^5 ... 1/rr terms cancel, so it loses all floating-point precision
+        #           as rr -> 0 (and is 0/0 at rr = 0).
+        def closed_regular(rr: sp.Expr) -> List[sp.Expr]:
+            return [o + i for o, i in zip(outgoing(rr), ingoing(rr))]
+
+        # Step 2.b: Near the origin use the equivalent integral form, which has no
+        #           cancellation and no large powers (it follows from Taylor-expanding F):
+        #             A = -3 Amp int_{-1}^{1} (1 - z^2)^2 F^(5)(t + rr z) dz,
+        #             B = -Amp int (1 - z^2)(1 + z^2) F^(5)(t + rr z) dz,
+        #             C = -Amp/4 int (1 + 6 z^2 + z^4) F^(5)(t + rr z) dz,
+        #             K_rad = 2 Amp int z (1 - z^2) F^(4)(t + rr z) dz,
+        #             L_rad = Amp int z (1 + z^2) F^(4)(t + rr z) dz.
+        #           Evaluate it with n_GL-point Gauss-Legendre quadrature, whose error for
+        #           sqrt(lambda) rr <= 1/2 is below 1e-24 relative. Only the parity sector
+        #           this mode uses is computed: A, B, C for modes 20 and 22; K_rad, L_rad for 21.
+        n_GL = 16
+        z = sp.Symbol("z", real=True)
+        z_pos = [
+            root for root in sp.Poly(sp.legendre(n_GL, z), z).nroots(n=50) if root > 0
+        ]
+        nodes = [-root for root in z_pos] + z_pos
+        weights = [
+            2 * (1 - zi**2) / (n_GL * sp.legendre(n_GL - 1, zi)) ** 2 for zi in nodes
+        ]
+        kernels = [
+            (lambda x: -3 * (1 - x**2) ** 2, 5),
+            (lambda x: -(1 - x**2) * (1 + x**2), 5),
+            (lambda x: -(1 + 6 * x**2 + x**4) / 4, 5),
+            (lambda x: 2 * x * (1 - x**2), 4),
+            (lambda x: x * (1 + x**2), 4),
+        ]
+        needed = [3, 4] if mode == 21 else [0, 1, 2]
+
+        def near_origin(rr: sp.Expr, rr_ref: Optional[sp.Expr] = None) -> List[sp.Expr]:
+            # Quadrature sum of the integrand at rr or, if rr_ref is given, of
+            # [integrand at rr] - [integrand at rr_ref], paired node by node, so that the
+            # difference is exactly zero in floating point wherever rr equals rr_ref.
+            def integrand(zi: sp.Expr, order: int) -> sp.Expr:
+                at_rr = pulse_deriv(t + rr * zi, order)
+                if rr_ref is None:
+                    return at_rr
+                return at_rr - pulse_deriv(t + rr_ref * zi, order)
+
+            return [
+                (
+                    sum(
+                        Amp * wi * kernel(zi) * integrand(zi, order)
+                        for wi, zi in zip(weights, nodes)
+                    )
+                    if k in needed
+                    else sp.sympify(0)
+                )
+                for k, (kernel, order) in enumerate(kernels)
+            ]
+
+        # Step 2.c: Select the branch. The regular branch uses near_origin (S) for
+        #           r < r_s = 1/(2 sqrt(lambda)) and closed_regular (C) elsewhere, combined
+        #           without branches or division, with r_lo = min(r, r_s), r_hi = max(r, r_s)
+        #           and x = r_lo/r_s:
+        #             C(r_hi) + [S(r_lo) - S(r_s)] + [S(r_s) - C(r_s)] (1 - x^2).
+        #           For r < r_s this is S(r) + [C(r_s) - S(r_s)] x^2: the near-origin form plus
+        #           a matching term at the quadrature-error level that vanishes as r -> 0.
+        #           For r >= r_s, sp.Min/sp.Max (C fmin/fmax) clamp exactly, so x = 1 and the
+        #           paired S(r_lo) - S(r_s) is exactly zero in floating point, and the result
+        #           is exactly C(r): nothing from the near-origin form leaks outward.
+        if branch == "outgoing":
+            coeffs = outgoing(r)
+        elif branch == "ingoing":
+            coeffs = ingoing(r)
+        else:
+            # Clamp in the dimensionless radius sqrt(lambda) r, where the clamp value 1/2
+            # is exact in binary, so x_lo is exactly 1/2 wherever r >= r_s.
+            r_s = 1 / (2 * sp.sqrt(lam))
+            x_lo = sp.Min(sp.sqrt(lam) * r, sp.Rational(1, 2))
+            # x_ref = max(x_lo, 1/2) equals 1/2 everywhere, but is built from x_lo (with sp.Abs,
+            # so SymPy does not simplify it to 1/2) so that wherever r >= r_s it is bit-for-bit
+            # the same value as x_lo; then S(r_lo) - S(r_ref) cancels exactly.
+            x_ref = (x_lo + sp.Rational(1, 2) + sp.Abs(x_lo - sp.Rational(1, 2))) / 2
+            coeffs = [
+                C_hi + S_diff + (S_s - C_s) * (1 - 4 * x_lo**2)
+                for C_hi, S_diff, S_s, C_s in zip(
+                    closed_regular(sp.Max(r, r_s)),
+                    near_origin(x_lo / sp.sqrt(lam), x_ref / sp.sqrt(lam)),
+                    near_origin(r_s),
+                    closed_regular(r_s),
+                )
+            ]
+        coeffs = [c if k in needed else sp.sympify(0) for k, c in enumerate(coeffs)]
+        A, B, C, K_rad, L_rad = coeffs
+
+        # Step 3: Set the metric perturbation h_{ij} for this mode from the radial
+        #         coefficients, then the 3-metric gamma_{ij} = eta_{ij} + h_{ij},
+        #         where eta_{ij} = diag(1, r^2, r^2 sin^2 theta).
+        s = sp.sin(th)
+        c = sp.cos(th)
+
+        def perturbation(
+            A: sp.Expr, B: sp.Expr, C: sp.Expr, K_rad: sp.Expr, L_rad: sp.Expr
+        ) -> List[List[sp.Expr]]:
+            hDD = ixp.zerorank2()
+            if mode == 20:
+                # Step 3.a: Mode 20, even parity, axisymmetric: Y = 3 cos^2 theta - 1
+                Y = 3 * c**2 - 1
+                hDD[0][0] = A * Y
+                hDD[0][1] = hDD[1][0] = -6 * r * B * s * c
+                hDD[1][1] = r**2 * (-A * Y / 2 + 3 * C * s**2)
+                hDD[2][2] = r**2 * s**2 * (-A * Y / 2 - 3 * C * s**2)
+            elif mode == 22:
+                # Step 3.b: Mode 22, even parity: P = cos(2 phi), Q = sin(2 phi)
+                P = sp.cos(2 * ph)
+                Q = sp.sin(2 * ph)
+                hDD[0][0] = A * s**2 * P
+                hDD[0][1] = hDD[1][0] = 2 * r * B * s * c * P
+                hDD[0][2] = hDD[2][0] = -2 * r * B * s**2 * Q
+                hDD[1][1] = r**2 * (-A * s**2 * P / 2 + C * (1 + c**2) * P)
+                hDD[1][2] = hDD[2][1] = -2 * r**2 * C * s * c * Q
+                hDD[2][2] = r**2 * s**2 * (-A * s**2 * P / 2 - C * (1 + c**2) * P)
+            else:
+                # Step 3.c: Mode 21, odd parity
+                hDD[0][1] = hDD[1][0] = r * K_rad * c * sp.sin(ph)
+                hDD[0][2] = hDD[2][0] = r * s * K_rad * (c**2 - s**2) * sp.cos(ph)
+                hDD[1][1] = -(r**2) * L_rad * s * sp.sin(ph)
+                hDD[1][2] = hDD[2][1] = -(r**2) * L_rad * s**2 * c * sp.cos(ph)
+                hDD[2][2] = r**2 * s**2 * L_rad * s * sp.sin(ph)
+            return hDD
+
+        flatDD = ixp.zerorank2()
+        flatDD[0][0] = sp.sympify(1)
+        flatDD[1][1] = r**2
+        flatDD[2][2] = r**2 * s**2
+        coeffs = [A, B, C, K_rad, L_rad]
+        hDD = perturbation(*coeffs)
+
+        # Step 4: Set the extrinsic curvature K_{ij} = -1/2 partial_t gamma_{ij}
+        #         (alpha = 1, beta^i = 0). Only the radial coefficients depend on t, so
+        #         K_{ij} = -1/2 h_{ij}(d coeffs/dt). Then evaluate both on the slice t = t0.
+        hDD_dot = perturbation(*[sp.diff(coeff, t) for coeff in coeffs])
+        gammaDD = [
+            [(flatDD[i][j] + hDD[i][j]).subs(t, t0) for j in range(3)] for i in range(3)
+        ]
+        KDD = [[(-hDD_dot[i][j] / 2).subs(t, t0) for j in range(3)] for i in range(3)]
+
+        # Step 5: Set the gauge: unit lapse, zero shift, zero shift time derivative.
+        alpha = sp.sympify(1)
+        betaU = ixp.zerorank1()
+        BU = ixp.zerorank1()
+
+        return gammaDD, KDD, alpha, betaU, BU
+
 
 if __name__ == "__main__":
     import doctest
     import os
     import sys
 
+    import nrpy.reference_metric as refmetric
     import nrpy.validate_expressions.validate_expressions as ve
 
     results = doctest.testmod()
@@ -326,6 +589,9 @@ if __name__ == "__main__":
         "UIUCBlackHole",
         "StaticTrumpet",
         "OffsetKerrSchild",
+        "TeukolskyWave",
+        "TeukolskyWave21",
+        "TeukolskyWave22",
     ]:
         ID = InitialData_Spherical(ID_type)
         results_dict = ve.process_dictionary_of_expressions(
@@ -339,3 +605,184 @@ if __name__ == "__main__":
             f"{os.path.splitext(os.path.basename(__file__))[0]}_{ID_type}",
             results_dict,
         )
+
+    # Step 1: Validate the Teukolsky-wave data with a closed-form spot check and analytic identities.
+    TW = InitialData_Spherical("TeukolskyWave")
+    xx = [TW.r, TW.th, TW.ph]
+    TW_Amp, TW_lambda, TW_t0 = sp.symbols("TW_Amp TW_lambda TW_t0", real=True)
+    etaDD = ixp.zerorank2()
+    etaDD[0][0] = sp.sympify(1)
+    etaDD[1][1] = xx[0] ** 2
+    etaDD[2][2] = xx[0] ** 2 * sp.sin(xx[1]) ** 2
+
+    # Step 1.a: Closed-form spot check of the outgoing mode-20 formulas at u = t0 - r = 0
+    #           (t0 = r = 1, theta = pi/4, phi = pi/6, lambda = 1, Amp = 10^-6), compared
+    #           exactly. At u = 0 the pulse derivatives are F = F'' = F'''' = 0, F' = 1,
+    #           F''' = -6 lambda, F''''' = 60 lambda^2, so A = 72 Amp, B = 0, C = -18 Amp,
+    #           dA/dt = -72 Amp, dB/dt = 48 Amp, dC/dt = 90 Amp. This is a hand
+    #           evaluation of the same formulas, not an independent benchmark.
+    point = {
+        xx[0]: 1,
+        xx[1]: sp.pi / 4,
+        xx[2]: sp.pi / 6,
+        TW_lambda: 1,
+        TW_t0: 1,
+        TW_Amp: sp.Rational(1, 10**6),
+    }
+    gammaDD_bench = ixp.zerorank2()
+    gammaDD_bench[0][0] = sp.Rational(250009, 250000)
+    gammaDD_bench[1][1] = sp.Rational(199991, 200000)
+    gammaDD_bench[2][2] = sp.Rational(1000009, 2000000)
+    KDD_bench = ixp.zerorank2()
+    KDD_bench[0][0] = sp.Rational(18, 10**6)
+    KDD_bench[0][1] = KDD_bench[1][0] = sp.Rational(72, 10**6)
+    KDD_bench[1][1] = sp.Rational(-765, 10**7)
+    KDD_bench[2][2] = sp.Rational(2925, 10**8)
+    gammaDD_out, KDD_out = TW.TeukolskyWave(branch="outgoing", mode=20)[:2]
+    for i in range(3):
+        for j in range(3):
+            assert sp.simplify(gammaDD_out[i][j].subs(point) - gammaDD_bench[i][j]) == 0
+            assert sp.simplify(KDD_out[i][j].subs(point) - KDD_bench[i][j]) == 0
+
+    # Step 1.b: Structural checks for each mode, evaluated with the same fixed numerical
+    #           inputs as the trusted results (randomly sampled inputs can lose too much
+    #           precision to the closed form's 1/r^5 terms). These inputs fall in the
+    #           near-origin series region, so the checks run on both the returned regular
+    #           branch and its closed form, outgoing + ingoing. With
+    #           h_{ij} = gamma_{ij} - eta_{ij} and the parity matrix P = diag(1, -1, 1):
+    #           symmetry, zero amplitude and amplitude linearity,
+    #           K_{ij}(t0 = 0) = 0 (time-symmetric slice), trace-free eta^{ij} h_{ij} = 0,
+    #           and the mode's angular symmetry: mode 20 independent of phi; mode 22
+    #           unchanged under phi -> phi + pi and odd under phi -> phi + pi/2; tensor parity
+    #           P h(r, pi - theta, phi + pi) P = +h (modes 20, 22) or -h (mode 21).
+    rfm = refmetric.reference_metric["Spherical"]
+    rfm_xx_to_xx = dict(zip(rfm.xx, xx))
+    GammaUDD = [
+        [
+            [rfm.GammahatUDD[i][j][k].subs(rfm_xx_to_xx) for k in range(3)]
+            for j in range(3)
+        ]
+        for i in range(3)
+    ]
+
+    parity = [1, -1, 1]
+    flip = {xx[1]: sp.pi - xx[1], xx[2]: xx[2] + sp.pi}
+    for mode_TW in (20, 21, 22):
+        gammaDD_reg, KDD_reg, alpha_TW, betaU_TW, BU_TW = TW.TeukolskyWave(mode=mode_TW)
+        assert alpha_TW == 1 and betaU_TW == [0, 0, 0] and BU_TW == [0, 0, 0]
+        gammaDD_out, KDD_out = TW.TeukolskyWave(branch="outgoing", mode=mode_TW)[:2]
+        gammaDD_in, KDD_in = TW.TeukolskyWave(branch="ingoing", mode=mode_TW)[:2]
+        hDD_reg = [
+            [gammaDD_reg[i][j] - etaDD[i][j] for j in range(3)] for i in range(3)
+        ]
+        hDD_closed = [
+            [gammaDD_out[i][j] + gammaDD_in[i][j] - 2 * etaDD[i][j] for j in range(3)]
+            for i in range(3)
+        ]
+        KDD_closed = [
+            [KDD_out[i][j] + KDD_in[i][j] for j in range(3)] for i in range(3)
+        ]
+        parity_sign = -1 if mode_TW == 21 else 1
+        for hDD_chk, KDD_chk in ((hDD_reg, KDD_reg), (hDD_closed, KDD_closed)):
+            trace_h: sp.Expr = sp.sympify(0)
+            for i in range(3):
+                trace_h += hDD_chk[i][i] / etaDD[i][i]
+                for j in range(i, 3):
+                    assert ve.check_zero(
+                        hDD_chk[i][j] - hDD_chk[j][i], fixed_mpfs_for_free_symbols=True
+                    )
+                    assert ve.check_zero(
+                        KDD_chk[i][j] - KDD_chk[j][i], fixed_mpfs_for_free_symbols=True
+                    )
+                    assert ve.check_zero(
+                        KDD_chk[i][j].subs(TW_t0, 0), fixed_mpfs_for_free_symbols=True
+                    )
+                    for expr in (hDD_chk[i][j], KDD_chk[i][j]):
+                        assert ve.check_zero(
+                            expr.subs(TW_Amp, 0), fixed_mpfs_for_free_symbols=True
+                        )
+                        assert ve.check_zero(
+                            expr.subs(TW_Amp, 2 * TW_Amp) - 2 * expr,
+                            fixed_mpfs_for_free_symbols=True,
+                        )
+                        assert ve.check_zero(
+                            parity[i] * parity[j] * expr.subs(flip, simultaneous=True)
+                            - parity_sign * expr,
+                            fixed_mpfs_for_free_symbols=True,
+                        )
+                        if mode_TW == 20:
+                            assert ve.check_zero(
+                                sp.diff(expr, xx[2]), fixed_mpfs_for_free_symbols=True
+                            )
+                        if mode_TW == 22:
+                            assert ve.check_zero(
+                                expr.subs(xx[2], xx[2] + sp.pi) - expr,
+                                fixed_mpfs_for_free_symbols=True,
+                            )
+                            assert ve.check_zero(
+                                expr.subs(xx[2], xx[2] + sp.pi / 2) + expr,
+                                fixed_mpfs_for_free_symbols=True,
+                            )
+            assert ve.check_zero(trace_h, fixed_mpfs_for_free_symbols=True)
+        # Step 1.c: Check that the outgoing and ingoing h_{ij} (whose sum is the closed
+        #           form of the regular branch) are each divergence-free,
+        #           eta^{jj} D_j h_{ij} = 0, where
+        #           D_j h_{ij} = h_{ij,j} - Gamma^l_{ji} h_{lj} - Gamma^l_{jj} h_{il}.
+        for gammaDD_branch in (gammaDD_out, gammaDD_in):
+            for i in range(3):
+                div_hD: sp.Expr = sp.sympify(0)
+                for j in range(3):
+                    hDD_covdD = sp.diff(gammaDD_branch[i][j] - etaDD[i][j], xx[j])
+                    for l in range(3):
+                        hDD_covdD -= GammaUDD[l][j][i] * (
+                            gammaDD_branch[l][j] - etaDD[l][j]
+                        ) + GammaUDD[l][j][j] * (gammaDD_branch[i][l] - etaDD[i][l])
+                    div_hD += hDD_covdD / etaDD[j][j]
+                assert ve.check_zero(div_hD, fixed_mpfs_for_free_symbols=True)
+        # Step 1.d: Check the regular branch against its closed form. Outside the switch
+        #           radius r_s = 1/(2 sqrt(lambda)) (here r = 2) they agree exactly. At r = 0
+        #           every component is finite. Just inside the switch (r = 0.49,
+        #           lambda = 1, t0 = 0.3), where the series truncation error is largest, they
+        #           agree to 1e-13 (components are O(1) to O(100) for Amp = lambda = 1),
+        #           evaluated with 50 digits.
+        angles_amp_lambda_t0 = {
+            xx[1]: sp.Rational(7, 10),
+            xx[2]: sp.Rational(11, 10),
+            TW_Amp: 1,
+            TW_lambda: 1,
+            TW_t0: sp.Rational(3, 10),
+        }
+        for i in range(3):
+            for j in range(i, 3):
+                for reg_ij, closed_ij in (
+                    (hDD_reg[i][j], hDD_closed[i][j]),
+                    (KDD_reg[i][j], KDD_closed[i][j]),
+                ):
+                    assert ve.check_zero(
+                        (reg_ij - closed_ij).subs(xx[0], 2),
+                        fixed_mpfs_for_free_symbols=True,
+                    )
+                    origin_value = sp.N(
+                        reg_ij.subs(angles_amp_lambda_t0).subs(xx[0], 0), 50
+                    )
+                    assert origin_value.is_finite
+                    near_switch_diff = sp.N(
+                        (reg_ij - closed_ij)
+                        .subs(angles_amp_lambda_t0)
+                        .subs(xx[0], sp.Rational(49, 100)),
+                        50,
+                    )
+                    assert abs(near_switch_diff) < 1e-13
+
+    # Step 2: Check that the standard-gauge override is rejected for every mode.
+    for ID_type in ["TeukolskyWave", "TeukolskyWave21", "TeukolskyWave22"]:
+        try:
+            InitialData_Spherical(ID_type, override_gauge_with_standard=True)
+        except ValueError as exc:
+            assert f"{ID_type} requires alpha=1 and betaU=0" in str(exc)
+        else:
+            raise AssertionError(f"{ID_type} must reject the standard-gauge override.")
+
+    print(
+        "*** PASS *** TeukolskyWave spot check, analytic identities, and origin series validated."
+    )
