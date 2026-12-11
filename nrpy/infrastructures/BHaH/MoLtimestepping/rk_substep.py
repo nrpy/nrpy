@@ -329,10 +329,19 @@ def single_RK_substep_input_symbolic(
 #ifdef __CUDACC__
 CUDA_ONE_THREAD(gpu_grid) {{
 #endif
-commondata->time = time_start + {substep_time_offset_str} * commondata->dt;
+""" if parallelization == "hybrid" else ""
+    )
+    body += (
+        f"""
+commondata->time = time_start + {substep_time_offset_str} * commondata->dt;\n"""
+    )
+    body += (
+f"""
 #ifdef __CUDACC__
 }} END_CUDA_ONE_THREAD;
-#endif"""
+gpu_grid.sync();
+#endif
+""" if parallelization == "hybrid" else ""
     )
     body += (
         "cpyHosttoDevice_params__constant(&griddata[grid].params, griddata[grid].params.grid_idx % NUM_STREAMS);\n"

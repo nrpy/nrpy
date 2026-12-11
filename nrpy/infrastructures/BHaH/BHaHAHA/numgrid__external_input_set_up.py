@@ -385,7 +385,12 @@ This function performs the following steps:
     params = "commondata_struct *restrict commondata, const int n_resolutions, const int *restrict Ntheta, const int *restrict Nphi"
     body = r"""
   // Step 1: Unpack input parameters from the common data structure.
+#ifdef __CUDACC__
+  bhahaha_params_and_data_struct *restrict bhahaha_params_and_data = (bhahaha_params_and_data_struct*)malloc(sizeof(bhahaha_params_and_data_struct));
+  BHAH_COPY_FROM_DEVICE(bhahaha_params_and_data, commondata->bhahaha_params_and_data, sizeof(bhahaha_params_and_data_struct));
+#else
   const bhahaha_params_and_data_struct *restrict bhahaha_params_and_data = commondata->bhahaha_params_and_data;
+#endif
 
   // Calculate the number of interior (non-ghost) radial points by subtracting ghost zones.
   // Nr from external includes r ~ r_max NGHOSTS.
@@ -426,25 +431,12 @@ This function performs the following steps:
 
   // Step 2.a: Allocate memory for the external input gridfunctions without ghost zones.
 #ifdef __CUDACC__
-  const int total_elements_no_gzs = commondata->bhahaha_params_and_data->Nr_external_input * commondata->external_input_Nxx1 * commondata->external_input_Nxx2;
+  const int total_elements_no_gzs = bhahaha_params_and_data->Nr_external_input * commondata->external_input_Nxx1 * commondata->external_input_Nxx2;
   REAL *restrict d_external_input_gfs_no_gzs = NULL;
   BHAH_MALLOC_DEVICE(d_external_input_gfs_no_gzs, sizeof(REAL) * NUM_EXT_INPUT_CARTESIAN_GFS * total_elements_no_gzs);
   BHAH_COPY_TO_DEVICE(d_external_input_gfs_no_gzs, commondata->external_input_gfs_Cart_basis_no_gzs,
              sizeof(REAL) * NUM_EXT_INPUT_CARTESIAN_GFS * total_elements_no_gzs);
   commondata->external_input_gfs_Cart_basis_no_gzs = d_external_input_gfs_no_gzs;
-#endif
-
-#ifdef __CUDACC__
-  // Deep copy bhahaha_params_and_data & bhahaha_diagnostics
-  bhahaha_params_and_data_struct *d_bhahaha_params_and_data = NULL;
-  BHAH_MALLOC_DEVICE(d_bhahaha_params_and_data, sizeof(bhahaha_params_and_data_struct));
-  BHAH_COPY_TO_DEVICE(d_bhahaha_params_and_data, commondata->bhahaha_params_and_data, sizeof(bhahaha_params_and_data_struct));
-  commondata->bhahaha_params_and_data = d_bhahaha_params_and_data;
-
-  bhahaha_diagnostics_struct *d_bhahaha_diagnostics = NULL;
-  BHAH_MALLOC_DEVICE(d_bhahaha_diagnostics, sizeof(bhahaha_diagnostics_struct));
-  BHAH_COPY_TO_DEVICE(d_bhahaha_diagnostics, commondata->bhahaha_diagnostics, sizeof(bhahaha_diagnostics_struct));
-  commondata->bhahaha_diagnostics = d_bhahaha_diagnostics;
 #endif
 
   // Step 2.b: Allocate memory for the external input gridfunctions with ghost zones.
