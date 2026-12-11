@@ -370,8 +370,23 @@ class InitialData_Spherical:
         t = sp.symbols("t", real=True)
         u = t - r
         v = t + r
-        F = [sp.diff(u * sp.exp(-lam * u**2), t, n) for n in range(5)]
-        p = [sp.diff(v * sp.exp(-lam * v**2), t, n) for n in range(5)]
+
+        # Pulse derivatives F^(n)(q) = P_n(q) exp(-lambda q^2) for F(q) = q exp(-lambda q^2),
+        # with P_0 = q and P_{n+1} = dP_n/dq - 2 lambda q P_n. Build the polynomials once
+        # (lowest power first) in a dummy variable, then evaluate them at any argument q.
+        q_dummy = sp.Symbol("q_dummy", real=True)
+        P_coeffs = [[sp.sympify(0), sp.sympify(1)]]
+        for _ in range(33):
+            P_n = sum(coeff * q_dummy**k for k, coeff in enumerate(P_coeffs[-1]))
+            P_next = sp.expand(sp.diff(P_n, q_dummy) - 2 * lam * q_dummy * P_n)
+            P_coeffs.append(sp.Poly(P_next, q_dummy).all_coeffs()[::-1])
+
+        def pulse_deriv(q: sp.Expr, n: int) -> sp.Expr:
+            P_n_at_q = sum(coeff * q**k for k, coeff in enumerate(P_coeffs[n]))
+            return P_n_at_q * sp.exp(-lam * q**2)
+
+        F = [pulse_deriv(u, n) for n in range(5)]
+        p = [pulse_deriv(v, n) for n in range(5)]
 
         # Step 2: Set the radial coefficients: A, B, C (even parity; modes 20, 22) and
         #         K_rad, L_rad (odd parity; mode 21; not the extrinsic curvature K_{ij}).
@@ -432,9 +447,7 @@ class InitialData_Spherical:
                 sum(G[n + m] * r**m / sp.factorial(m) for m in range(N_series + 6))
                 for n in range(5)
             ]
-            G_values = {
-                G[k]: sp.diff(t * sp.exp(-lam * t**2), t, k) for k in range(len(G))
-            }
+            G_values = {G[k]: pulse_deriv(t, k) for k in range(len(G))}
             series = []
             for out_coeff, in_coeff in zip(radial(F_shift, r), radial_in(p_shift)):
                 poly = sp.Poly(sp.expand((out_coeff + in_coeff) * r**5), r).as_dict()
