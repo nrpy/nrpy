@@ -464,41 +464,57 @@ class InitialData_Spherical:
                 for S, Cf in zip(series, closed_form)
             ]
 
-        # Step 3: Set the 3-metric gamma_{ij} = eta_{ij} + h_{ij},
+        # Step 3: Set the metric perturbation h_{ij} for this mode from the radial
+        #         coefficients, then the 3-metric gamma_{ij} = eta_{ij} + h_{ij},
         #         where eta_{ij} = diag(1, r^2, r^2 sin^2 theta).
         s = sp.sin(th)
         c = sp.cos(th)
-        gammaDD = ixp.zerorank2()
-        if mode == 20:
-            # Step 3.a: Mode 20, even parity, axisymmetric: Y = 3 cos^2 theta - 1
-            Y = 3 * c**2 - 1
-            gammaDD[0][0] = 1 + A * Y
-            gammaDD[0][1] = gammaDD[1][0] = -6 * r * B * s * c
-            gammaDD[1][1] = r**2 * (1 - A * Y / 2 + 3 * C * s**2)
-            gammaDD[2][2] = r**2 * s**2 * (1 - A * Y / 2 - 3 * C * s**2)
-        elif mode == 22:
-            # Step 3.b: Mode 22, even parity: P = cos(2 phi), Q = sin(2 phi)
-            P = sp.cos(2 * ph)
-            Q = sp.sin(2 * ph)
-            gammaDD[0][0] = 1 + A * s**2 * P
-            gammaDD[0][1] = gammaDD[1][0] = 2 * r * B * s * c * P
-            gammaDD[0][2] = gammaDD[2][0] = -2 * r * B * s**2 * Q
-            gammaDD[1][1] = r**2 * (1 - A * s**2 * P / 2 + C * (1 + c**2) * P)
-            gammaDD[1][2] = gammaDD[2][1] = -2 * r**2 * C * s * c * Q
-            gammaDD[2][2] = r**2 * s**2 * (1 - A * s**2 * P / 2 - C * (1 + c**2) * P)
-        else:
-            # Step 3.c: Mode 21, odd parity
-            gammaDD[0][0] = sp.sympify(1)
-            gammaDD[0][1] = gammaDD[1][0] = r * K_rad * c * sp.sin(ph)
-            gammaDD[0][2] = gammaDD[2][0] = r * s * K_rad * (c**2 - s**2) * sp.cos(ph)
-            gammaDD[1][1] = r**2 * (1 - L_rad * s * sp.sin(ph))
-            gammaDD[1][2] = gammaDD[2][1] = -(r**2) * L_rad * s**2 * c * sp.cos(ph)
-            gammaDD[2][2] = r**2 * s**2 * (1 + L_rad * s * sp.sin(ph))
+
+        def perturbation(
+            A: sp.Expr, B: sp.Expr, C: sp.Expr, K_rad: sp.Expr, L_rad: sp.Expr
+        ) -> List[List[sp.Expr]]:
+            hDD = ixp.zerorank2()
+            if mode == 20:
+                # Step 3.a: Mode 20, even parity, axisymmetric: Y = 3 cos^2 theta - 1
+                Y = 3 * c**2 - 1
+                hDD[0][0] = A * Y
+                hDD[0][1] = hDD[1][0] = -6 * r * B * s * c
+                hDD[1][1] = r**2 * (-A * Y / 2 + 3 * C * s**2)
+                hDD[2][2] = r**2 * s**2 * (-A * Y / 2 - 3 * C * s**2)
+            elif mode == 22:
+                # Step 3.b: Mode 22, even parity: P = cos(2 phi), Q = sin(2 phi)
+                P = sp.cos(2 * ph)
+                Q = sp.sin(2 * ph)
+                hDD[0][0] = A * s**2 * P
+                hDD[0][1] = hDD[1][0] = 2 * r * B * s * c * P
+                hDD[0][2] = hDD[2][0] = -2 * r * B * s**2 * Q
+                hDD[1][1] = r**2 * (-A * s**2 * P / 2 + C * (1 + c**2) * P)
+                hDD[1][2] = hDD[2][1] = -2 * r**2 * C * s * c * Q
+                hDD[2][2] = r**2 * s**2 * (-A * s**2 * P / 2 - C * (1 + c**2) * P)
+            else:
+                # Step 3.c: Mode 21, odd parity
+                hDD[0][1] = hDD[1][0] = r * K_rad * c * sp.sin(ph)
+                hDD[0][2] = hDD[2][0] = r * s * K_rad * (c**2 - s**2) * sp.cos(ph)
+                hDD[1][1] = -(r**2) * L_rad * s * sp.sin(ph)
+                hDD[1][2] = hDD[2][1] = -(r**2) * L_rad * s**2 * c * sp.cos(ph)
+                hDD[2][2] = r**2 * s**2 * L_rad * s * sp.sin(ph)
+            return hDD
+
+        flatDD = ixp.zerorank2()
+        flatDD[0][0] = sp.sympify(1)
+        flatDD[1][1] = r**2
+        flatDD[2][2] = r**2 * s**2
+        coeffs = [A, B, C, K_rad, L_rad]
+        hDD = perturbation(*coeffs)
 
         # Step 4: Set the extrinsic curvature K_{ij} = -1/2 partial_t gamma_{ij}
-        #         (alpha = 1, beta^i = 0), then evaluate both on the slice t = t0.
-        KDD = [[(-sp.diff(g, t) / 2).subs(t, t0) for g in row] for row in gammaDD]
-        gammaDD = [[g.subs(t, t0) for g in row] for row in gammaDD]
+        #         (alpha = 1, beta^i = 0). Only the radial coefficients depend on t, so
+        #         K_{ij} = -1/2 h_{ij}(d coeffs/dt). Then evaluate both on the slice t = t0.
+        hDD_dot = perturbation(*[sp.diff(coeff, t) for coeff in coeffs])
+        gammaDD = [
+            [(flatDD[i][j] + hDD[i][j]).subs(t, t0) for j in range(3)] for i in range(3)
+        ]
+        KDD = [[(-hDD_dot[i][j] / 2).subs(t, t0) for j in range(3)] for i in range(3)]
 
         # Step 5: Set the gauge: unit lapse, zero shift, zero shift time derivative.
         alpha = sp.sympify(1)
