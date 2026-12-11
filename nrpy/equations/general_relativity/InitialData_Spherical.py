@@ -8,10 +8,9 @@ Author: Zachariah B. Etienne
         zachetie **at** gmail **dot* com
 """
 
-from typing import Any, Dict, List, Tuple, cast
+from typing import List, Tuple, cast
 
 import sympy as sp
-from mpmath import mp, mpf  # type: ignore
 from typing_extensions import Literal
 
 # NRPy: This module depends on the parameter EvolvedConformalFactor_cf,
@@ -454,7 +453,6 @@ class InitialData_Spherical:
             r_s = 1 / (2 * sp.sqrt(lam))
             r_lo = min_noif(r, r_s)
             r_hi = max_noif(r, r_s)
-            nrpyAbs_to_Abs: Dict[Any, Any] = {sp.Function("nrpyAbs"): sp.Abs}
             A, B, C, K_rad, L_rad = [
                 (
                     S.subs(r, r_lo)
@@ -462,7 +460,7 @@ class InitialData_Spherical:
                     * (r_lo / r_s) ** (N_series + 2)
                     + Cf.subs(r, r_hi)
                     - Cf.subs(r, r_s)
-                ).subs(nrpyAbs_to_Abs)
+                ).subs(sp.Function("nrpyAbs"), sp.Abs)
                 for S, Cf in zip(series, closed_form)
             ]
 
@@ -685,7 +683,13 @@ if __name__ == "__main__":
         #           lambda = 1, t0 = 0.3), where the series truncation error is largest, they
         #           agree to 1e-13 (components are O(1) to O(100) for Amp = lambda = 1),
         #           evaluated with 50 digits.
-        TW_args = [xx[0], xx[1], xx[2], TW_Amp, TW_lambda, TW_t0]
+        angles_amp_lambda_t0 = {
+            xx[1]: sp.Rational(7, 10),
+            xx[2]: sp.Rational(11, 10),
+            TW_Amp: 1,
+            TW_lambda: 1,
+            TW_t0: sp.Rational(3, 10),
+        }
         for i in range(3):
             for j in range(i, 3):
                 for reg_ij, closed_ij in (
@@ -696,24 +700,17 @@ if __name__ == "__main__":
                         (reg_ij - closed_ij).subs(xx[0], 2),
                         fixed_mpfs_for_free_symbols=True,
                     )
-                    with mp.workdps(50):
-                        reg_num = sp.lambdify(TW_args, reg_ij, "mpmath")
-                        closed_num = sp.lambdify(TW_args, closed_ij, "mpmath")
-                        angles_amp_lambda_t0 = (
-                            mpf("0.7"),
-                            mpf("1.1"),
-                            mpf(1),
-                            mpf(1),
-                            mpf("0.3"),
-                        )
-                        assert mp.isfinite(reg_num(mpf(0), *angles_amp_lambda_t0))
-                        assert (
-                            abs(
-                                reg_num(mpf("0.49"), *angles_amp_lambda_t0)
-                                - closed_num(mpf("0.49"), *angles_amp_lambda_t0)
-                            )
-                            < 1e-13
-                        )
+                    origin_value = sp.N(
+                        reg_ij.subs(angles_amp_lambda_t0).subs(xx[0], 0), 50
+                    )
+                    assert origin_value.is_finite
+                    near_switch_diff = sp.N(
+                        (reg_ij - closed_ij)
+                        .subs(angles_amp_lambda_t0)
+                        .subs(xx[0], sp.Rational(49, 100)),
+                        50,
+                    )
+                    assert abs(near_switch_diff) < 1e-13
 
     # Step 2: Check that the standard-gauge override is rejected for every mode.
     for ID_type in ["TeukolskyWave", "TeukolskyWave21", "TeukolskyWave22"]:
