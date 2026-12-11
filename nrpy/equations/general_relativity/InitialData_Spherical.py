@@ -8,7 +8,7 @@ Author: Zachariah B. Etienne
         zachetie **at** gmail **dot* com
 """
 
-from typing import List, Tuple, cast
+from typing import List, Optional, Tuple, cast
 
 import sympy as sp
 from typing_extensions import Literal
@@ -18,7 +18,6 @@ from typing_extensions import Literal
 import nrpy.indexedexp as ixp
 import nrpy.params as par
 from nrpy.equations.general_relativity.ADM_to_BSSN import ADM_to_BSSN
-from nrpy.equations.grhd.Min_Max_and_Piecewise_Expressions import max_noif, min_noif
 
 
 class InitialData_Spherical:
@@ -363,20 +362,15 @@ class InitialData_Spherical:
         th = self.th
         ph = self.ph
 
-        # Step 1: Set the pulse derivatives Fn = d^n F/dq^n at the retarded time
-        #         u = t - r (outgoing) and pn = Fn(v) at the advanced time v = t + r
-        #         (ingoing). Since du/dt = dv/dt = 1, d^n/dt^n gives the n-th derivative.
-        #         t stays symbolic until Step 4.
+        # Step 1: Set the pulse derivatives F^(n)(q) = P_n(q) exp(-lambda q^2) for the pulse
+        #         F(q) = q exp(-lambda q^2), with P_0 = q and P_{n+1} = dP_n/dq - 2 lambda q P_n.
+        #         Build the polynomials once (lowest power first) in a dummy variable, then
+        #         evaluate them at any argument q. The outgoing wave uses q = u = t - rr and the
+        #         ingoing wave q = v = t + rr; t stays symbolic until Step 4.
         t = sp.symbols("t", real=True)
-        u = t - r
-        v = t + r
-
-        # Pulse derivatives F^(n)(q) = P_n(q) exp(-lambda q^2) for F(q) = q exp(-lambda q^2),
-        # with P_0 = q and P_{n+1} = dP_n/dq - 2 lambda q P_n. Build the polynomials once
-        # (lowest power first) in a dummy variable, then evaluate them at any argument q.
         q_dummy = sp.Symbol("q_dummy", real=True)
         P_coeffs = [[sp.sympify(0), sp.sympify(1)]]
-        for _ in range(33):
+        for _ in range(5):
             P_n = sum(coeff * q_dummy**k for k, coeff in enumerate(P_coeffs[-1]))
             P_next = sp.expand(sp.diff(P_n, q_dummy) - 2 * lam * q_dummy * P_n)
             P_coeffs.append(sp.Poly(P_next, q_dummy).all_coeffs()[::-1])
@@ -385,13 +379,11 @@ class InitialData_Spherical:
             P_n_at_q = sum(coeff * q**k for k, coeff in enumerate(P_coeffs[n]))
             return P_n_at_q * sp.exp(-lam * q**2)
 
-        F = [pulse_deriv(u, n) for n in range(5)]
-        p = [pulse_deriv(v, n) for n in range(5)]
-
         # Step 2: Set the radial coefficients: A, B, C (even parity; modes 20, 22) and
-        #         K_rad, L_rad (odd parity; mode 21; not the extrinsic curvature K_{ij}).
-        #         The ingoing coefficients equal the outgoing ones with r -> -r
-        #         (F evaluated at v = t + r), times -1 for the odd K_rad and L_rad.
+        #         K_rad, L_rad (odd parity; mode 21; not the extrinsic curvature K_{ij}),
+        #         as functions of the radius rr at which they are evaluated. The ingoing
+        #         coefficients equal the outgoing ones with rr -> -rr (F evaluated at t + rr),
+        #         times -1 for the odd K_rad and L_rad.
         def radial(F: List[sp.Expr], rr: sp.Expr) -> List[sp.Expr]:
             return [
                 24 * Amp * (F[2] / rr**3 + 3 * F[1] / rr**4 + 3 * F[0] / rr**5),
@@ -418,64 +410,105 @@ class InitialData_Spherical:
                 * (F[3] / rr + 2 * F[2] / rr**2 + 3 * F[1] / rr**3 + 3 * F[0] / rr**4),
             ]
 
-        # Step 2.a: Select the branch; the regular wave is outgoing + ingoing.
-        # A, B, C are even under r -> -r; K_rad, L_rad are odd.
         in_sign = [1, 1, 1, -1, -1]
 
-        def radial_in(p: List[sp.Expr]) -> List[sp.Expr]:
-            return [s * c for s, c in zip(in_sign, radial(p, -r))]
+        def outgoing(rr: sp.Expr) -> List[sp.Expr]:
+            return radial([pulse_deriv(t - rr, n) for n in range(5)], rr)
 
-        if branch == "outgoing":
-            A, B, C, K_rad, L_rad = radial(F, r)
-        elif branch == "ingoing":
-            A, B, C, K_rad, L_rad = radial_in(p)
-        else:
-            # Step 2.b: Closed form of the regular wave; loses precision as r -> 0.
-            closed_form = [o + i for o, i in zip(radial(F, r), radial_in(p))]
+        def ingoing(rr: sp.Expr) -> List[sp.Expr]:
+            F_in = [pulse_deriv(t + rr, n) for n in range(5)]
+            return [sign * coeff for sign, coeff in zip(in_sign, radial(F_in, -rr))]
 
-            # Step 2.c: Taylor series in r about the origin. Expand
-            #           F^(n)(t -/+ r) = sum_m G[n+m] (-/+r)^m / m!,
-            #           where G[k] = d^k F/dt^k at time t; the negative powers of r
-            #           cancel exactly, and powers through r^N_series are kept.
-            N_series = 24
-            G = sp.symbols(f"G0:{N_series + 10}")
-            F_shift = [
-                sum(G[n + m] * (-r) ** m / sp.factorial(m) for m in range(N_series + 6))
-                for n in range(5)
-            ]
-            p_shift = [
-                sum(G[n + m] * r**m / sp.factorial(m) for m in range(N_series + 6))
-                for n in range(5)
-            ]
-            G_values = {G[k]: pulse_deriv(t, k) for k in range(len(G))}
-            series = []
-            for out_coeff, in_coeff in zip(radial(F_shift, r), radial_in(p_shift)):
-                poly = sp.Poly(sp.expand((out_coeff + in_coeff) * r**5), r).as_dict()
-                series.append(
-                    sp.Add(
-                        *[
-                            coeff * r ** (power - 5)
-                            for (power,), coeff in poly.items()
-                            if 5 <= power <= N_series + 5
-                        ]
-                    ).subs(G_values)
-                )
+        # Step 2.a: The regular wave is outgoing + ingoing. In this closed form its
+        #           1/rr^5 ... 1/rr terms cancel, so it loses all floating-point precision
+        #           as rr -> 0 (and is 0/0 at rr = 0).
+        def closed_regular(rr: sp.Expr) -> List[sp.Expr]:
+            return [o + i for o, i in zip(outgoing(rr), ingoing(rr))]
 
-            # Step 2.d: Series near the origin, closed form elsewhere, combined without
-            #           branches or division (see the formula in the docstring note).
-            r_s = 1 / (2 * sp.sqrt(lam))
-            r_lo = min_noif(r, r_s)
-            r_hi = max_noif(r, r_s)
-            A, B, C, K_rad, L_rad = [
+        # Step 2.b: Near the origin use the equivalent integral form, which has no
+        #           cancellation and no large powers (it follows from Taylor-expanding F):
+        #             A = -3 Amp int_{-1}^{1} (1 - z^2)^2 F^(5)(t + rr z) dz,
+        #             B = -Amp int (1 - z^2)(1 + z^2) F^(5)(t + rr z) dz,
+        #             C = -Amp/4 int (1 + 6 z^2 + z^4) F^(5)(t + rr z) dz,
+        #             K_rad = 2 Amp int z (1 - z^2) F^(4)(t + rr z) dz,
+        #             L_rad = Amp int z (1 + z^2) F^(4)(t + rr z) dz.
+        #           Evaluate it with n_GL-point Gauss-Legendre quadrature, whose error for
+        #           sqrt(lambda) rr <= 1/2 is below 1e-24 relative. Only the parity sector
+        #           this mode uses is computed: A, B, C for modes 20 and 22; K_rad, L_rad for 21.
+        n_GL = 16
+        z = sp.Symbol("z", real=True)
+        z_pos = [
+            root for root in sp.Poly(sp.legendre(n_GL, z), z).nroots(n=50) if root > 0
+        ]
+        nodes = [-root for root in z_pos] + z_pos
+        weights = [
+            2 * (1 - zi**2) / (n_GL * sp.legendre(n_GL - 1, zi)) ** 2 for zi in nodes
+        ]
+        kernels = [
+            (lambda x: -3 * (1 - x**2) ** 2, 5),
+            (lambda x: -(1 - x**2) * (1 + x**2), 5),
+            (lambda x: -(1 + 6 * x**2 + x**4) / 4, 5),
+            (lambda x: 2 * x * (1 - x**2), 4),
+            (lambda x: x * (1 + x**2), 4),
+        ]
+        needed = [3, 4] if mode == 21 else [0, 1, 2]
+
+        def near_origin(rr: sp.Expr, rr_ref: Optional[sp.Expr] = None) -> List[sp.Expr]:
+            # Quadrature sum of the integrand at rr or, if rr_ref is given, of
+            # [integrand at rr] - [integrand at rr_ref], paired node by node, so that the
+            # difference is exactly zero in floating point wherever rr equals rr_ref.
+            def integrand(zi: sp.Expr, order: int) -> sp.Expr:
+                at_rr = pulse_deriv(t + rr * zi, order)
+                if rr_ref is None:
+                    return at_rr
+                return at_rr - pulse_deriv(t + rr_ref * zi, order)
+
+            return [
                 (
-                    S.subs(r, r_lo)
-                    + (Cf.subs(r, r_s) - S.subs(r, r_s))
-                    * (r_lo / r_s) ** (N_series + 2)
-                    + Cf.subs(r, r_hi)
-                    - Cf.subs(r, r_s)
-                ).subs(sp.Function("nrpyAbs"), sp.Abs)
-                for S, Cf in zip(series, closed_form)
+                    sum(
+                        Amp * wi * kernel(zi) * integrand(zi, order)
+                        for wi, zi in zip(weights, nodes)
+                    )
+                    if k in needed
+                    else sp.sympify(0)
+                )
+                for k, (kernel, order) in enumerate(kernels)
             ]
+
+        # Step 2.c: Select the branch. The regular branch uses near_origin (S) for
+        #           r < r_s = 1/(2 sqrt(lambda)) and closed_regular (C) elsewhere, combined
+        #           without branches or division, with r_lo = min(r, r_s), r_hi = max(r, r_s)
+        #           and x = r_lo/r_s:
+        #             C(r_hi) + [S(r_lo) - S(r_s)] + [S(r_s) - C(r_s)] (1 - x^2).
+        #           For r < r_s this is S(r) + [C(r_s) - S(r_s)] x^2: the near-origin form plus
+        #           a matching term at the quadrature-error level that vanishes as r -> 0.
+        #           For r >= r_s, sp.Min/sp.Max (C fmin/fmax) clamp exactly, so x = 1 and the
+        #           paired S(r_lo) - S(r_s) is exactly zero in floating point, and the result
+        #           is exactly C(r): nothing from the near-origin form leaks outward.
+        if branch == "outgoing":
+            coeffs = outgoing(r)
+        elif branch == "ingoing":
+            coeffs = ingoing(r)
+        else:
+            # Clamp in the dimensionless radius sqrt(lambda) r, where the clamp value 1/2
+            # is exact in binary, so x_lo is exactly 1/2 wherever r >= r_s.
+            r_s = 1 / (2 * sp.sqrt(lam))
+            x_lo = sp.Min(sp.sqrt(lam) * r, sp.Rational(1, 2))
+            # x_ref = max(x_lo, 1/2) equals 1/2 everywhere, but is built from x_lo (with sp.Abs,
+            # so SymPy does not simplify it to 1/2) so that wherever r >= r_s it is bit-for-bit
+            # the same value as x_lo; then S(r_lo) - S(r_ref) cancels exactly.
+            x_ref = (x_lo + sp.Rational(1, 2) + sp.Abs(x_lo - sp.Rational(1, 2))) / 2
+            coeffs = [
+                C_hi + S_diff + (S_s - C_s) * (1 - 4 * x_lo**2)
+                for C_hi, S_diff, S_s, C_s in zip(
+                    closed_regular(sp.Max(r, r_s)),
+                    near_origin(x_lo / sp.sqrt(lam), x_ref / sp.sqrt(lam)),
+                    near_origin(r_s),
+                    closed_regular(r_s),
+                )
+            ]
+        coeffs = [c if k in needed else sp.sympify(0) for k, c in enumerate(coeffs)]
+        A, B, C, K_rad, L_rad = coeffs
 
         # Step 3: Set the metric perturbation h_{ij} for this mode from the radial
         #         coefficients, then the 3-metric gamma_{ij} = eta_{ij} + h_{ij},
