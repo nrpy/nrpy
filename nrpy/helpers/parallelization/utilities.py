@@ -50,7 +50,7 @@ def get_memory_malloc_function(parallelization: str) -> str:
     :param parallelization: The parallelization method to use.
     :return: The appropriate function to allocate memory.
     """
-    if parallelization == "cuda":
+    if parallelization == "cuda" or parallelization == "hybrid":
         malloc_func = "cudaMalloc"
     else:
         malloc_func = "malloc"
@@ -64,7 +64,7 @@ def get_memory_free_function(parallelization: str) -> str:
     :param parallelization: The parallelization method to use.
     :return: The appropriate function to free memory.
     """
-    if parallelization == "cuda":
+    if parallelization == "cuda" or parallelization == "hybrid":
         free_func = "cudaFree"
     else:
         free_func = "free"
@@ -84,7 +84,7 @@ def get_check_errors_str(
     """
     opt_msg = f"{kernel_name} failed." if opt_msg == "" else opt_msg
 
-    if parallelization == "cuda":
+    if parallelization == "cuda" or parallelization == "hybrid":
         check_errors_str = f'cudaCheckErrors({kernel_name}, "{opt_msg}");'
     else:
         check_errors_str = ""
@@ -173,6 +173,12 @@ def generate_kernel_and_launch_code(
             .replace("__device__", "")
             .replace("__host__", "")
         )
+        if parallelization == "hybrid":
+            host_cfunc_decorators = r"""
+#ifdef __CUDACC__
+__device__
+#endif
+""" + host_cfunc_decorators
         device_kernel = GPUKernel(
             kernel_body,
             arg_dict_host,

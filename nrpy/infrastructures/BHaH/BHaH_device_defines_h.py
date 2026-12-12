@@ -63,8 +63,17 @@ _CUDA_HELPERS_BLOCK = r"""
 #define cudaCheckErrors(v, msg)
 #endif
 
-#define BHAH_MEMCPY_HOST_TO_DEVICE(dest_ptr, src_ptr, sz) cudaMemcpy(dest_ptr, src_ptr, sz, cudaMemcpyHostToDevice);
+#define BHAH_MEMCPY_HOST_TO_DEVICE(dest_ptr, src_ptr, sz) \
+do {{ \
+    cudaMemcpy(dest_ptr, src_ptr, sz, cudaMemcpyHostToDevice); \
+    cudaCheckErrors(cudaMemcpy, "cudaCopyTo failure"); \
+}} while (0);
 
+#define BHAH_MEMCPY_DEVICE_TO_HOST(dest_ptr, src_ptr, sz) \
+do {{ \
+    cudaMemcpy(dest_ptr, src_ptr, sz, cudaMemcpyDeviceToHost); \
+    cudaCheckErrors(cudaMemcpy, "cudaCopyFrom failure"); \
+}} while (0);
 """
 # endregion
 
@@ -162,9 +171,12 @@ class CUDA_BHaH_device_defines_h:
             set_parity_on_aux, set_parity_on_auxevol
         )
         self.combined_decl_dict = standard_decl_dict
-        self.decl_str = "// Standard declarations\n" + generate_declaration_str(
-            self.combined_decl_dict, prefix="extern"
-        )
+        self.decl_str = "" 
+        parallelization = par.parval_from_str("parallelization")
+        if parallelization == "cuda":
+            self.decl_str = "// Standard declarations\n" + generate_declaration_str(
+                self.combined_decl_dict, prefix="extern"
+            )
 
         # Step 3: Generate content and write file, preserving original's behavior.
         self.file_output_str = ""
@@ -414,7 +426,7 @@ def output_device_headers(
     :return: Header filename.
     """
     parallelization = par.parval_from_str("parallelization")
-    if parallelization != "cuda":
+    if parallelization != "cuda" and parallelization != "hybrid":
         return ""
 
     gpu_defines = CUDA_BHaH_device_defines_h(
@@ -427,15 +439,16 @@ def output_device_headers(
         set_parity_on_auxevol=set_parity_on_auxevol,
     )
 
-    BHaH_CUDA_global_defines_h(
-        project_dir,
-        gpu_defines.combined_decl_dict,
-    )
+    if parallelization == "cuda":
+        BHaH_CUDA_global_defines_h(
+            project_dir,
+            gpu_defines.combined_decl_dict,
+        )
 
-    BHaH_CUDA_global_init_h(
-        project_dir,
-        gpu_defines.combined_decl_dict,
-    )
+        BHaH_CUDA_global_init_h(
+            project_dir,
+            gpu_defines.combined_decl_dict,
+        )
     return gpu_defines.bhah_CUDA_defines_filename
 
 

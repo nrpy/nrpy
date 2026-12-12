@@ -236,6 +236,8 @@ def _register_param_structs() -> None:
             else:
                 params_struct_lines.append(c_declaration)
 
+    diag_norms_struct = False
+    diagnostics_arrays_struct = False
     if "commondata_struct" in par.glb_extras_dict:
         for module, item_list in par.glb_extras_dict["commondata_struct"].items():
             for item in item_list:
@@ -243,7 +245,7 @@ def _register_param_structs() -> None:
                 if item.description:
                     c_code_line += f" // <- {module}: {item.description}"
                 commondata_struct_lines.append(f"{c_code_line}\n")
-
+  
     params_struct_str = "typedef struct __params_struct__ {\n"
     params_struct_str += "".join(sorted(params_struct_lines))
     params_struct_str += "} params_struct;\n"
@@ -343,7 +345,66 @@ def _register_grid_defines(enable_rfm_precompute: bool) -> None:
     i1 = (i1max);                                                                                                                                    \
     i2 = (i2max);                                                                                                                                    \
     break;                                                                                                                                           \
-  }
+  }"""
+    parallelization = par.parval_from_str("parallelization")
+    if parallelization == "hybrid":
+        grid_defines_str += r"""
+// DEVICE_LOOP: Similar to LOOP_OMP, in practice, but different in structure, uses threads of a 1D CUDA block structure to evaluate a 3D "loop"
+#define DEVICE_LOOP(i0, i0_min, i0_max, i1, i1_min, i1_max, i2, i2_min, i2_max) \
+  for (int j = 0; j < ( (i0_max - i0_min)*(i1_max-i1_min)*(i2_max - i2_min) )/(blockDim.x*gridDim.x) + 1; j++) { \
+    const int n_i0 = (i0_max) - (i0_min); \
+    const int n_i1 = (i1_max) - (i1_min); \
+    const int n_i2 = (i2_max) - (i2_min); \
+    int threadIndex = (blockIdx.x * blockDim.x + threadIdx.x) + j*blockDim.x*gridDim.x; \
+    if (threadIndex < n_i0 * n_i1 * n_i2) { \
+            MAYBE_UNUSED int i0 = threadIndex % n_i0 + (i0_min); \
+            MAYBE_UNUSED int i1 = (threadIndex / n_i0) % n_i1 + (i1_min); \
+            int i2 = threadIndex / (n_i0 * n_i1) + (i2_min); 
+
+#define END_DEVICE_LOOP }}
+
+
+#ifdef __CUDACC__
+#define LOOP_3D_NO_PRAGMA(...) \
+  DEVICE_LOOP(__VA_ARGS__)
+#define LOOP_3D_PRAGMA(__OMP_PRAGMA__, ...) \
+  DEVICE_LOOP(__VA_ARGS__)
+
+#define LOOP_2D_NO_PRAGMA(...) \
+  DEVICE_LOOP(macro_i0, 0, 1, __VA_ARGS__)
+#define LOOP_2D_PRAGMA(__OMP_PRAGMA__, ...) \
+  DEVICE_LOOP(macro_i0, 0, 1, __VA_ARGS__)
+
+#define LOOP_1D_NO_PRAGMA(...) \
+  DEVICE_LOOP(macro_i0, 0, 1, macro_i1, 0, 1,  __VA_ARGS__)
+#define LOOP_1D_PRAGMA(__OMP_PRAGMA__, ...) \
+  DEVICE_LOOP(macro_i0, 0, 1, macro_i1, 0, 1, __VA_ARGS__)
+#else
+#define LOOP_3D_NO_PRAGMA(...) \
+  LOOP_NOOMP(__VA_ARGS__)
+#define LOOP_3D_PRAGMA(...) \
+  LOOP_OMP(__VA_ARGS__)
+
+#define LOOP_2D_NO_PRAGMA(...) \
+  LOOP_NOOMP(macro_i0, 0, 1, __VA_ARGS__)
+#define LOOP_2D_PRAGMA(__OMP_PRAGMA__, ...) \
+  LOOP_OMP(__OMP_PRAGMA__, macro_i0, 0, 1, __VA_ARGS__)
+
+#define LOOP_1D_NO_PRAGMA(...) \
+  LOOP_NOOMP(macro_i0, 0, 1, macro_i1, 0, 1,  __VA_ARGS__)
+#define LOOP_1D_PRAGMA(__OMP_PRAGMA__, ...) \
+  LOOP_OMP(__OMP_PRAGMA__, macro_i0, 0, 1, macro_i1, 0, 1, __VA_ARGS__)
+#endif
+#define GET_LOOP(_1, _2, _3, _4, _5, _6, _7, _8, _9, _10, NAME, ...) NAME
+#define LOOP(...) \
+    GET_LOOP(__VA_ARGS__, LOOP_3D_PRAGMA, LOOP_3D_NO_PRAGMA, 0, LOOP_2D_PRAGMA, LOOP_2D_NO_PRAGMA, 0, LOOP_1D_PRAGMA, LOOP_1D_NO_PRAGMA)(__VA_ARGS__)
+#ifdef __CUDACC__
+#define END_LOOP END_DEVICE_LOOP
+#else
+#define END_LOOP
+#endif
+"""
+    grid_defines_str += r"""
 // IS_IN_GRID_INTERIOR: Checks whether the provided 3D index array (i0i1i2) lies within the grid interior,
 // defined as the region excluding NG ghost cells on each boundary.
 #define IS_IN_GRID_INTERIOR(i0i1i2, Nxx_plus_2NGHOSTS0, Nxx_plus_2NGHOSTS1, Nxx_plus_2NGHOSTS2, NG)                                                  \
@@ -492,6 +553,8 @@ do { \
 #endif
 """
     parallelization = par.parval_from_str("parallelization")
+    if parallelization == "hybrid":
+        file_output_str += "#ifdef __CUDACC__"
 
     if parallelization != "openmp":
         malloc_func = parallel_utils.get_memory_malloc_function(parallelization)
@@ -505,7 +568,7 @@ do { \
         file_output_str += rf"""
 #define BHAH_MALLOC_DEVICE(a, sz) \
 do {{ \
-    {malloc_func}(&a, sz); \
+    {malloc_func}((void**)&a, sz); \
     {check_err_malloc} \
 }} while(0);
 #define BHAH_FREE_DEVICE(a) \
@@ -517,7 +580,7 @@ do {{ \
     }} \
 }} while (0);\
 """
-    if parallelization == "cuda":
+    if parallelization == "cuda" or parallelization == "hybrid":
         check_err_malloc_host = parallel_utils.get_check_errors_str(
             parallelization, "cudaMallocHost", opt_msg='Malloc: "#a" failed'
         )
@@ -555,10 +618,26 @@ do {{ \
     if (a) {{ \
         decltype(a->b) tmp_ptr_##b = nullptr; \
         BHAH_MALLOC_DEVICE(tmp_ptr_##b, sz); \
-        cudaMemcpy(&a->b, &tmp_ptr_##b, sizeof(void *), cudaMemcpyHostToDevice); \
+        cudaMemcpy((void**)&a->b, &tmp_ptr_##b, sizeof(void *), cudaMemcpyHostToDevice); \
     }} \
 }} while(0);\
 /* In some common header, e.g. cuda_wrap.h */
+"""
+
+        if parallelization == "hybrid":
+            file_output_str += rf"""
+#endif
+#ifdef __CUDACC__
+#define BHAH_MALLOC_HYBRID(a, sz) BHAH_MALLOC_DEVICE((a), (sz))
+#else
+#define BHAH_MALLOC_HYBRID(a, sz) BHAH_MALLOC((a), (sz))
+#endif
+
+#ifdef __CUDACC__
+#define BHAH_FREE_HYBRID(a) BHAH_FREE_DEVICE(a)
+#else
+#define BHAH_FREE_HYBRID(a) BHAH_FREE((a))
+#endif
 """
     if parallelization in ["cuda"]:
         sync_func = parallel_utils.get_device_sync_function(parallelization)

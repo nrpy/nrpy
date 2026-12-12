@@ -50,11 +50,93 @@ def register_CFunction_interpolation_2d_general__uniform_src_grid(
 #ifndef REAL
 #define REAL double
 #endif
-#define DEBUG
+//#define DEBUG
+
+#ifndef MAYBE_UNUSED
+#if __cplusplus >= 201703L
+#define MAYBE_UNUSED [[maybe_unused]]
+#elif defined(__GNUC__) || defined(__clang__) || defined(__NVCC__)
+#define MAYBE_UNUSED __attribute__((unused))
+#else
+#define MAYBE_UNUSED
+#endif // END check for GCC, Clang, or NVCC
+#endif // END MAYBE_UNUSED
 
 #ifdef STANDALONE
 // Remove the bah_ prefix if compiling as a standalone code, as this function goes by other names in other codes.
 #define bah_interpolation_2d_general__uniform_src_grid interpolation_2d_general__uniform_src_grid
+#endif
+
+#ifdef __CUDACC__
+/* Device-side helper: record the first error and its payload. */
+__device__ static inline
+int bhahaha_gpu_set_error(int *error_flag, int code)
+{
+  /* First error wins: change code from 0 to 'code' atomically. */
+  return atomicCAS(error_flag, 0, code);
+}
+#endif
+
+// LOOP_OMP: Similar to LOOP_REGION but inserts an OpenMP pragma (via __OMP_PRAGMA__) for parallelization.
+#define LOOP_OMP(__OMP_PRAGMA__, i0, i0min, i0max, i1, i1min, i1max, i2, i2min, i2max)                                                               \
+  _Pragma(__OMP_PRAGMA__) for (int(i2) = (i2min); (i2) < (i2max); (i2)++) for (int(i1) = (i1min); (i1) < (i1max);                                    \
+                                                                               (i1)++) for (int(i0) = (i0min); (i0) < (i0max); (i0)++)
+
+
+#ifdef __CUDACC__
+// DEVICE_LOOP: Similar to LOOP_OMP, in practice, but different in structure, uses threads of a 1D CUDA block structure to evaluate a 3D "loop"
+#define DEVICE_LOOP(i0, i0_min, i0_max, i1, i1_min, i1_max, i2, i2_min, i2_max) \
+  for (int j = 0; j < ( (i0_max - i0_min)*(i1_max-i1_min)*(i2_max - i2_min) )/(blockDim.x*gridDim.x) + 1; j++) { \
+    const int n_i0 = (i0_max) - (i0_min); \
+    const int n_i1 = (i1_max) - (i1_min); \
+    const int n_i2 = (i2_max) - (i2_min); \
+    int threadIndex = (blockIdx.x * blockDim.x + threadIdx.x) + j*blockDim.x*gridDim.x; \
+    if (threadIndex < n_i0 * n_i1 * n_i2) { \
+            MAYBE_UNUSED int i0 = threadIndex % n_i0 + (i0_min); \
+            MAYBE_UNUSED int i1 = (threadIndex / n_i0) % n_i1 + (i1_min); \
+            int i2 = threadIndex / (n_i0 * n_i1) + (i2_min); 
+
+#define END_DEVICE_LOOP }}
+#endif
+
+#ifdef __CUDACC__
+#define LOOP_3D_NO_PRAGMA(...) \
+  DEVICE_LOOP(__VA_ARGS__)
+#define LOOP_3D_PRAGMA(__OMP_PRAGMA__, ...) \
+  DEVICE_LOOP(__VA_ARGS__)
+
+#define LOOP_2D_NO_PRAGMA(...) \
+  DEVICE_LOOP(macro_i0, 0, 1, __VA_ARGS__)
+#define LOOP_2D_PRAGMA(__OMP_PRAGMA__, ...) \
+  DEVICE_LOOP(macro_i0, 0, 1, __VA_ARGS__)
+
+#define LOOP_1D_NO_PRAGMA(...) \
+  DEVICE_LOOP(macro_i0, 0, 1, macro_i1, 0, 1,  __VA_ARGS__)
+#define LOOP_1D_PRAGMA(__OMP_PRAGMA__, ...) \
+  DEVICE_LOOP(macro_i0, 0, 1, macro_i1, 0, 1, __VA_ARGS__)
+#else
+#define LOOP_3D_NO_PRAGMA(...) \
+  LOOP_NOOMP(__VA_ARGS__)
+#define LOOP_3D_PRAGMA(...) \
+  LOOP_OMP(__VA_ARGS__)
+
+#define LOOP_2D_NO_PRAGMA(...) \
+  LOOP_NOOMP(macro_i0, 0, 1, __VA_ARGS__)
+#define LOOP_2D_PRAGMA(__OMP_PRAGMA__, ...) \
+  LOOP_OMP(__OMP_PRAGMA__, macro_i0, 0, 1, __VA_ARGS__)
+
+#define LOOP_1D_NO_PRAGMA(...) \
+  LOOP_NOOMP(macro_i0, 0, 1, macro_i1, 0, 1,  __VA_ARGS__)
+#define LOOP_1D_PRAGMA(__OMP_PRAGMA__, ...) \
+  LOOP_OMP(__OMP_PRAGMA__, macro_i0, 0, 1, macro_i1, 0, 1, __VA_ARGS__)
+#endif
+#define GET_LOOP(_1, _2, _3, _4, _5, _6, _7, _8, _9, _10, NAME, ...) NAME
+#define LOOP(...) \
+    GET_LOOP(__VA_ARGS__, LOOP_3D_PRAGMA, LOOP_3D_NO_PRAGMA, 0, LOOP_2D_PRAGMA, LOOP_2D_NO_PRAGMA, 0, LOOP_1D_PRAGMA, LOOP_1D_NO_PRAGMA)(__VA_ARGS__)
+#ifdef __CUDACC__
+#define END_LOOP END_DEVICE_LOOP
+#else
+#define END_LOOP
 #endif
 
 // In case this code is compiled as C++:
@@ -73,7 +155,9 @@ typedef enum {
     for item in BHaH.BHaHAHA.error_message.error_code_msg_tuples_list:
         prefunc += f"  {item[0]},\n"
     prefunc += """} bhahaha_error_codes;
-#pragma GCC optimize("unroll-loops")"""
+#ifndef __CUDACC__
+#pragma GCC optimize("unroll-loops")
+#endif"""
     desc = r"""
 Performs 2D Lagrange interpolation on a uniform source grid.
 
@@ -91,20 +175,27 @@ to a set of arbitrary destination points using Lagrange interpolation of a speci
 @param[in] dst_pts              Array of destination points' coordinates, each consisting of (theta, phi).
 @param[out] dst_data            Output array to store interpolated values at each destination point.
 
-@return                         BHAHAHA_SUCCESS on successful interpolation.
-                                 Appropriate error code if an error is encountered.
-
 @note
 - Assumes that the source and destination grids are uniform in theta and phi directions.
 - Ensures that destination points lie within the bounds of the source grid to prevent memory access violations.
 """
-    cfunc_type = "int"
+    cfunc_type = "void"
     name = "interpolation_2d_general__uniform_src_grid"
     params = """const int n_interp_ghosts, const REAL src_dxx1, const REAL src_dxx2,
                 const int src_Nxx_plus_2NGHOSTS1, const int src_Nxx_plus_2NGHOSTS2,
                 REAL *restrict src_r_theta_phi[3], const REAL *restrict src_gf, const int num_dst_pts,
-                const REAL dst_pts[][2], REAL *restrict dst_data"""
+                const REAL dst_pts[][2], REAL *restrict dst_data, int *error_flag"""
+    cfunc_decorators = r"""
+#ifdef __CUDACC__
+__device__
+#endif
+"""
     body = r"""
+  #ifdef __CUDACC__
+  // Set up shared memory
+  extern __shared__ REAL s[];
+  #endif
+
   // Define the interpolation order based on the number of ghost zones.
   const int INTERP_ORDER = (2 * n_interp_ghosts + 1); // Interpolation order corresponds to the number of points in the stencil per dimension.
 
@@ -116,26 +207,41 @@ to a set of arbitrary destination points using Lagrange interpolation of a speci
   const REAL src_invdxx12_INTERP_ORDERm1 = pow(src_dxx1 * src_dxx2, -(INTERP_ORDER - 1));
 
   // Validate input pointers to prevent segmentation faults.
-  if (src_r_theta_phi[1] == NULL || src_r_theta_phi[2] == NULL || src_gf == NULL || dst_data == NULL)
-    return INTERP2D_GENERAL_NULL_PTRS; // Exit if any required pointer is NULL.
+  if (src_r_theta_phi[1] == NULL || src_r_theta_phi[2] == NULL || src_gf == NULL || dst_data == NULL) {
+#ifdef __CUDACC__
+    bhahaha_gpu_set_error(error_flag, INTERP2D_GENERAL_NULL_PTRS);
+#else
+    *error_flag = INTERP2D_GENERAL_NULL_PTRS;
+#endif
+    return; // Exit if any required pointer is NULL.
+  }
 
   // Ensure that the interpolation order does not exceed the grid dimensions in either direction.
-  if (INTERP_ORDER > src_Nxx_plus_2NGHOSTS1 || INTERP_ORDER > src_Nxx_plus_2NGHOSTS2)
-    return INTERP2D_GENERAL_INTERP_ORDER_GT_NXX_PLUS_2NGHOSTS12; // Exit if interpolation order is too high.
+  if (INTERP_ORDER > src_Nxx_plus_2NGHOSTS1 || INTERP_ORDER > src_Nxx_plus_2NGHOSTS2) {
+#ifdef __CUDACC__
+    bhahaha_gpu_set_error(error_flag, INTERP2D_GENERAL_INTERP_ORDER_GT_NXX_PLUS_2NGHOSTS12);
+#else
+    *error_flag = INTERP2D_GENERAL_INTERP_ORDER_GT_NXX_PLUS_2NGHOSTS12;
+#endif
+    return; // Exit if interpolation order is too high.
+  }
 
   // Precompute inverse denominators for Lagrange interpolation coefficients to reduce redundant calculations.
+#ifdef __CUDACC__
+  REAL *inv_denom = &s[0];
+  if (threadIdx.x == 0)
+    compute_inv_denom(INTERP_ORDER, inv_denom);
+  __syncthreads();
+#else
   REAL inv_denom[INTERP_ORDER];
   compute_inv_denom(INTERP_ORDER, inv_denom);
+#endif
 
   // Define the minimum coordinate values including ghost zones for both theta and phi.
   const REAL xxmin_incl_ghosts1 = src_r_theta_phi[1][0];
   const REAL xxmin_incl_ghosts2 = src_r_theta_phi[2][0];
 
-  // Initialize the error flag to track any interpolation issues.
-  int error_flag = BHAHAHA_SUCCESS;
-
-#pragma omp parallel for
-  for (int dst_pt = 0; dst_pt < num_dst_pts; dst_pt++) {
+  LOOP("omp parallel for", dst_pt, 0, num_dst_pts) {
     const REAL theta_dst = dst_pts[dst_pt][0]; // Destination point's theta coordinate.
     const REAL phi_dst = dst_pts[dst_pt][1];   // Destination point's phi coordinate.
 
@@ -147,7 +253,7 @@ to a set of arbitrary destination points using Lagrange interpolation of a speci
       // Verify that the interpolation stencil does not exceed grid boundaries.
       if ((idx_center_th - n_interp_ghosts < 0) || (idx_center_th + n_interp_ghosts >= src_Nxx_plus_2NGHOSTS1) ||
           (idx_center_ph - n_interp_ghosts < 0) || (idx_center_ph + n_interp_ghosts >= src_Nxx_plus_2NGHOSTS2)) {
-#ifdef DEBUG
+#if defined(DEBUG) && !defined(__CUDACC__)
         // Provide detailed error messages in debug mode for easier troubleshooting.
         fprintf(stderr, "ERROR: Interpolation stencil exceeds grid boundaries. %d %d %d %d\n", (idx_center_th - n_interp_ghosts < 0),
                 (idx_center_th + n_interp_ghosts >= src_Nxx_plus_2NGHOSTS1), (idx_center_ph - n_interp_ghosts < 0),
@@ -159,66 +265,97 @@ to a set of arbitrary destination points using Lagrange interpolation of a speci
                 idx_center_ph - n_interp_ghosts, idx_center_ph + n_interp_ghosts);
         fprintf(stderr, "Ensure that the destination point is within grid bounds or adjust the interpolation stencil.\n");
 #endif // DEBUG
-#pragma omp critical
         {
-          error_flag = INTERP2D_GENERAL_HORIZON_OUT_OF_BOUNDS; // Set error flag if stencil is out of bounds.
+#ifdef __CUDACC__
+          bhahaha_gpu_set_error(error_flag, INTERP2D_GENERAL_HORIZON_OUT_OF_BOUNDS);
+#else
+          *error_flag = INTERP2D_GENERAL_HORIZON_OUT_OF_BOUNDS; // Set error flag if stencil is out of bounds.
+#endif
         }
-        continue; // Skip interpolation for this destination point to prevent invalid memory access.
+#ifndef __CUDACC__
+      continue; // Skip interpolation for this destination point to prevent invalid memory access.
+#endif
       } // END IF: theta/phi stencil exceeded source-grid bounds
 
       // Additional sanity checks to ensure central index is correctly positioned.
-#ifdef DEBUG
-      const REAL TOLERANCE = 1e-13; // Tolerance to account for floating-point precision.
-      if (fabs(src_r_theta_phi[1][idx_center_th] - theta_dst) > src_dxx1 * (0.5 + TOLERANCE)) {
-        fprintf(stderr, "ERROR: theta center index too far from destination point! %.15e > %.15e\n",
-                fabs(src_r_theta_phi[1][idx_center_th] - theta_dst), src_dxx1 * (0.5 + TOLERANCE));
-      }
-      if (fabs(src_r_theta_phi[2][idx_center_ph] - phi_dst) > src_dxx2 * (0.5 + TOLERANCE)) {
-        fprintf(stderr, "ERROR: phi center index too far from destination point! %.15e > %.15e\n", fabs(src_r_theta_phi[2][idx_center_ph] - phi_dst),
-                src_dxx2 * (0.5 + TOLERANCE));
-      } // END IF: Central index is properly centered
+#if defined(DEBUG) && !defined(__CUDACC__)
+    if (*error_flag == BHAHAHA_SUCCESS) {
+        const REAL TOLERANCE = 1e-13; // Tolerance to account for floating-point precision.
+        if (fabs(src_r_theta_phi[1][idx_center_th] - theta_dst) > src_dxx1 * (0.5 + TOLERANCE)) {
+          fprintf(stderr, "ERROR: theta center index too far from destination point! %.15e > %.15e\n",
+                  fabs(src_r_theta_phi[1][idx_center_th] - theta_dst), src_dxx1 * (0.5 + TOLERANCE));
+        }
+        if (fabs(src_r_theta_phi[2][idx_center_ph] - phi_dst) > src_dxx2 * (0.5 + TOLERANCE)) {
+          fprintf(stderr, "ERROR: phi center index too far from destination point! %.15e > %.15e\n", fabs(src_r_theta_phi[2][idx_center_ph] - phi_dst),
+                  src_dxx2 * (0.5 + TOLERANCE));
+        } // END IF: Central index is properly centered
+      } //END IF: Sanity checks after bound checks
 #endif // DEBUG
     } // END BLOCK: theta/phi stencil bounds and center-index sanity checks
 
-    // Calculate the starting indices for the interpolation stencil in theta and phi directions.
-    const int base_idx_th = idx_center_th - n_interp_ghosts;
-    const int base_idx_ph = idx_center_ph - n_interp_ghosts;
-
-    // Step 1: Precompute differences between destination theta and source grid theta points within the stencil.
-    REAL diffs_th[INTERP_ORDER], diffs_ph[INTERP_ORDER];
-    compute_diffs_xi(INTERP_ORDER, theta_dst, &src_r_theta_phi[1][base_idx_th], diffs_th);
-    compute_diffs_xi(INTERP_ORDER, phi_dst, &src_r_theta_phi[2][base_idx_ph], diffs_ph);
-
-    // Step 2: Precompute combined Lagrange coefficients to reduce computations
-    REAL lagrange_basis_coeffs_th[INTERP_ORDER], lagrange_basis_coeffs_ph[INTERP_ORDER];
-    compute_lagrange_basis_coeffs_xi(INTERP_ORDER, inv_denom, diffs_th, lagrange_basis_coeffs_th);
-    compute_lagrange_basis_coeffs_xi(INTERP_ORDER, inv_denom, diffs_ph, lagrange_basis_coeffs_ph);
-    REAL coeff_2d[INTERP_ORDER][INTERP_ORDER];
-    for (int iph = 0; iph < INTERP_ORDER; iph++) {
-      const REAL coeff_ph_i = lagrange_basis_coeffs_ph[iph];
-      for (int ith = 0; ith < INTERP_ORDER; ith++) {
-        coeff_2d[iph][ith] = coeff_ph_i * lagrange_basis_coeffs_th[ith];
-      } // END LOOP: for ith over theta stencil
-    } // END LOOP: for iph over phi stencil
-
-    // Define a macro to calculate the flattened index for accessing the source grid function.
+    // Skip interpolation for this destination point to prevent invalid memory access.
+    if (*error_flag == BHAHAHA_SUCCESS) {
+      // Calculate the starting indices for the interpolation stencil in theta and phi directions.
+      const int base_idx_th = idx_center_th - n_interp_ghosts;
+      const int base_idx_ph = idx_center_ph - n_interp_ghosts;
+  
+      // Step 1: Precompute differences between destination theta and source grid theta points within the stencil.
+#ifdef __CUDACC__
+      REAL *diffs_th = &s[INTERP_ORDER + (0*blockDim.x + threadIdx.x)*INTERP_ORDER]; 
+      REAL *diffs_ph = &s[INTERP_ORDER + (1*blockDim.x + threadIdx.x)*INTERP_ORDER];
+#else
+      REAL diffs_th[INTERP_ORDER], diffs_ph[INTERP_ORDER];
+#endif
+      compute_diffs_xi(INTERP_ORDER, theta_dst, &src_r_theta_phi[1][base_idx_th], diffs_th);
+      compute_diffs_xi(INTERP_ORDER, phi_dst, &src_r_theta_phi[2][base_idx_ph], diffs_ph);
+  
+      // Step 2: Precompute combined Lagrange coefficients to reduce computations
+#ifdef __CUDACC__
+      REAL *lagrange_basis_coeffs_th = &s[INTERP_ORDER + (2*blockDim.x + threadIdx.x)*INTERP_ORDER];
+      REAL *lagrange_basis_coeffs_ph = &s[INTERP_ORDER + (3*blockDim.x + threadIdx.x)*INTERP_ORDER];
+#else
+      REAL lagrange_basis_coeffs_th[INTERP_ORDER], lagrange_basis_coeffs_ph[INTERP_ORDER];
+#endif
+      compute_lagrange_basis_coeffs_xi(INTERP_ORDER, inv_denom, diffs_th, lagrange_basis_coeffs_th);
+      compute_lagrange_basis_coeffs_xi(INTERP_ORDER, inv_denom, diffs_ph, lagrange_basis_coeffs_ph);
+#ifdef __CUDACC__
+      REAL *coeff_2d = &s[INTERP_ORDER + (4*blockDim.x)*INTERP_ORDER + threadIdx.x*INTERP_ORDER*INTERP_ORDER];
+#else
+      REAL coeff_2d[INTERP_ORDER][INTERP_ORDER];
+#endif
+      for (int iph = 0; iph < INTERP_ORDER; iph++) {
+        const REAL coeff_ph_i = lagrange_basis_coeffs_ph[iph];
+        for (int ith = 0; ith < INTERP_ORDER; ith++) {
+#ifdef __CUDACC__
+          coeff_2d[INTERP_ORDER*iph + ith] = coeff_ph_i * lagrange_basis_coeffs_th[ith];
+#else
+          coeff_2d[iph][ith] = coeff_ph_i * lagrange_basis_coeffs_th[ith];
+#endif
+        } // END LOOP: for ith over theta stencil
+      } // END LOOP: for iph over phi stencil
+  
+      // Define a macro to calculate the flattened index for accessing the source grid function.
 #define SRC_IDX2(j, k) ((j) + src_Nxx_plus_2NGHOSTS1 * (k))
-      // Step 3: Perform the 1D Lagrange interpolation along the radial direction.
-    REAL sum = 0.0;
-
-    for (int iph = 0; iph < INTERP_ORDER; iph++) {
-      const int idx_ph = base_idx_ph + iph;
-      const int base_offset = base_idx_th + src_Nxx_plus_2NGHOSTS1 * idx_ph;
-
-      sum += sum_lagrange_x0_simd(INTERP_ORDER, &src_gf[base_offset], &coeff_2d[iph][0]);
-    } // END LOOP: for iph over phi direction
-
-    // Store the interpolated value for this grid function and destination point.
-    dst_data[dst_pt] = sum * src_invdxx12_INTERP_ORDERm1;
-
+        // Step 3: Perform the 1D Lagrange interpolation along the radial direction.
+      REAL sum = 0.0;
+  
+      for (int iph = 0; iph < INTERP_ORDER; iph++) {
+        const int idx_ph = base_idx_ph + iph;
+        const int base_offset = base_idx_th + src_Nxx_plus_2NGHOSTS1 * idx_ph;
+  
+#ifdef __CUDACC__
+        sum += sum_lagrange_x0_simd(INTERP_ORDER, &src_gf[base_offset], &coeff_2d[iph*INTERP_ORDER]);
+#else
+        sum += sum_lagrange_x0_simd(INTERP_ORDER, &src_gf[base_offset], &coeff_2d[iph][0]);
+#endif
+      } // END LOOP: for iph over phi direction
+  
+      // Store the interpolated value for this grid function and destination point.
+      dst_data[dst_pt] = sum * src_invdxx12_INTERP_ORDERm1;
+    
+    } //END IF: passed sanity checks 
   } // END LOOP: for dst_pt over destination points
-
-  return error_flag; // Return the status of the interpolation process.
+  END_LOOP;
 """
     postfunc = r"""
 #pragma GCC reset_options // Reset compiler optimizations after the function.
@@ -230,6 +367,30 @@ to a set of arbitrary destination points using Lagrange interpolation of a speci
 #define NUM_INTERP_GFS 2
 #define NUM_RESOLUTIONS 3
 #define NUM_DST_PTS 40000000
+
+#ifdef __CUDACC__
+#define THREADSPERBLOCK 64
+#endif
+
+#ifdef __CUDACC__
+__global__ 
+void bah_interpolation_2d_general__uniform_src_grid_kernel(const int n_interp_ghosts, const REAL src_dxx0_val, const REAL src_dxx1_val,
+                                                        const int src_Nxx_plus_2NGHOSTS0, const int src_Nxx_plus_2NGHOSTS1,
+                                                        REAL *restrict d_src_x0x1_0, REAL *restrict d_src_x0x1_1, REAL *restrict d_src_x0x1_2, const REAL *restrict d_src_gf, const int num_dst_pts,
+                                                        const REAL d_dst_pts[][2], REAL *restrict d_dst_data, int *error_flag)
+#else
+void bah_interpolation_2d_general__uniform_src_grid_kernel(const int n_interp_ghosts, const REAL src_dxx0_val, const REAL src_dxx1_val,
+                                                        const int src_Nxx_plus_2NGHOSTS0, const int src_Nxx_plus_2NGHOSTS1,
+                                                        REAL *restrict d_src_x0x1[3], const REAL *restrict d_src_gf, const int num_dst_pts,
+                                                        const REAL d_dst_pts[][2], REAL *restrict d_dst_data, int *error_flag)
+#endif
+{
+#ifdef __CUDACC__
+  REAL *restrict d_src_x0x1[3] = {d_src_x0x1_0, d_src_x0x1_1, d_src_x0x1_2};
+#endif
+  bah_interpolation_2d_general__uniform_src_grid(n_interp_ghosts, src_dxx0_val, src_dxx1_val, src_Nxx_plus_2NGHOSTS0, src_Nxx_plus_2NGHOSTS1,
+                                                         d_src_x0x1, d_src_gf, num_dst_pts, d_dst_pts, d_dst_data, error_flag);
+}
 
 // Analytic functions.
 static inline REAL analytic_function1(REAL x0, REAL x1) { return sin(x0) * cos(x1); }
@@ -322,6 +483,13 @@ int main() {
   REAL *src_gf[NUM_INTERP_GFS] = {NULL};
   REAL *dst_data[NUM_INTERP_GFS] = {NULL};
 
+#ifdef __CUDACC__
+  REAL(*d_dst_pts)[2] = NULL;
+  REAL *d_src_x0x1[3] = {NULL, NULL, NULL};
+  REAL *d_src_gf[NUM_INTERP_GFS] = {NULL};
+  REAL *d_dst_data[NUM_INTERP_GFS] = {NULL};
+#endif
+
   const int n_interp_ghosts = 3;
   const int INTERP_ORDER = 2 * n_interp_ghosts + 1;
 
@@ -336,6 +504,9 @@ int main() {
     return_code = EXIT_FAILURE;
     goto cleanup;
   } // END IF: destination-point allocation failed
+#ifdef __CUDACC__
+  cudaMalloc((void **)&d_dst_pts, sizeof(REAL) * NUM_DST_PTS * 2);
+#endif
 
   for (int gf = 0; gf < NUM_INTERP_GFS; gf++) {
     f_exact[gf] = (REAL *)malloc(sizeof(REAL) * NUM_DST_PTS);
@@ -379,23 +550,63 @@ int main() {
         return_code = EXIT_FAILURE;
         goto cleanup;
       } // END IF: source-gridfunction allocation failed
+#ifdef __CUDACC__
+      cudaMalloc((void **)&d_src_gf[gf], (sizeof(REAL) * size));
+#endif
       dst_data[gf] = (REAL *)malloc(sizeof(REAL) * NUM_DST_PTS);
       if (!dst_data[gf]) {
         fprintf(stderr, "malloc failed for dst_data.\n");
         return_code = EXIT_FAILURE;
         goto cleanup;
       } // END IF: destination-data allocation failed
+#ifdef __CUDACC__
+      cudaMalloc((void **)&d_dst_data[gf], sizeof(REAL) * NUM_DST_PTS);
+#endif
     } // END LOOP: for gf over source grid and destination data arrays
     initialize_src_gf(src_Nxx_plus_2NGHOSTS0, src_Nxx_plus_2NGHOSTS1, src_x0x1, src_gf[0], analytic_function1);
     initialize_src_gf(src_Nxx_plus_2NGHOSTS0, src_Nxx_plus_2NGHOSTS1, src_x0x1, src_gf[1], analytic_function2);
+#ifdef __CUDACC__
+      cudaMalloc((void **)&d_src_x0x1[1], sizeof(REAL) * src_Nxx_plus_2NGHOSTS0);
+      cudaMalloc((void **)&d_src_x0x1[2], sizeof(REAL) * src_Nxx_plus_2NGHOSTS1);
+      cudaMemcpy(d_src_x0x1[1], src_x0x1[1], sizeof(REAL) * src_Nxx_plus_2NGHOSTS0, cudaMemcpyHostToDevice);
+      cudaMemcpy(d_src_x0x1[2], src_x0x1[2], sizeof(REAL) * src_Nxx_plus_2NGHOSTS1, cudaMemcpyHostToDevice);
+#endif
 
 #ifdef _OPENMP
     double start_time = omp_get_wtime();
 #endif
     for (int gf = 0; gf < NUM_INTERP_GFS; gf++) {
-      int error_code =
-          bah_interpolation_2d_general__uniform_src_grid(n_interp_ghosts, src_dxx0_val, src_dxx1_val, src_Nxx_plus_2NGHOSTS0, src_Nxx_plus_2NGHOSTS1,
-                                                         src_x0x1, src_gf[gf], NUM_DST_PTS, dst_pts, dst_data[gf]);
+#ifdef __CUDACC__
+      cudaMemcpy(d_dst_pts, dst_pts, sizeof(REAL) * NUM_DST_PTS * 2, cudaMemcpyHostToDevice);
+      cudaMemcpy(d_dst_data[gf], dst_data[gf], sizeof(REAL) * NUM_DST_PTS, cudaMemcpyHostToDevice);
+  
+      const size_t size = (size_t)src_Nxx_plus_2NGHOSTS0 * src_Nxx_plus_2NGHOSTS1;
+      cudaMemcpy(d_src_gf[gf], src_gf[gf], (sizeof(REAL) * size), cudaMemcpyHostToDevice);
+#endif
+      int error_code = 0;
+#ifdef __CUDACC__
+      int *d_error_code = NULL;
+      cudaMalloc((void **)&d_error_code, sizeof(int));
+      cudaMemcpy(d_error_code, &error_code, sizeof(int), cudaMemcpyHostToDevice);
+#endif
+#ifdef __CUDACC__
+      int num_dst_pts = NUM_DST_PTS;
+      void *Args[] = {(void *)&n_interp_ghosts, &src_dxx0_val, &src_dxx1_val, &src_Nxx_plus_2NGHOSTS0, &src_Nxx_plus_2NGHOSTS1,
+                                                         &d_src_x0x1[0], &d_src_x0x1[1], &d_src_x0x1[2], &d_src_gf[gf], &num_dst_pts, &d_dst_pts, &d_dst_data[gf], &d_error_code};
+      int dev = 0;
+      cudaDeviceProp deviceProp;
+      cudaGetDeviceProperties(&deviceProp, dev);
+      int gridDim = deviceProp.multiProcessorCount;
+      int sharesize = sizeof(REAL) * (INTERP_ORDER + (THREADSPERBLOCK * 4) * INTERP_ORDER + THREADSPERBLOCK * INTERP_ORDER * INTERP_ORDER);
+      cudaLaunchCooperativeKernel((void *)bah_interpolation_2d_general__uniform_src_grid_kernel, gridDim, THREADSPERBLOCK, Args, sharesize);
+      cudaDeviceSynchronize();
+      cudaMemcpy(dst_data[gf], d_dst_data[gf], sizeof(REAL) * NUM_DST_PTS, cudaMemcpyDeviceToHost);
+      cudaMemcpy(&error_code, d_error_code, sizeof(int), cudaMemcpyDeviceToHost);
+      cudaFree(d_error_code);
+#else
+      bah_interpolation_2d_general__uniform_src_grid_kernel(n_interp_ghosts, src_dxx0_val, src_dxx1_val, src_Nxx_plus_2NGHOSTS0, src_Nxx_plus_2NGHOSTS1,
+                                                         src_x0x1, src_gf[gf], NUM_DST_PTS, dst_pts, dst_data[gf], &error_code);
+#endif
       if (error_code != BHAHAHA_SUCCESS) {
         fprintf(stderr, "Interpolation error code: %d for GF %d\n", error_code, gf + 1);
         return_code = error_code;
@@ -423,6 +634,12 @@ int main() {
       printf("Resolution %d: N_x0=%d, h=%.5e, GF %d, L2 error=%.5e\n", res, N_x0, h_arr[res], gf + 1, error_L2_norm[gf][res]);
     } // END LOOP: for gf over L2 error norm
     for (int gf = 0; gf < NUM_INTERP_GFS; gf++) {
+#ifdef __CUDACC__
+      cudaFree(d_src_gf[gf]);
+      d_src_gf[gf] = NULL;
+      cudaFree(d_dst_data[gf]);
+      d_dst_data[gf] = NULL;
+#endif
       free(src_gf[gf]);
       src_gf[gf] = NULL;
       free(dst_data[gf]);
@@ -430,6 +647,10 @@ int main() {
     } // END LOOP: for gf over data for current resolution
     // Changed loop to free coordinate arrays up to index 2
     for (int dim = 1; dim < 3; dim++) {
+#ifdef __CUDACC__
+      cudaFree(d_src_x0x1[dim]);
+      d_src_x0x1[dim] = NULL;
+#endif
       free(src_x0x1[dim]);
       src_x0x1[dim] = NULL;
     } // END LOOP: for dim over coordinate arrays for current resolution
@@ -451,16 +672,26 @@ cleanup:
     printf("\nProgram finished successfully. Cleaning up...\n");
   // END IF: print final status message
   for (int gf = 0; gf < NUM_INTERP_GFS; gf++) {
+#ifdef __CUDACC__
+    cudaFree(d_src_gf[gf]);
+    cudaFree(d_dst_data[gf]);
+#endif
     free(src_gf[gf]);
     free(dst_data[gf]);
   } // END LOOP: for gf over src_gf and dst_data cleanup
   // Changed loop to clean up all three pointers
   for (int dim = 0; dim < 3; dim++) {
+#ifdef __CUDACC__
+    cudaFree(d_src_x0x1[dim]);
+#endif
     free(src_x0x1[dim]);
   } // END LOOP: for dim over src_x0x1 cleanup
   for (int gf = 0; gf < NUM_INTERP_GFS; gf++) {
     free(f_exact[gf]);
   } // END LOOP: for gf over f_exact cleanup
+#ifdef __CUDACC__
+  cudaFree(d_dst_pts);
+#endif
   free(dst_pts);
   return return_code;
 
@@ -477,6 +708,7 @@ cleanup:
         name=name,
         params=params,
         include_CodeParameters_h=False,
+        cfunc_decorators=cfunc_decorators,
         body=body,
         postfunc=postfunc,
     )

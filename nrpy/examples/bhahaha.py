@@ -57,8 +57,8 @@ outrootdir = args.outrootdir
 use_cpp = args.cpp
 use_openmp = not args.no_openmp  # default: True if flag omitted
 
+par.set_parval_from_str("parallelization", "hybrid")
 par.set_parval_from_str("Infrastructure", "BHaH")
-
 #########################################################
 # STEP 1: Code-generation-time parameters
 project_name = "BHaHAHA"
@@ -91,6 +91,8 @@ par.set_parval_from_str("CoordSystem_to_register_CodeParameters", CoordSystem)
 #########################################################
 # STEP 4: Declare core C functions & register each to cfc.CFunction_dict["function_name"]
 BHaH.BHaHAHA.find_horizon.register_CFunction_find_horizon()
+BHaH.BHaHAHA.main_simulation_loop.register_CFunction_main_simulation_loop()
+BHaH.BHaHAHA.store_horizon.register_CFunction_store_horizon()
 BHaH.BHaHAHA.poisoning_set_inputs.register_CFunction_poisoning_set_inputs()
 BHaH.BHaHAHA.poisoning_check_inputs.register_CFunction_poisoning_check_inputs()
 BHaH.BHaHAHA.over_relaxation.register_CFunction_over_relaxation()
@@ -120,6 +122,7 @@ BHaH.xx_tofrom_Cart.register_CFunction_xx_to_Cart(CoordSystem=CoordSystem)
 BHaH.BHaHAHA.diagnostics.register_CFunction_diagnostics()
 BHaH.BHaHAHA.diagnostics_area_centroid_and_Theta_norms.register_CFunction_diagnostics_area_centroid_and_Theta_norms()
 BHaH.BHaHAHA.diagnostics_file_output.register_CFunction_diagnostics_file_output()
+BHaH.BHaHAHA.diagnostics_full.register_CFunction_diagnostics_full()
 BHaH.BHaHAHA.diagnostics_integration_weights.register_CFunction_diagnostics_integration_weights()
 BHaH.BHaHAHA.diagnostics_min_max_mean_radii_wrt_centroid.register_CFunction_diagnostics_min_max_mean_radii_wrt_centroid()
 BHaH.BHaHAHA.diagnostics_proper_circumferences.register_CFunction_diagnostics_proper_circumferences()
@@ -155,17 +158,39 @@ BHaH.BHaHAHA.bcstruct_set_up.register_CFunction_bcstruct_set_up(CoordSystem="Sph
 
 rhs_string = """
 bah_rhs_eval(commondata, params, rfmstruct,  auxevol_gfs, RK_INPUT_GFS, RK_OUTPUT_GFS);
+#ifdef __CUDACC__
+gpu_grid.sync();
+CUDA_ONE_THREAD(gpu_grid) {
+#endif
 // Theta was just evaluated at Nxx1*Nxx2 gridpoints; update counter:
 commondata->bhahaha_diagnostics->Theta_eval_points_counter += params->Nxx1 * params->Nxx2;
-if(commondata->KO_diss_strength > 0.0)
+#ifdef __CUDACC__
+} END_CUDA_ONE_THREAD // END single thread execution for global variable modification
+#endif
+if(commondata->KO_diss_strength > 0.0) {
   bah_KO_apply(commondata, params, rfmstruct,  auxevol_gfs, RK_INPUT_GFS, RK_OUTPUT_GFS);
+#ifdef __CUDACC__
+gpu_grid.sync();
+#endif
+}
 """
+
+post_rhs_string = """
+#ifdef __CUDACC__
+gpu_grid.sync();
+#endif
+bah_apply_bcs_inner_only(commondata, params, bcstruct, RK_OUTPUT_GFS);
+#ifdef __CUDACC__
+gpu_grid.sync();
+#endif
+"""
+
 if not enable_rfm_precompute:
     rhs_string = rhs_string.replace("rfmstruct", "xx")
 BHaH.MoLtimestepping.register_all.register_CFunctions(
     MoL_method=MoL_method,
     rhs_string=rhs_string,
-    post_rhs_string="bah_apply_bcs_inner_only(commondata, params, bcstruct, RK_OUTPUT_GFS);",
+    post_rhs_string=post_rhs_string,
     enable_rfm_precompute=enable_rfm_precompute,
     enable_curviBCs=True,
 )
@@ -194,11 +219,105 @@ par.adjust_CodeParam_default(
     "t_final", 1e30
 )  # Ensure that pseudo-time limit is never hit; instead we limit by iteration counts.
 
+
+
 #########################################################
 # STEP 8: Generate header files, register C functions, set up boundary conditions, and create a Makefile
+BHaHAHA_cuda_macros = """
+/////////////////////////
+// BHaHAHA CUDA MACROS //
+/////////////////////////
+#ifndef CUDART_VERSION
+#error CUDART_VERSION Undefined!
+#elif (CUDART_VERSION < 9000)
+#error BHaHAHA requires CUDA 9.0
+#elif (CUDART_VERSION < 12020)
+#define CUDA_ONE_THREAD(call_group) if (blockIdx.x*blockDim.x + threadIdx.x == 0) {
+#define END_CUDA_ONE_THREAD }
+#elif (CUDART_VERSION >= 12020)
+#define CUDA_ONE_THREAD(call_group) cooperative_groups::invoke_one((call_group), [&]() {
+#define END_CUDA_ONE_THREAD });
+#else
+#error  urecognized CUDART_VERSION
+#endif
+
+#include <cooperative_groups.h>
+#define THREADSPERBLOCK 64
+#define COOPERATIVE_KERNEL_NO_SHARED_MEMORY(kernel_name, kernel_args)                                                                               \
+    cudaLaunchCooperativeKernel((void*)(kernel_name), gridDim, THREADSPERBLOCK, (kernel_args));
+
+#define COOPERATIVE_KERNEL_SHARED_MEMORY(kernel_name, kernel_args, kernel_threads_per_block, kernel_sharesize)                                                                \
+    cudaLaunchCooperativeKernel((void*)(kernel_name), gridDim, (kernel_threads_per_block), (kernel_args), (kernel_sharesize));
+
+#define GET_COOPERATIVE_KERNEL(_1, _2, _3, NAME, ...) NAME
+#define COOPERATIVE_KERNEL(kernel_name, ...)                          \
+  do {                                                                \
+    int dev;                                                          \
+    cudaGetDevice(&dev);                                              \
+    cudaDeviceProp deviceProp;                                        \
+    cudaGetDeviceProperties(&deviceProp, dev);                        \
+    if (!deviceProp.cooperativeLaunch) { \
+      fprintf(stderr, "*** Cannot launch cooperative kernels *** FAILED - ABORTING\\n"); \
+      exit(1); \
+    } \
+    int gridDim = deviceProp.multiProcessorCount;                     \
+    GET_COOPERATIVE_KERNEL(__VA_ARGS__, COOPERATIVE_KERNEL_SHARED_MEMORY, 0, COOPERATIVE_KERNEL_NO_SHARED_MEMORY)(kernel_name, __VA_ARGS__)         \
+    cudaCheckErrors(cudaKernel, #kernel_name);                        \
+    cudaDeviceSynchronize();                                          \
+    cudaCheckErrors(cudaKernel, #kernel_name);                        \
+  } while (0); 
+
+/////////////////////////
+//BHaHAHA CUDA HELPERS //
+/////////////////////////
+/* Records the first error */
+__device__ static inline
+int bhahaha_gpu_set_error(int *error_flag, int code)
+{
+  /* First error wins: change code from 0 to 'code' atomically. */
+  return atomicCAS(error_flag, 0, code);
+}
+
+/**
+ * Function that leverages CUDA's atomicCAS to compute the minimum between 
+ * a double stored at the initial address and a new double. Akin to CUDA's 
+ * atomicMin function but for doubles, this function returns the previous 
+ * value stored at the original address.
+ */
+__device__ static REAL atomicMin_double(REAL* address, REAL val)
+{
+  unsigned long long int* address_as_ull = (unsigned long long int*) address;
+  unsigned long long int old = *address_as_ull, assumed;
+  do {
+    assumed = old;
+    old = atomicCAS(address_as_ull, assumed, 
+        __double_as_longlong(fmin(val, __longlong_as_double(assumed))));
+  } while (assumed != old);
+  return __longlong_as_double(old);
+}
+
+/**
+ * Function that leverages CUDA's atomicCAS to compute the maximium between 
+ * a double stored at the initial address and a new double. Akin to CUDA's 
+ * atomicMax function but for doubles, this function returns the previous 
+ * value stored at the original address.
+ */
+__device__ static REAL atomicMax_double(REAL* address, REAL val)
+{
+  unsigned long long int* address_as_ull = (unsigned long long int*) address;
+  unsigned long long int old = *address_as_ull, assumed;
+  do {
+    assumed = old;
+    old = atomicCAS(address_as_ull, assumed, 
+        __double_as_longlong(fmax(val, __longlong_as_double(assumed))));
+  } while (assumed != old);
+  return __longlong_as_double(old);
+}
+"""
 BHaH.CodeParameters.write_CodeParameters_h_files(project_dir=project_dir)
 BHaH.CodeParameters.register_CFunctions_params_commondata_struct_set_to_default()
 BHaH.BHaH_defines_h.output_BHaH_defines_h(project_dir=project_dir)
+BHaH.BHaH_device_defines_h.output_device_headers(project_dir=project_dir, additional_macros_str=BHaHAHA_cuda_macros, num_streams=1)
 
 #########################################################
 # STEP 9: Copy files and construct Makefile
@@ -218,6 +337,7 @@ BHaH.Makefile_helpers.output_CFunctions_function_prototypes_and_construct_Makefi
     create_lib=True,
     static_lib=True,
     use_openmp=use_openmp,
+    hybrid_compile=True,
 )
 
 # Append latest error codes & error message function prototype to BHaHAHA.h
@@ -251,7 +371,13 @@ BHaHAHA_h += "} bhahaha_error_codes;\n"
 BHaHAHA_h += """
 // Function: bah_error_message
 // Interprets bah_find_horizon() error codes & returns a useful string.
+#ifdef __cplusplus
+extern "C" {
+#endif
 const char *bah_error_message(const bhahaha_error_codes error_code);
+#ifdef __cplusplus
+}
+#endif
 //===============================================
 
 #endif // BHAHAHA_HEADER_H

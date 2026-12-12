@@ -1,6 +1,9 @@
 #ifndef BHAHAHA_HEADER_H
 #define BHAHAHA_HEADER_H
 
+#ifdef __CUDACC__
+#define restrict __restrict__
+#endif
 // Definition of REAL data type, using double by default.
 #ifndef REAL
 #define REAL double
@@ -223,20 +226,19 @@ typedef struct {
 //==================
 // PUBLIC FUNCTIONS
 //==================
+#ifdef __cplusplus
+extern "C" {
+#endif
 // bah_poisoning_*(): Poison inputs into BHaHAHA and check whether the values have been set properly:
 // (highly recommended) Call bah_poisoning_set_inputs() before external NR code sets BHaHAHA inputs.
 void bah_poisoning_set_inputs(bhahaha_params_and_data_struct *restrict params);
 // (highly recommended) Call bah_poisoning_check_inputs() right before bah_find_horizon(), to check whether external NR code has set inputs properly.
 void bah_poisoning_check_inputs(const bhahaha_params_and_data_struct *restrict params);
 // (required): Set up the (holey) spherical grid for BHaHAHA
-#if defined(__cplusplus) || !defined(__STDC_VERSION__) || (__STDC_VERSION__ < 199901L)
-// C++ and pre-C99 C do not support variable-length array parameters.
 void bah_radial_grid_cell_centered_set_up(const int Nr_interp_max, const REAL max_search_radius, const REAL input_r_min, const REAL input_r_max,
                                           int *restrict output_Nr_interp, REAL *restrict output_r_min, REAL *restrict output_dr, REAL *radii);
-#else
-void bah_radial_grid_cell_centered_set_up(const int Nr_interp_max, const REAL max_search_radius, const REAL input_r_min, const REAL input_r_max,
-                                          int *restrict output_Nr_interp, REAL *restrict output_r_min, REAL *restrict output_dr,
-                                          REAL radii[Nr_interp_max]);
+#ifdef __CUDACC__
+__host__ __device__
 #endif
 void bah_xyz_center_r_minmax(const bhahaha_params_and_data_struct *restrict pars, REAL *restrict x_center, REAL *restrict y_center,
                              REAL *restrict z_center, REAL *restrict r_min, REAL *restrict r_max);
@@ -246,3 +248,6 @@ int bah_find_horizon(bhahaha_params_and_data_struct *restrict bhahaha_params_and
 void bah_diagnostics_file_output(const bhahaha_diagnostics_struct *diags, const bhahaha_params_and_data_struct *bhahaha_params_and_data,
                                  int N_horizons, const REAL x_center_input, const REAL y_center_input, const REAL z_center_input,
                                  const char *output_directory);
+#ifdef __cplusplus
+}
+#endif

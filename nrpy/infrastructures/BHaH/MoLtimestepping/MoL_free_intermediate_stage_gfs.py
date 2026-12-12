@@ -33,6 +33,7 @@ def register_CFunction_MoL_free_intermediate_levels(
                          number of intermediate stages.
     :param MoL_method: Name of the Method of Lines scheme whose intermediate arrays should
                        be freed (for example, "RK4", "RK3", or "RK2").
+     
 
     Doctests:
     TBD
@@ -64,7 +65,7 @@ def register_CFunction_MoL_free_intermediate_levels(
         Butcher_dict, MoL_method=MoL_method
     )
     body = ""
-    free_macro = "BHAH_FREE_DEVICE" if parallelization == "cuda" else "BHAH_FREE"
+    free_macro = "BHAH_FREE_DEVICE" if parallelization == "cuda" else "BHAH_FREE_HYBRID" if parallelization == "hybrid" else "BHAH_FREE"
     for gridfunctions in intermediate_stage_gfs_gridfunctions_list:
         body += f"{free_macro}(gridfuncs->{gridfunctions});\n"
 
