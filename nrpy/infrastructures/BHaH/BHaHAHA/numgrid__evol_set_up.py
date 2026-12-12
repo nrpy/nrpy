@@ -236,11 +236,11 @@ void bah_numgrid__evol_set_up_kernel(commondata_struct *restrict commondata, gri
   // Create device side copy of commondata and griddata
   commondata_struct *d_commondata = NULL;
   BHAH_MALLOC_DEVICE(d_commondata, sizeof(commondata_struct));
-  BHAH_COPY_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
+  BHAH_MEMCPY_HOST_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
 
   griddata_struct *d_griddata = NULL;
   BHAH_MALLOC_DEVICE(d_griddata, sizeof(griddata_struct));
-  BHAH_COPY_TO_DEVICE(d_griddata, griddata, sizeof(griddata_struct));
+  BHAH_MEMCPY_HOST_TO_DEVICE(d_griddata, griddata, sizeof(griddata_struct));
 #endif
   
   // Initialize cell-centered grid coordinate arrays and define reference metric precompute lookup arrays.
@@ -263,7 +263,7 @@ void bah_numgrid__evol_set_up_kernel(commondata_struct *restrict commondata, gri
     commondata->bcstruct_Nxx_plus_2NGHOSTS2 = params->Nxx_plus_2NGHOSTS2;
 #ifdef __CUDACC__
     // Update device side commondata copy
-    BHAH_COPY_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
+    BHAH_MEMCPY_HOST_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
 #endif
     
     bah_bcstruct_set_up(commondata, &griddata->params, griddata[grid].xx, &griddata[grid].bcstruct);

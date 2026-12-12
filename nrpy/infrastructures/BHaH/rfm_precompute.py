@@ -450,7 +450,7 @@ def register_CFunctions_rfm_precompute(
 BHAH_MALLOC__PtrMember(rfmstruct, {m}, sizeof(REAL) * ({sz}));
 #endif
 """ for m, sz in rfm_precompute.member_specs)
-            malloc_lines += "#ifdef __CUDACC__\nBHAH_COPY_TO_DEVICE(rfmstruct, tmp_rfmstruct, sizeof(rfm_struct));\nfree(tmp_rfmstruct);\n#endif\n"
+            malloc_lines += "#ifdef __CUDACC__\nBHAH_MEMCPY_HOST_TO_DEVICE(rfmstruct, tmp_rfmstruct, sizeof(rfm_struct));\nfree(tmp_rfmstruct);\n#endif\n"
             malloc_body = f"""
 {malloc_lines}"""
         else:
@@ -477,7 +477,7 @@ IFCUDARUN({{
             free_lines = """
 #ifdef __CUDACC__
   rfm_struct tmp_rfmstruct;
-  BHAH_COPY_FROM_DEVICE(&tmp_rfmstruct, rfmstruct, sizeof(rfm_struct));
+  BHAH_MEMCPY_DEVICE_TO_HOST(&tmp_rfmstruct, rfmstruct, sizeof(rfm_struct));
 #endif
 """
             free_lines += "\n".join(f"""

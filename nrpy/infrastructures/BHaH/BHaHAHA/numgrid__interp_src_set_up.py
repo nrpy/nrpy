@@ -114,12 +114,18 @@ enum {{
 // Values 0..2 in interp_src_gf_deriv_dst_dirn select the destination derivative direction;
 // -1 marks non-derivative fields. interp_src_gf_deriv_src_gf maps each derivative
 // family to the sibling source gridfunction for each mapped source derivative direction.
+#ifdef __CUDACC__
+__constant__
+#endif
 """
     deriv_dst_dirn_values = ", ".join(map(str, interp_src_deriv_dst_dirn))
     deriv_src_gf_rows = ",\n  ".join(
         "{ " + ", ".join(map(str, row)) + " }" for row in interp_src_deriv_src_gf
     )
     BHaH_defines_contrib += rf"""static const int8_t interp_src_gf_deriv_dst_dirn[{len(list_of_interp_src_gf_names_ranks)}] = {{ {deriv_dst_dirn_values} }};
+#ifdef __CUDACC__
+__constant__
+#endif
 static const int16_t interp_src_gf_deriv_src_gf[{len(list_of_interp_src_gf_names_ranks)}][3] = {{
   {deriv_src_gf_rows}
 }};
@@ -307,10 +313,11 @@ static void apply_bcs_interp_src(commondata_struct *restrict commondata, bc_stru
         LOOP("omp for", pt, 0, bc_info->num_inner_boundary_points) {
           const int dstpt = interp_src_bcstruct->inner_bc_array[pt].dstpt;
           const int srcpt = interp_src_bcstruct->inner_bc_array[pt].srcpt;
+          const innerpt_bc_struct *restrict bc = &interp_src_bcstruct->inner_bc_array[pt];
+          const int base_sign = bc->parity[interp_src_gf_parity[which_gf]];
 
           // Apply boundary condition by copying and adjusting with parity.
-          commondata->interp_src_gfs[IDX4pt(which_gf, dstpt)] =
-              interp_src_bcstruct->inner_bc_array[pt].parity[interp_src_gf_parity[which_gf]] * commondata->interp_src_gfs[IDX4pt(which_gf, srcpt)];
+          commondata->interp_src_gfs[IDX4pt(which_gf, dstpt)] = (REAL)base_sign * commondata->interp_src_gfs[IDX4pt(which_gf, srcpt)];
         } // END LOOP: pt over inner boundary points
         END_LOOP;
         break;
@@ -340,14 +347,33 @@ static void apply_bcs_interp_src(commondata_struct *restrict commondata, bc_stru
     const bc_info_struct *restrict bc_info = &interp_src_bcstruct->bc_info;
 
     // Step 4.b: Apply boundary conditions across all grid functions and boundary points.
-    //FIXME: Updated version in nrpy main
     LOOP("omp parallel for collapse(2)", pt, 0, bc_info->num_inner_boundary_points, which_gf, 0, NUM_INTERP_SRC_GFS) {
-        const int dstpt = interp_src_bcstruct->inner_bc_array[pt].dstpt;
-        const int srcpt = interp_src_bcstruct->inner_bc_array[pt].srcpt;
+      const int deriv_dst_dirn = interp_src_gf_deriv_dst_dirn[which_gf];
+      const bool gf_is_derivative = deriv_dst_dirn >= 0;
+      const int base_parity = interp_src_gf_parity[which_gf];
+      const int dstpt = interp_src_bcstruct->inner_bc_array[pt].dstpt;
+      const int srcpt = interp_src_bcstruct->inner_bc_array[pt].srcpt;
 
-        // Apply boundary condition with parity correction for derivative calculations.
-        commondata->interp_src_gfs[IDX4pt(which_gf, dstpt)] =
-            interp_src_bcstruct->inner_bc_array[pt].parity[interp_src_gf_parity[which_gf]] * commondata->interp_src_gfs[IDX4pt(which_gf, srcpt)];
+      const innerpt_bc_struct *restrict bc = &interp_src_bcstruct->inner_bc_array[pt];
+      const int base_sign = bc->parity[base_parity];
+
+      if (!gf_is_derivative) {
+        const REAL src_val = commondata->interp_src_gfs[IDX4pt(which_gf, srcpt)];
+        commondata->interp_src_gfs[IDX4pt(which_gf, dstpt)] = (REAL)base_sign * src_val;
+      } // END IF: gridfunction is not a stored coordinate derivative
+      else {
+        // Stored coordinate derivatvies transform as the base field times teh
+        // coordinate-map Jacobian parity:
+        //   partial_dst(ghost) = base_sign * sum_src_derive_jacobian[dst][src] * partial_src(inbounds).
+        REAL deriv_sum = 0.0;
+        for (int src_dirn = 0; src_dirn < 3; src_dirn++) {
+          const int src_gf = interp_src_gf_deriv_src_gf[which_gf][src_dirn];
+          const int jac_sign = bc->deriv_jacobian[deriv_dst_dirn][src_dirn];
+          if (src_gf >= 0 && jac_sign != 0)
+            deriv_sum += (REAL)jac_sign * commondata->interp_src_gfs[IDX4pt(src_gf, srcpt)];
+        } // END LOOP: for src_drn over source derivative directions
+        commondata->interp_src_gfs[IDX4pt(which_gf, dstpt)] = (REAL)base_sign * deriv_sum;
+      } // END  ELSE: gridfunction is a stored coordinate derivative
     } // END LOOP: (pt, which_gf) over (inner boundary points, gridfunctions)
     END_LOOP;
   } // END BLOCK: Step 4 enforce boundary conditions on all interpolation-source gridfunctions
@@ -435,7 +461,7 @@ and computes necessary spatial derivatives.
 
 #ifdef __CUDACC__
   // Update device side commondata
-  BHAH_COPY_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
+  BHAH_MEMCPY_HOST_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
 #endif
 
   // Step 3: Initialize coordinate arrays and Perform interpolation from external input to the interpolation source grid.
@@ -444,7 +470,7 @@ and computes necessary spatial derivatives.
 #ifdef __CUDACC__
     void *Args[] = {&d_commondata};
     COOPERATIVE_KERNEL(initialize_and_interpolate, Args);
-    BHAH_COPY_FROM_DEVICE(commondata, d_commondata, sizeof(commondata_struct));
+    BHAH_MEMCPY_DEVICE_TO_HOST(commondata, d_commondata, sizeof(commondata_struct));
 #else
     initialize_and_interpolate(commondata);
 #endif 
@@ -490,12 +516,12 @@ and computes necessary spatial derivatives.
     // Create a device side copy of interp_src_bcstruct
     bc_struct *d_interp_src_bcstruct = NULL;
     BHAH_MALLOC_DEVICE(d_interp_src_bcstruct, sizeof(bc_struct));
-    BHAH_COPY_TO_DEVICE(d_interp_src_bcstruct, &interp_src_bcstruct, sizeof(bc_struct));
+    BHAH_MEMCPY_HOST_TO_DEVICE(d_interp_src_bcstruct, &interp_src_bcstruct, sizeof(bc_struct));
 #endif
 
     // Apply boundary conditions and compute necessary spacial derivatives
 #ifdef __CUDACC__
-    BHAH_COPY_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
+    BHAH_MEMCPY_HOST_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
     void *Args[] = {&d_commondata, &d_interp_src_bcstruct};
     COOPERATIVE_KERNEL(apply_bcs_interp_src, Args);
 #else

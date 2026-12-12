@@ -366,10 +366,10 @@ int main() {
       goto cleanup;
     }
 #ifdef __CUDACC__
-    BHAH_COPY_TO_DEVICE(d_src_gf,src_gf, sizeof(REAL) * NUM_INTERP_SRC_GFS * total_src_pts);
+    BHAH_MEMCPY_HOST_TO_DEVICE(d_src_gf,src_gf, sizeof(REAL) * NUM_INTERP_SRC_GFS * total_src_pts);
     for (int i = 0; i < 3; i++) {
       BHAH_MALLOC_DEVICE(d_src_r_theta_phi[i], sizeof(REAL) * src_Nxx_plus_2NGHOSTS[i]);
-      BHAH_COPY_TO_DEVICE(d_src_r_theta_phi[i], src_r_theta_phi[i], sizeof(REAL) * src_Nxx_plus_2NGHOSTS[i]);
+      BHAH_MEMCPY_HOST_TO_DEVICE(d_src_r_theta_phi[i], src_r_theta_phi[i], sizeof(REAL) * src_Nxx_plus_2NGHOSTS[i]);
     }
 #endif
 
@@ -424,14 +424,14 @@ int main() {
     const int NUM_TIMES = 90000;
 
 #ifdef __CUDACC__
-    BHAH_COPY_TO_DEVICE(d_dst_radii, dst_radii, sizeof(REAL) * total_dst_pts);
-    BHAH_COPY_TO_DEVICE(d_dst_interp_gfs, dst_interp_gfs, sizeof(REAL) * NUM_INTERP_SRC_GFS * total_dst_pts);
+    BHAH_MEMCPY_HOST_TO_DEVICE(d_dst_radii, dst_radii, sizeof(REAL) * total_dst_pts);
+    BHAH_MEMCPY_HOST_TO_DEVICE(d_dst_interp_gfs, dst_interp_gfs, sizeof(REAL) * NUM_INTERP_SRC_GFS * total_dst_pts);
     commondata_struct *d_commondata = NULL;
     params_struct *d_params = NULL;
     BHAH_MALLOC_DEVICE(d_commondata, sizeof(commondata_struct));
     BHAH_MALLOC_DEVICE(d_params, sizeof(params_struct));
-    BHAH_COPY_TO_DEVICE(d_commondata, &commondata, sizeof(commondata_struct));
-    BHAH_COPY_TO_DEVICE(d_params, &params, sizeof(params_struct));
+    BHAH_MEMCPY_HOST_TO_DEVICE(d_commondata, &commondata, sizeof(commondata_struct));
+    BHAH_MEMCPY_HOST_TO_DEVICE(d_params, &params, sizeof(params_struct));
 #endif
 
     for (int n = 0; n < NUM_TIMES; n++) {
@@ -452,12 +452,12 @@ int main() {
         break;
     }
 #ifdef __CUDACC__
-    BHAH_COPY_FROM_DEVICE(&commondata, d_commondata, sizeof(commondata_struct));
+    BHAH_MEMCPY_DEVICE_TO_HOST(&commondata, d_commondata, sizeof(commondata_struct));
     BHAH_FREE_DEVICE(d_commondata);
-    BHAH_COPY_FROM_DEVICE(&params, d_params, sizeof(params_struct));
+    BHAH_MEMCPY_DEVICE_TO_HOST(&params, d_params, sizeof(params_struct));
     BHAH_FREE_DEVICE(d_params);
-    BHAH_COPY_FROM_DEVICE(dst_radii, d_dst_radii, sizeof(REAL) * total_dst_pts);
-    BHAH_COPY_FROM_DEVICE(dst_interp_gfs, d_dst_interp_gfs, sizeof(REAL) * NUM_INTERP_SRC_GFS * total_dst_pts);
+    BHAH_MEMCPY_DEVICE_TO_HOST(dst_radii, d_dst_radii, sizeof(REAL) * total_dst_pts);
+    BHAH_MEMCPY_DEVICE_TO_HOST(dst_interp_gfs, d_dst_interp_gfs, sizeof(REAL) * NUM_INTERP_SRC_GFS * total_dst_pts);
 #endif
  
 #ifdef _OPENMP

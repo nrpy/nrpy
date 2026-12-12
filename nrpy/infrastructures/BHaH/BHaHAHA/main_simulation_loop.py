@@ -47,9 +47,6 @@ __global__
   //Set up cooperative group
   namespace cg = cooperative_groups;
   cg::grid_group gpu_grid = cg::this_grid();
-
-  // Set up shared memory array
-  extern __shared__ REAL s[];
 #endif
 
   bhahaha_params_and_data_struct *bhahaha_params_and_data = commondata->bhahaha_params_and_data;

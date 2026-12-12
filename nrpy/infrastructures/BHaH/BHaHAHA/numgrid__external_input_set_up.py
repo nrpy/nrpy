@@ -387,7 +387,7 @@ This function performs the following steps:
   // Step 1: Unpack input parameters from the common data structure.
 #ifdef __CUDACC__
   bhahaha_params_and_data_struct *restrict bhahaha_params_and_data = (bhahaha_params_and_data_struct*)malloc(sizeof(bhahaha_params_and_data_struct));
-  BHAH_COPY_FROM_DEVICE(bhahaha_params_and_data, commondata->bhahaha_params_and_data, sizeof(bhahaha_params_and_data_struct));
+  BHAH_MEMCPY_DEVICE_TO_HOST(bhahaha_params_and_data, commondata->bhahaha_params_and_data, sizeof(bhahaha_params_and_data_struct));
 #else
   const bhahaha_params_and_data_struct *restrict bhahaha_params_and_data = commondata->bhahaha_params_and_data;
 #endif
@@ -434,7 +434,7 @@ This function performs the following steps:
   const int total_elements_no_gzs = bhahaha_params_and_data->Nr_external_input * commondata->external_input_Nxx1 * commondata->external_input_Nxx2;
   REAL *restrict d_external_input_gfs_no_gzs = NULL;
   BHAH_MALLOC_DEVICE(d_external_input_gfs_no_gzs, sizeof(REAL) * NUM_EXT_INPUT_CARTESIAN_GFS * total_elements_no_gzs);
-  BHAH_COPY_TO_DEVICE(d_external_input_gfs_no_gzs, commondata->external_input_gfs_Cart_basis_no_gzs,
+  BHAH_MEMCPY_HOST_TO_DEVICE(d_external_input_gfs_no_gzs, commondata->external_input_gfs_Cart_basis_no_gzs,
              sizeof(REAL) * NUM_EXT_INPUT_CARTESIAN_GFS * total_elements_no_gzs);
   commondata->external_input_gfs_Cart_basis_no_gzs = d_external_input_gfs_no_gzs;
 #endif
@@ -480,7 +480,7 @@ This function performs the following steps:
   //Allocate and initialize device side copy of commondata
   commondata_struct *d_commondata = NULL;
   BHAH_MALLOC_DEVICE(d_commondata, sizeof(commondata_struct));
-  BHAH_COPY_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
+  BHAH_MEMCPY_HOST_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
 #endif
 
   {
@@ -489,7 +489,7 @@ This function performs the following steps:
     COOPERATIVE_KERNEL(initialize_transform_and_rescale, Args);
 
     //Copy changes to host side commondata  
-    BHAH_COPY_FROM_DEVICE(commondata, d_commondata, sizeof(commondata_struct));
+    BHAH_MEMCPY_DEVICE_TO_HOST(commondata, d_commondata, sizeof(commondata_struct));
 #else
     initialize_transform_and_rescale(commondata);
 #endif
@@ -526,13 +526,13 @@ This function performs the following steps:
     //Create a device side copy of external_input_bcstruct
     bc_struct *d_external_input_bcstruct = NULL;
     BHAH_MALLOC_DEVICE(d_external_input_bcstruct, sizeof(bc_struct));
-    BHAH_COPY_TO_DEVICE(d_external_input_bcstruct, &external_input_bcstruct, sizeof(bc_struct));
+    BHAH_MEMCPY_HOST_TO_DEVICE(d_external_input_bcstruct, &external_input_bcstruct, sizeof(bc_struct));
 #endif
 
     // Step 5.c: Apply boundary conditions
     {
 #ifdef __CUDACC__
-      BHAH_COPY_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
+      BHAH_MEMCPY_HOST_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
       void *Args[] = {&d_commondata, &d_external_input_bcstruct};
       COOPERATIVE_KERNEL(apply_bcs_external_src, Args);
 #else

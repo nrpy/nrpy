@@ -88,9 +88,6 @@ void bah_diagnostics_final(commondata_struct *restrict commondata, griddata_stru
   // Set up cooperative group
   namespace cg = cooperative_groups;
   cg::grid_group gpu_grid = cg::this_grid();      
-  
-  // Set up shared memory
-  extern __shared__ REAL s[]; 
 #endif
   
   // Compute minimum, maximum, and mean radii with respect to the centroid.

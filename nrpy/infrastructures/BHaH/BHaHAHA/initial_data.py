@@ -129,11 +129,11 @@ static void set_initial_data(commondata_struct *restrict commondata, griddata_st
   // Create device side copies of commondata and griddata
   commondata_struct *d_commondata = NULL;
   BHAH_MALLOC_DEVICE(d_commondata, sizeof(commondata_struct));
-  BHAH_COPY_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
+  BHAH_MEMCPY_HOST_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
 
   griddata_struct *d_griddata = NULL;
   BHAH_MALLOC_DEVICE(d_griddata, sizeof(griddata_struct));
-  BHAH_COPY_TO_DEVICE(d_griddata, griddata, sizeof(griddata_struct));
+  BHAH_MEMCPY_HOST_TO_DEVICE(d_griddata, griddata, sizeof(griddata_struct));
 #endif
     
 #ifdef __CUDACC__
@@ -152,7 +152,7 @@ static void set_initial_data(commondata_struct *restrict commondata, griddata_st
 
 #ifdef __CUDACC__
   // Retrieve commondata
-  BHAH_COPY_FROM_DEVICE(commondata, d_commondata, sizeof(commondata_struct));
+  BHAH_MEMCPY_DEVICE_TO_HOST(commondata, d_commondata, sizeof(commondata_struct));
   // Free device side copies of commondata and griddata
   BHAH_FREE_DEVICE(d_commondata);
   BHAH_FREE_DEVICE(d_griddata);

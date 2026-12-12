@@ -73,9 +73,6 @@ __device__
   // Set up cooperative group 
   namespace cg = cooperative_groups;
   cg::grid_group gpu_grid = cg::this_grid();
-
-  // Set up shared memory
-  extern __shared__ REAL s[]; 
   #endif
   // Check if diagnostics should be performed at the current iteration.
   if (commondata->nn % commondata->output_diagnostics_every_nn == 0) {

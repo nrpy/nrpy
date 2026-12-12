@@ -1177,16 +1177,16 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
 #ifdef __CUDACC__
   commondata_struct *d_commondata = NULL;
   BHAH_MALLOC_DEVICE(d_commondata, sizeof(commondata_struct));
-  BHAH_COPY_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
+  BHAH_MEMCPY_HOST_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
 
   bc_struct *d_bcstruct = NULL;
   BHAH_MALLOC_DEVICE(d_bcstruct, sizeof(bc_struct));
-  BHAH_COPY_TO_DEVICE(d_bcstruct, bcstruct, sizeof(bc_struct));
+  BHAH_MEMCPY_HOST_TO_DEVICE(d_bcstruct, bcstruct, sizeof(bc_struct));
 
   params_struct *d_bc_params = NULL;
   if (bc_params != NULL) {
     BHAH_MALLOC_DEVICE(d_bc_params, sizeof(params_struct));
-    BHAH_COPY_TO_DEVICE(d_bc_params, bc_params, sizeof(params_struct));
+    BHAH_MEMCPY_HOST_TO_DEVICE(d_bc_params, bc_params, sizeof(params_struct));
   }
 #endif
 
@@ -1197,8 +1197,8 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
 #ifdef __CUDACC__
     void *Args[] = {(void *)&d_commondata, (void *)&d_bc_params, (void *)&xx[0], (void *)&xx[1], (void *)&xx[2], &d_bcstruct};
     COOPERATIVE_KERNEL(count_num_inner_pts, Args); 
-    BHAH_COPY_FROM_DEVICE(commondata, d_commondata, sizeof(commondata_struct));
-    BHAH_COPY_FROM_DEVICE(bcstruct, d_bcstruct, sizeof(bc_struct));
+    BHAH_MEMCPY_DEVICE_TO_HOST(commondata, d_commondata, sizeof(commondata_struct));
+    BHAH_MEMCPY_DEVICE_TO_HOST(bcstruct, d_bcstruct, sizeof(bc_struct));
 #else 
     count_num_inner_pts(commondata, bc_params, xx, bcstruct);
 #endif
@@ -1216,7 +1216,7 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
     bcstruct->inner_bc_array = NULL;
     BHAH_MALLOC_HYBRID(bcstruct->inner_bc_array, sizeof(innerpt_bc_struct) * num_inner);
 #ifdef __CUDACC__
-    BHAH_COPY_TO_DEVICE(d_bcstruct, bcstruct, sizeof(bc_struct));
+    BHAH_MEMCPY_HOST_TO_DEVICE(d_bcstruct, bcstruct, sizeof(bc_struct));
 #endif
 
     // Then set inner_bc_array:
@@ -1228,7 +1228,7 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
     cudaCheckErrors(cudaKernel, "set_inner_pts failure");
     cudaDeviceSynchronize();
     BHAH_FREE_DEVICE(which_inner);
-    BHAH_COPY_FROM_DEVICE(commondata, d_commondata, sizeof(commondata_struct));
+    BHAH_MEMCPY_DEVICE_TO_HOST(commondata, d_commondata, sizeof(commondata_struct));
 #else
     set_inner_pts(commondata, bc_params, xx, bcstruct);
 #endif
@@ -1324,11 +1324,11 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
   } // END LOOP over ghostzones
 
 #ifdef __CUDACC__
-  BHAH_COPY_TO_DEVICE(d_bcstruct, bcstruct, sizeof(bc_struct));
+  BHAH_MEMCPY_HOST_TO_DEVICE(d_bcstruct, bcstruct, sizeof(bc_struct));
   set_outer_pts<<<1, 64>>>(d_commondata, d_bc_params, xx[0], xx[1], xx[2], d_bcstruct);
   cudaCheckErrors(cudaKernel, "set_outer_points failure");
-  BHAH_COPY_FROM_DEVICE(commondata, d_commondata, sizeof(commondata_struct));
-  BHAH_COPY_FROM_DEVICE(bcstruct, d_bcstruct, sizeof(bc_struct));
+  BHAH_MEMCPY_DEVICE_TO_HOST(commondata, d_commondata, sizeof(commondata_struct));
+  BHAH_MEMCPY_DEVICE_TO_HOST(bcstruct, d_bcstruct, sizeof(bc_struct));
   BHAH_FREE_DEVICE(d_commondata);
   BHAH_FREE_DEVICE(d_bcstruct);
   BHAH_FREE_DEVICE(d_bc_params);

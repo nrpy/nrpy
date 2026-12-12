@@ -407,7 +407,7 @@ int main() {
 #ifdef __CUDACC__
   for (int i = 0; i < 3; i++) {
     BHAH_MALLOC_DEVICE(d_dst_r_theta_phi[i], sizeof(REAL) * dst_Nxx_plus_2NGHOSTS[i]);
-    BHAH_COPY_TO_DEVICE(d_dst_r_theta_phi[i], dst_r_theta_phi[i], sizeof(REAL) * dst_Nxx_plus_2NGHOSTS[i]);
+    BHAH_MEMCPY_HOST_TO_DEVICE(d_dst_r_theta_phi[i], dst_r_theta_phi[i], sizeof(REAL) * dst_Nxx_plus_2NGHOSTS[i]);
   }
 #endif
 
@@ -419,7 +419,7 @@ int main() {
   } // END IF: destination gridfunction allocation failed
 #ifdef __CUDACC__
     BHAH_MALLOC_DEVICE(d_dst_gfs, sizeof(REAL) * NUM_EXT_INPUT_CONFORMAL_GFS * total_dst_pts);
-    BHAH_COPY_TO_DEVICE(d_dst_gfs, dst_gfs, sizeof(REAL) * NUM_EXT_INPUT_CONFORMAL_GFS * total_dst_pts);
+    BHAH_MEMCPY_HOST_TO_DEVICE(d_dst_gfs, dst_gfs, sizeof(REAL) * NUM_EXT_INPUT_CONFORMAL_GFS * total_dst_pts);
 #endif
 
   for (int res = 0; res < NUM_RESOLUTIONS; res++) {
@@ -436,7 +436,7 @@ int main() {
 #ifdef __CUDACC__
     for (int i = 0; i < 3; i++) {
       BHAH_MALLOC_DEVICE(d_src_r_theta_phi[i], sizeof(REAL) * src_Nxx_plus_2NGHOSTS[i]);
-      BHAH_COPY_TO_DEVICE(d_src_r_theta_phi[i], src_r_theta_phi[i], sizeof(REAL) * src_Nxx_plus_2NGHOSTS[i]);
+      BHAH_MEMCPY_HOST_TO_DEVICE(d_src_r_theta_phi[i], src_r_theta_phi[i], sizeof(REAL) * src_Nxx_plus_2NGHOSTS[i]);
     }
 #endif
 
@@ -456,7 +456,7 @@ int main() {
       goto cleanup;
     } // END IF: source gridfunction initialization failed
 #ifdef __CUDACC__
-    BHAH_COPY_TO_DEVICE(d_src_gf, src_gf, sizeof(REAL) * NUM_EXT_INPUT_CONFORMAL_GFS * total_src_pts);
+    BHAH_MEMCPY_HOST_TO_DEVICE(d_src_gf, src_gf, sizeof(REAL) * NUM_EXT_INPUT_CONFORMAL_GFS * total_src_pts);
 #endif
 
     bhahaha_params_and_data_struct *bhahaha_params_and_data = NULL;
@@ -465,7 +465,7 @@ int main() {
 #ifdef __CUDACC__
     bhahaha_params_and_data_struct *d_bhahaha_params_and_data = NULL;
     BHAH_MALLOC_DEVICE(d_bhahaha_params_and_data, sizeof(bhahaha_params_and_data_struct));
-    BHAH_COPY_TO_DEVICE(d_bhahaha_params_and_data, bhahaha_params_and_data, sizeof(bhahaha_params_and_data_struct));
+    BHAH_MEMCPY_HOST_TO_DEVICE(d_bhahaha_params_and_data, bhahaha_params_and_data, sizeof(bhahaha_params_and_data_struct));
 #endif
 
     // Initialize commondata_struct
@@ -512,7 +512,7 @@ int main() {
 #ifdef __CUDACC__
     commondata_struct *d_commondata = NULL;
     BHAH_MALLOC_DEVICE(d_commondata, sizeof(commondata_struct));
-    BHAH_COPY_TO_DEVICE(d_commondata, &commondata, sizeof(commondata_struct));
+    BHAH_MEMCPY_HOST_TO_DEVICE(d_commondata, &commondata, sizeof(commondata_struct));
     void *Args[] = {&d_commondata}; 
     int dev = 0;
     cudaDeviceProp deviceProp;
@@ -520,11 +520,11 @@ int main() {
     int gridDim = deviceProp.multiProcessorCount;
     cudaLaunchCooperativeKernel((void *)bah_interpolation_2d_external_input_to_interp_src_grid_kernel, gridDim, THREADSPERBLOCK, Args);
     cudaDeviceSynchronize();
-    BHAH_COPY_FROM_DEVICE(&commondata, d_commondata, sizeof(commondata_struct));
+    BHAH_MEMCPY_DEVICE_TO_HOST(&commondata, d_commondata, sizeof(commondata_struct));
     BHAH_FREE_DEVICE(d_commondata);
-    BHAH_COPY_FROM_DEVICE(dst_gfs, d_dst_gfs, sizeof(REAL) * NUM_EXT_INPUT_CONFORMAL_GFS * total_dst_pts);
+    BHAH_MEMCPY_DEVICE_TO_HOST(dst_gfs, d_dst_gfs, sizeof(REAL) * NUM_EXT_INPUT_CONFORMAL_GFS * total_dst_pts);
     for (int i = 0; i < 3; i++) {
-      BHAH_COPY_FROM_DEVICE(dst_r_theta_phi[i], d_dst_r_theta_phi[i], sizeof(REAL) * dst_Nxx_plus_2NGHOSTS[i]);
+      BHAH_MEMCPY_DEVICE_TO_HOST(dst_r_theta_phi[i], d_dst_r_theta_phi[i], sizeof(REAL) * dst_Nxx_plus_2NGHOSTS[i]);
     }
     commondata.bhahaha_params_and_data = bhahaha_params_and_data;
     BHAH_FREE_DEVICE(d_bhahaha_params_and_data);
