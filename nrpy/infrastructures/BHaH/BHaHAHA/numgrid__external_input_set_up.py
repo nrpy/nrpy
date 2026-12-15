@@ -517,7 +517,7 @@ This function performs the following steps:
       for (int ii = 0; ii < 3; ii++)
         BHAH_FREE_HYBRID(commondata->external_input_r_theta_phi[ii]);
 #ifdef __CUDACC__
-      BHAH_FREE_DEVICE(d_commondata)
+      BHAH_FREE_DEVICE(d_commondata);
       BHAH_FREE_DEVICE(d_external_input_gfs_no_gzs);
 #endif
       return;

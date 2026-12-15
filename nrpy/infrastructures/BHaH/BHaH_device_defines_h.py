@@ -67,13 +67,13 @@ _CUDA_HELPERS_BLOCK = r"""
 do {{ \
     cudaMemcpy(dest_ptr, src_ptr, sz, cudaMemcpyHostToDevice); \
     cudaCheckErrors(cudaMemcpy, "cudaCopyTo failure"); \
-}} while (0);
+}} while (0)
 
 #define BHAH_MEMCPY_DEVICE_TO_HOST(dest_ptr, src_ptr, sz) \
 do {{ \
     cudaMemcpy(dest_ptr, src_ptr, sz, cudaMemcpyDeviceToHost); \
     cudaCheckErrors(cudaMemcpy, "cudaCopyFrom failure"); \
-}} while (0);
+}} while (0)
 """
 # endregion
 

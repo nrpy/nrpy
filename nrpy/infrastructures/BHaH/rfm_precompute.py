@@ -257,7 +257,8 @@ class ReferenceMetricPrecompute:
             self._defines_parts.append(f"""
 /* {symbol_name}: 1D precompute */
   {{
-    LOOP(i{ax}, 0, params->Nxx_plus_2NGHOSTS{ax}) {{
+{host_param_copies}    const size_t N = (size_t)params->Nxx_plus_2NGHOSTS{ax};
+    LOOP(i{ax}, 0, N) {{
       const REAL xx{ax} = x{ax}[i{ax}];
       rfmstruct->{symbol_name}[i{ax}] = {expr_cc};
     }} END_LOOP;
@@ -315,8 +316,25 @@ if (params->is_host) {{
         kernel_param_vals: str,
         host_param_copies: str,
     ) -> None:
-        # CUDA kernel (2D)
-        self._kernels_parts.append(f"""
+        parallelization = par.parval_from_str("parallelization")
+        if parallelization == "hybrid":
+            self._defines_parts.append(f"""
+/* {symbol_name}: 2D (xx0,xx1) precompute */
+  {{
+{host_param_copies}    const size_t N0 = (size_t)params->Nxx_plus_2NGHOSTS0;
+    const size_t N1 = (size_t)params->Nxx_plus_2NGHOSTS1;
+    LOOP(i0, 0, N0, i1, 0, N1) {{
+      const REAL xx0 = x0[i0];
+      const REAL xx1 = x1[i1];
+      const size_t flat_idx = i0 + (size_t)N0 * i1;
+      rfmstruct->{symbol_name}[flat_idx] = {expr_cc};
+    }} END_LOOP;
+  }}
+
+""")
+        else:
+            # CUDA kernel (2D)
+            self._kernels_parts.append(f"""
 #ifdef __CUDACC__
 __global__ static void rfm_precompute_defines__{symbol_name}(
     const size_t N0,
@@ -341,10 +359,10 @@ __global__ static void rfm_precompute_defines__{symbol_name}(
 
 """)
 
-        launch_setup = _emit_launch_setup_2d("N0", "N1")
+            launch_setup = _emit_launch_setup_2d("N0", "N1")
 
-        # Host loop + CUDA branch (2D)
-        self._defines_parts.append(f"""
+            # Host loop + CUDA branch (2D)
+            self._defines_parts.append(f"""
 /* {symbol_name}: 2D (xx0,xx1) precompute */
 if (params->is_host) {{
   {{

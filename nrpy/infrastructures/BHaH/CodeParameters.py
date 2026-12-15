@@ -219,8 +219,9 @@ def write_CodeParameters_h_files(
                     if "char" in CPtype and "[" in CPtype and "]" in CPtype:
                         # Handle char array C type
                         CPsize = int(CPtype.split("[")[1].split("]")[0])
-                        # Char arrays are never unused; we use them below.
-                        Coutput = rf"""
+                        parallelization = par.parval_from_str("parallelization")
+                        if parallelization == "hybrid":
+                            Coutput = rf"""
 #ifdef __CUDACC__
 MAYBE_UNUSED
 #endif
@@ -228,6 +229,10 @@ char {CPname}[{CPsize}]; {comment}
 {{
 #ifdef __CUDACC__
   for (int i = 0; i<{CPsize}; i++) {{
+    if (i == {CPsize} -1) {{
+      {CPname}[i] = '\0';
+      break; 
+    }}
     {CPname}[i] = {struct}{pointer}{CPname}[i];
     if ({struct}{pointer}{CPname}[i] == '\0') {{
       break;
@@ -237,6 +242,13 @@ char {CPname}[{CPsize}]; {comment}
   // Safely copy string with snprintf, which guarantees null termination
   snprintf({CPname}, sizeof({CPname}), "%s", {struct}{pointer}{CPname});
 #endif
+}}"""
+                        else:
+                        # Char arrays are never unused; we use them below.
+                            Coutput = rf"""
+{{
+  // Safely copy string with snprintf, which guarantees null termination
+  snprintf({CPname}, sizeof({CPname}), "%s", {struct}{pointer}{CPname});
 }}"""
                     elif "[" in CPtype and "]" in CPtype:
                         # Handle REAL[N] and int[N] arrays

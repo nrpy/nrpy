@@ -129,8 +129,13 @@ def register_CFunction_MoL_step_forward_in_time(
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
     if enable_intrinsics and parallelization == "cuda":
         includes += [os.path.join("intrinsics", "cuda_intrinsics.h")]
-    elif enable_intrinsics:
+    elif enable_intrinsics and parallelization == "openmp":
         includes += [os.path.join("intrinsics", "simd_intrinsics.h")]
+    elif enable_intrinsics:
+        warnings.warn(
+            "Intrinsics in MoL is not properly supported for hybrid compilable code -- intrinsics will be disabled for MoL."
+        )
+        enable_intrinsics = False
 
     desc = f'Method of Lines (MoL) for "{MoL_method}" method: Step forward one full timestep.\n'
     cfunc_type = "void"

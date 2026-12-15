@@ -52,91 +52,9 @@ def register_CFunction_interpolation_2d_general__uniform_src_grid(
 #endif
 //#define DEBUG
 
-#ifndef MAYBE_UNUSED
-#if __cplusplus >= 201703L
-#define MAYBE_UNUSED [[maybe_unused]]
-#elif defined(__GNUC__) || defined(__clang__) || defined(__NVCC__)
-#define MAYBE_UNUSED __attribute__((unused))
-#else
-#define MAYBE_UNUSED
-#endif // END check for GCC, Clang, or NVCC
-#endif // END MAYBE_UNUSED
-
 #ifdef STANDALONE
 // Remove the bah_ prefix if compiling as a standalone code, as this function goes by other names in other codes.
 #define bah_interpolation_2d_general__uniform_src_grid interpolation_2d_general__uniform_src_grid
-#endif
-
-#ifdef __CUDACC__
-/* Device-side helper: record the first error and its payload. */
-__device__ static inline
-int bhahaha_gpu_set_error(int *error_flag, int code)
-{
-  /* First error wins: change code from 0 to 'code' atomically. */
-  return atomicCAS(error_flag, 0, code);
-}
-#endif
-
-// LOOP_OMP: Similar to LOOP_REGION but inserts an OpenMP pragma (via __OMP_PRAGMA__) for parallelization.
-#define LOOP_OMP(__OMP_PRAGMA__, i0, i0min, i0max, i1, i1min, i1max, i2, i2min, i2max)                                                               \
-  _Pragma(__OMP_PRAGMA__) for (int(i2) = (i2min); (i2) < (i2max); (i2)++) for (int(i1) = (i1min); (i1) < (i1max);                                    \
-                                                                               (i1)++) for (int(i0) = (i0min); (i0) < (i0max); (i0)++)
-
-
-#ifdef __CUDACC__
-// DEVICE_LOOP: Similar to LOOP_OMP, in practice, but different in structure, uses threads of a 1D CUDA block structure to evaluate a 3D "loop"
-#define DEVICE_LOOP(i0, i0_min, i0_max, i1, i1_min, i1_max, i2, i2_min, i2_max) \
-  for (int j = 0; j < ( (i0_max - i0_min)*(i1_max-i1_min)*(i2_max - i2_min) )/(blockDim.x*gridDim.x) + 1; j++) { \
-    const int n_i0 = (i0_max) - (i0_min); \
-    const int n_i1 = (i1_max) - (i1_min); \
-    const int n_i2 = (i2_max) - (i2_min); \
-    int threadIndex = (blockIdx.x * blockDim.x + threadIdx.x) + j*blockDim.x*gridDim.x; \
-    if (threadIndex < n_i0 * n_i1 * n_i2) { \
-            MAYBE_UNUSED int i0 = threadIndex % n_i0 + (i0_min); \
-            MAYBE_UNUSED int i1 = (threadIndex / n_i0) % n_i1 + (i1_min); \
-            int i2 = threadIndex / (n_i0 * n_i1) + (i2_min); 
-
-#define END_DEVICE_LOOP }}
-#endif
-
-#ifdef __CUDACC__
-#define LOOP_3D_NO_PRAGMA(...) \
-  DEVICE_LOOP(__VA_ARGS__)
-#define LOOP_3D_PRAGMA(__OMP_PRAGMA__, ...) \
-  DEVICE_LOOP(__VA_ARGS__)
-
-#define LOOP_2D_NO_PRAGMA(...) \
-  DEVICE_LOOP(macro_i0, 0, 1, __VA_ARGS__)
-#define LOOP_2D_PRAGMA(__OMP_PRAGMA__, ...) \
-  DEVICE_LOOP(macro_i0, 0, 1, __VA_ARGS__)
-
-#define LOOP_1D_NO_PRAGMA(...) \
-  DEVICE_LOOP(macro_i0, 0, 1, macro_i1, 0, 1,  __VA_ARGS__)
-#define LOOP_1D_PRAGMA(__OMP_PRAGMA__, ...) \
-  DEVICE_LOOP(macro_i0, 0, 1, macro_i1, 0, 1, __VA_ARGS__)
-#else
-#define LOOP_3D_NO_PRAGMA(...) \
-  LOOP_NOOMP(__VA_ARGS__)
-#define LOOP_3D_PRAGMA(...) \
-  LOOP_OMP(__VA_ARGS__)
-
-#define LOOP_2D_NO_PRAGMA(...) \
-  LOOP_NOOMP(macro_i0, 0, 1, __VA_ARGS__)
-#define LOOP_2D_PRAGMA(__OMP_PRAGMA__, ...) \
-  LOOP_OMP(__OMP_PRAGMA__, macro_i0, 0, 1, __VA_ARGS__)
-
-#define LOOP_1D_NO_PRAGMA(...) \
-  LOOP_NOOMP(macro_i0, 0, 1, macro_i1, 0, 1,  __VA_ARGS__)
-#define LOOP_1D_PRAGMA(__OMP_PRAGMA__, ...) \
-  LOOP_OMP(__OMP_PRAGMA__, macro_i0, 0, 1, macro_i1, 0, 1, __VA_ARGS__)
-#endif
-#define GET_LOOP(_1, _2, _3, _4, _5, _6, _7, _8, _9, _10, NAME, ...) NAME
-#define LOOP(...) \
-    GET_LOOP(__VA_ARGS__, LOOP_3D_PRAGMA, LOOP_3D_NO_PRAGMA, 0, LOOP_2D_PRAGMA, LOOP_2D_NO_PRAGMA, 0, LOOP_1D_PRAGMA, LOOP_1D_NO_PRAGMA)(__VA_ARGS__)
-#ifdef __CUDACC__
-#define END_LOOP END_DEVICE_LOOP
-#else
-#define END_LOOP
 #endif
 
 // In case this code is compiled as C++:
@@ -209,7 +127,7 @@ __device__
   // Validate input pointers to prevent segmentation faults.
   if (src_r_theta_phi[1] == NULL || src_r_theta_phi[2] == NULL || src_gf == NULL || dst_data == NULL) {
 #ifdef __CUDACC__
-    bhahaha_gpu_set_error(error_flag, INTERP2D_GENERAL_NULL_PTRS);
+    atomicCAS(error_flag, BHAHAHA_SUCCESS, INTERP2D_GENERAL_NULL_PTRS);
 #else
     *error_flag = INTERP2D_GENERAL_NULL_PTRS;
 #endif
@@ -219,7 +137,7 @@ __device__
   // Ensure that the interpolation order does not exceed the grid dimensions in either direction.
   if (INTERP_ORDER > src_Nxx_plus_2NGHOSTS1 || INTERP_ORDER > src_Nxx_plus_2NGHOSTS2) {
 #ifdef __CUDACC__
-    bhahaha_gpu_set_error(error_flag, INTERP2D_GENERAL_INTERP_ORDER_GT_NXX_PLUS_2NGHOSTS12);
+    atomicCAS(error_flag, BHAHAHA_SUCCESS, INTERP2D_GENERAL_INTERP_ORDER_GT_NXX_PLUS_2NGHOSTS12);
 #else
     *error_flag = INTERP2D_GENERAL_INTERP_ORDER_GT_NXX_PLUS_2NGHOSTS12;
 #endif
@@ -241,7 +159,14 @@ __device__
   const REAL xxmin_incl_ghosts1 = src_r_theta_phi[1][0];
   const REAL xxmin_incl_ghosts2 = src_r_theta_phi[2][0];
 
-  LOOP("omp parallel for", dst_pt, 0, num_dst_pts) {
+#ifdef __CUDACC__
+  for (int j = 0; j < num_dst_pts / (blockDim.x * gridDim.x) + 1; j++) {
+    int dst_pt = (blockIdx.x * blockDim.x + threadIdx.x) + j * blockDim.x * gridDim.x;
+    if (dst_pt < num_dst_pts) {
+#else
+#pragma omp parallel for
+  for (int dst_pt = 0; dst_pt < num_dst_pts; dst_pt++) {
+#endif
     const REAL theta_dst = dst_pts[dst_pt][0]; // Destination point's theta coordinate.
     const REAL phi_dst = dst_pts[dst_pt][1];   // Destination point's phi coordinate.
 
@@ -267,9 +192,12 @@ __device__
 #endif // DEBUG
         {
 #ifdef __CUDACC__
-          bhahaha_gpu_set_error(error_flag, INTERP2D_GENERAL_HORIZON_OUT_OF_BOUNDS);
+          atomicCAS(error_flag, BHAHAHA_SUCCESS, INTERP2D_GENERAL_HORIZON_OUT_OF_BOUNDS);
 #else
+#pragma omp critical
+          {
           *error_flag = INTERP2D_GENERAL_HORIZON_OUT_OF_BOUNDS; // Set error flag if stencil is out of bounds.
+          }
 #endif
         }
 #ifndef __CUDACC__
@@ -294,7 +222,9 @@ __device__
     } // END BLOCK: theta/phi stencil bounds and center-index sanity checks
 
     // Skip interpolation for this destination point to prevent invalid memory access.
+#ifdef __CUDACC__
     if (*error_flag == BHAHAHA_SUCCESS) {
+#endif
       // Calculate the starting indices for the interpolation stencil in theta and phi directions.
       const int base_idx_th = idx_center_th - n_interp_ghosts;
       const int base_idx_ph = idx_center_ph - n_interp_ghosts;
@@ -353,9 +283,15 @@ __device__
       // Store the interpolated value for this grid function and destination point.
       dst_data[dst_pt] = sum * src_invdxx12_INTERP_ORDERm1;
     
+#ifdef __CUDACC__
     } //END IF: passed sanity checks 
+#endif
+#ifndef __CUDACC__
   } // END LOOP: for dst_pt over destination points
-  END_LOOP;
+#else
+    } // END IF: dst_pt within destination points 
+  } // END LOOP: for GPU grid stride within destination points 
+#endif
 """
     postfunc = r"""
 #pragma GCC reset_options // Reset compiler optimizations after the function.

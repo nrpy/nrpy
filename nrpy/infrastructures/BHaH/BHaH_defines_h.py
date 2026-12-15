@@ -351,11 +351,11 @@ def _register_grid_defines(enable_rfm_precompute: bool) -> None:
         grid_defines_str += r"""
 // DEVICE_LOOP: Similar to LOOP_OMP, in practice, but different in structure, uses threads of a 1D CUDA block structure to evaluate a 3D "loop"
 #define DEVICE_LOOP(i0, i0_min, i0_max, i1, i1_min, i1_max, i2, i2_min, i2_max) \
-  for (int j = 0; j < ( (i0_max - i0_min)*(i1_max-i1_min)*(i2_max - i2_min) )/(blockDim.x*gridDim.x) + 1; j++) { \
+  for (int device_loop_j = 0; device_loop_j < ( ((i0_max) - (i0_min))*((i1_max)-(i1_min))*((i2_max) - (i2_min)) )/(blockDim.x*gridDim.x) + 1; device_loop_j++) { \
     const int n_i0 = (i0_max) - (i0_min); \
     const int n_i1 = (i1_max) - (i1_min); \
     const int n_i2 = (i2_max) - (i2_min); \
-    int threadIndex = (blockIdx.x * blockDim.x + threadIdx.x) + j*blockDim.x*gridDim.x; \
+    int threadIndex = (blockIdx.x * blockDim.x + threadIdx.x) + device_loop_j*blockDim.x*gridDim.x; \
     if (threadIndex < n_i0 * n_i1 * n_i2) { \
             MAYBE_UNUSED int i0 = threadIndex % n_i0 + (i0_min); \
             MAYBE_UNUSED int i1 = (threadIndex / n_i0) % n_i1 + (i1_min); \
@@ -522,13 +522,13 @@ def output_BHaH_defines_h(
 #define BHAH_MALLOC(a, sz) \
 do { \
     a = (BHAH_TYPEOF(a)) malloc(sz); \
-} while(0);
+} while(0)
 #define BHAH_MALLOC__PtrMember(a, b, sz) \
 do { \
     if (a) { \
         BHAH_MALLOC(a->b, sz); \
     } \
-} while(0);
+} while(0)
 
 #define BHAH_FREE(a) \
 do { \
@@ -536,13 +536,13 @@ do { \
         free((void*)(a)); \
         (a) = NULL; \
     } \
-} while (0);
+} while (0)
 #define BHAH_FREE__PtrMember(a, b) \
 do { \
     if (a) { \
         BHAH_FREE(a->b); \
     } \
-} while(0);
+} while(0)
 
 #ifdef __CUDACC__
   /* Expand to the statement(s) you pass in */
@@ -570,7 +570,7 @@ do { \
 do {{ \
     {malloc_func}((void**)&a, sz); \
     {check_err_malloc} \
-}} while(0);
+}} while(0)
 #define BHAH_FREE_DEVICE(a) \
 do {{ \
     if (a) {{ \
@@ -578,7 +578,7 @@ do {{ \
         {check_err_free} \
         (a) = nullptr; \
     }} \
-}} while (0);\
+}} while (0) \
 """
     if parallelization == "cuda" or parallelization == "hybrid":
         check_err_malloc_host = parallel_utils.get_check_errors_str(
@@ -592,7 +592,7 @@ do {{ \
 do {{ \
     cudaMallocHost((void**)&a, sz); \
     {check_err_malloc_host} \
-}} while (0);
+}} while (0)
 
 #define BHAH_FREE_PINNED(a) \
 do {{ \
@@ -601,7 +601,7 @@ do {{ \
         {check_err_free_host} \
         (a) = nullptr; \
     }} \
-}} while (0);
+}} while (0)
 #define BHAH_FREE_DEVICE__PtrMember(a, b) \
 do {{ \
     if (a) {{ \
@@ -612,7 +612,7 @@ do {{ \
             cudaMemcpy(&a->b, &tmp_ptr_##b, sizeof(void *), cudaMemcpyHostToDevice); \
         }}\
     }} \
-}} while(0);
+}} while(0)
 #define BHAH_MALLOC_DEVICE__PtrMember(a, b, sz) \
 do {{ \
     if (a) {{ \
@@ -620,7 +620,7 @@ do {{ \
         BHAH_MALLOC_DEVICE(tmp_ptr_##b, sz); \
         cudaMemcpy((void**)&a->b, &tmp_ptr_##b, sizeof(void *), cudaMemcpyHostToDevice); \
     }} \
-}} while(0);\
+}} while(0) \
 /* In some common header, e.g. cuda_wrap.h */
 """
 

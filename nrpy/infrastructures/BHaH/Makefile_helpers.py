@@ -299,12 +299,16 @@ ALL_LDFLAGS = $(LDFLAGS) $(OMP_LDFLAGS)"""
 CXXFLAGS = {cxxflags}
 NVCCFLAGS = 
 VALGRIND_CFLAGS = {valgrind_cflags}
+CUDA_SANITIZER_DIR ?= /usr/lib/nvidia-cuda-toolkit/compute-sanitizer
 PIC_CFLAGS := {pic_cflags}
 
 ifeq ($(CC), nvcc)
   NVCCFLAGS = {nvccflags}
-  CFLAGS = $(NVCCFLAGS)
-  FORCECUDA = -x cu
+  CFLAGS = $(NVCCFLAGS)"""
+            if parallelization == "hybrid":
+                flags_block += f""" 
+  FORCECUDA = -x cu"""
+            flags_block += f"""
 endif"""
         else:
             flags_block = f"""CFLAGS = {cflags}
@@ -386,18 +390,23 @@ endef
             "-o $@ $(OBJECTS) $(ALL_LDLIBS)"
         )
 
-    if cc == "nvcc":
+    valgrind_rule = ""
+    if hybrid_compile:
+        valgrind_rule += "ifeq ($(CC), nvcc)\n"
+    if cc == "nvcc" or hybrid_compile:
         if create_lib:
-            valgrind_rule = """valgrind:
+            valgrind_rule += """valgrind:
 \t@echo "Compute Sanitizer requires an executable test program."
 \t@false"""
         else:
-            valgrind_rule = f"""valgrind:
+            valgrind_rule += f"""valgrind:
 \t@test -f "$(CUDA_SANITIZER_DIR)/libsanitizer-collection.so" || {{ printf '%s\\n' "ERROR: Compute Sanitizer injection library not found at $(CUDA_SANITIZER_DIR)/libsanitizer-collection.so." "Find it with: find /usr/local/cuda* /usr/lib/nvidia-cuda-toolkit -name 'libsanitizer-collection.so' -print 2>/dev/null" "Retry with the directory containing that file: make valgrind CUDA_SANITIZER_DIR=/path/to/compute-sanitizer" >&2; exit 1; }}
 \t+$(MAKE) clean
 \t+$(MAKE) NVCCFLAGS="$(NVCCFLAGS) -lineinfo" all
 \tcompute-sanitizer --injection-path "$(CUDA_SANITIZER_DIR)" --tool memcheck --leak-check full --error-exitcode 1 ./{exec_or_library_name}"""
-    else:
+    if hybrid_compile:
+        valgrind_rule += "\nelse\n"
+    if cc != "nvcc" or hybrid_compile:
         run_valgrind = ""
         if not create_lib:
             run_valgrind = (
@@ -405,9 +414,11 @@ endef
                 "--leak-check=full --show-leak-kinds=all "
                 f"--error-exitcode=1 -s ./{exec_or_library_name}"
             )
-        valgrind_rule = f"""valgrind:
+        valgrind_rule += f"""valgrind:
 \t+$(MAKE) clean
 \t+$(MAKE) CFLAGS="$(VALGRIND_CFLAGS)" OPENMP=0 all{run_valgrind}"""
+    if hybrid_compile:
+        valgrind_rule += "\nendif\n"
 
     if cc == "nvcc":
         linker_block = "LINKER := $(CC)"

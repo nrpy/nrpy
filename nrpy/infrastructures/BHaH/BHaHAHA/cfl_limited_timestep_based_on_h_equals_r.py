@@ -67,7 +67,7 @@ __device__
 #else
     REAL ds_min = 1e38;
 #endif
-    LOOP("omp parallel for reduction(min : ds_min)", i2, NGHOSTS, Nxx2 + NGHOSTS, i1, NGHOSTS, Nxx1 + NGHOSTS, i0, NGHOSTS, Nxx0 + NGHOSTS) {
+    LOOP("omp parallel for reduction(min : ds_min)", i0, NGHOSTS, Nxx0 + NGHOSTS, i1, NGHOSTS, Nxx1 + NGHOSTS, i2, NGHOSTS, Nxx2 + NGHOSTS) {
       const REAL hh = in_gfs[IDX4(HHGF, i0, i1, i2)];
       const REAL xx1 = xx[1][i1];
       REAL dsmin1, dsmin2;

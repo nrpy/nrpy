@@ -260,7 +260,7 @@ BHaHAHA_cuda_macros = """
     cudaCheckErrors(cudaKernel, #kernel_name);                        \
     cudaDeviceSynchronize();                                          \
     cudaCheckErrors(cudaKernel, #kernel_name);                        \
-  } while (0); 
+  } while (0) 
 
 /////////////////////////
 //BHaHAHA CUDA HELPERS //

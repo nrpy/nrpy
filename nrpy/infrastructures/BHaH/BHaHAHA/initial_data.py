@@ -145,7 +145,7 @@ static void set_initial_data(commondata_struct *restrict commondata, griddata_st
     threadsperblock = threadsperblock >> 1;
     sharesize = sizeof(REAL)*(INTERP_ORDER + (threadsperblock*4)*INTERP_ORDER + threadsperblock*INTERP_ORDER*INTERP_ORDER);
   } while ( sharesize > 48000 );
-  COOPERATIVE_KERNEL(set_initial_data, Args, threadsperblock, sharesize)
+  COOPERATIVE_KERNEL(set_initial_data, Args, threadsperblock, sharesize);
 #else
   set_initial_data(commondata, griddata, coarse_to_fine, dst_pts); 
 #endif
