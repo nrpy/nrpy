@@ -502,10 +502,11 @@ int main() {
     initialize_src_gf(src_Nxx_plus_2NGHOSTS0, src_Nxx_plus_2NGHOSTS1, src_x0x1, src_gf[0], analytic_function1);
     initialize_src_gf(src_Nxx_plus_2NGHOSTS0, src_Nxx_plus_2NGHOSTS1, src_x0x1, src_gf[1], analytic_function2);
 #ifdef __CUDACC__
-      cudaMalloc((void **)&d_src_x0x1[1], sizeof(REAL) * src_Nxx_plus_2NGHOSTS0);
-      cudaMalloc((void **)&d_src_x0x1[2], sizeof(REAL) * src_Nxx_plus_2NGHOSTS1);
-      cudaMemcpy(d_src_x0x1[1], src_x0x1[1], sizeof(REAL) * src_Nxx_plus_2NGHOSTS0, cudaMemcpyHostToDevice);
-      cudaMemcpy(d_src_x0x1[2], src_x0x1[2], sizeof(REAL) * src_Nxx_plus_2NGHOSTS1, cudaMemcpyHostToDevice);
+    cudaMalloc((void **)&d_src_x0x1[1], sizeof(REAL) * src_Nxx_plus_2NGHOSTS0);
+    cudaMalloc((void **)&d_src_x0x1[2], sizeof(REAL) * src_Nxx_plus_2NGHOSTS1);
+    cudaMemcpy(d_src_x0x1[1], src_x0x1[1], sizeof(REAL) * src_Nxx_plus_2NGHOSTS0, cudaMemcpyHostToDevice);
+    cudaMemcpy(d_src_x0x1[2], src_x0x1[2], sizeof(REAL) * src_Nxx_plus_2NGHOSTS1, cudaMemcpyHostToDevice);
+    cudaMemcpy(d_dst_pts, dst_pts, sizeof(REAL) * NUM_DST_PTS * 2, cudaMemcpyHostToDevice);
 #endif
 
 #ifdef _OPENMP
@@ -513,9 +514,6 @@ int main() {
 #endif
     for (int gf = 0; gf < NUM_INTERP_GFS; gf++) {
 #ifdef __CUDACC__
-      cudaMemcpy(d_dst_pts, dst_pts, sizeof(REAL) * NUM_DST_PTS * 2, cudaMemcpyHostToDevice);
-      cudaMemcpy(d_dst_data[gf], dst_data[gf], sizeof(REAL) * NUM_DST_PTS, cudaMemcpyHostToDevice);
-  
       const size_t size = (size_t)src_Nxx_plus_2NGHOSTS0 * src_Nxx_plus_2NGHOSTS1;
       cudaMemcpy(d_src_gf[gf], src_gf[gf], (sizeof(REAL) * size), cudaMemcpyHostToDevice);
 #endif
@@ -535,6 +533,14 @@ int main() {
       int gridDim = deviceProp.multiProcessorCount;
       int sharesize = sizeof(REAL) * (INTERP_ORDER + (THREADSPERBLOCK * 4) * INTERP_ORDER + THREADSPERBLOCK * INTERP_ORDER * INTERP_ORDER);
       cudaLaunchCooperativeKernel((void *)bah_interpolation_2d_general__uniform_src_grid_kernel, gridDim, THREADSPERBLOCK, Args, sharesize);
+#ifdef DEBUG
+    cudaError_t __err = cudaGetLastError();
+    if (__err != cudaSuccess) {
+      fprint(stderr, "FATAL error: %s %s (%s at %s:%d)\n", "cudaKernel", "bah_interpolation_2d_general__uniform_src_grid_kernel", cudaGetErrorString(__err), __FILE__, __LINE__);
+      fprintf(stderr, "*** FAILED - ABORTING\n");
+      exit(1);
+    }
+#endif
       cudaDeviceSynchronize();
       cudaMemcpy(dst_data[gf], d_dst_data[gf], sizeof(REAL) * NUM_DST_PTS, cudaMemcpyDeviceToHost);
       cudaMemcpy(&error_code, d_error_code, sizeof(int), cudaMemcpyDeviceToHost);

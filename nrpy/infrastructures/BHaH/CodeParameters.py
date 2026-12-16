@@ -246,6 +246,7 @@ char {CPname}[{CPsize}]; {comment}
                         else:
                         # Char arrays are never unused; we use them below.
                             Coutput = rf"""
+char {CPname}[{CPsize}]; {comment}
 {{
   // Safely copy string with snprintf, which guarantees null termination
   snprintf({CPname}, sizeof({CPname}), "%s", {struct}{pointer}{CPname});

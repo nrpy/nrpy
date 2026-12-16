@@ -420,7 +420,7 @@ int main() {
 #ifdef _OPENMP
     double start_time = omp_get_wtime();
 #endif
-    int error_code = BHAHAHA_SUCCESS;
+    commondata.error_flag = BHAHAHA_SUCCESS;
     const int NUM_TIMES = 90000;
 
 #ifdef __CUDACC__
@@ -432,27 +432,41 @@ int main() {
     BHAH_MALLOC_DEVICE(d_params, sizeof(params_struct));
     BHAH_MEMCPY_HOST_TO_DEVICE(d_commondata, &commondata, sizeof(commondata_struct));
     BHAH_MEMCPY_HOST_TO_DEVICE(d_params, &params, sizeof(params_struct));
+
+    //Cooperative Kernel Launch parameters
+    int dev = 0;
+    cudaDeviceProp deviceProp;
+    cudaGetDeviceProperties(&deviceProp, dev);
+    int gridDim = deviceProp.multiProcessorCount;
+    void *Args[] = {&d_params, &d_commondata, &d_dst_radii, &d_dst_interp_gfs};
+    int sharesize;
+    int threadsperblock = THREADSPERBLOCK << 1;
+    do {
+      threadsperblock = threadsperblock >> 1;
+      sharesize = sizeof(REAL) * INTERP_ORDER;
+    } while (sharesize > 48000);
 #endif
 
     for (int n = 0; n < NUM_TIMES; n++) {
 #ifdef __CUDACC__
-      void *Args[] = {&d_params, &d_commondata, &d_dst_radii, &d_dst_interp_gfs};
-      int dev = 0;
-      cudaDeviceProp deviceProp;
-      cudaGetDeviceProperties(&deviceProp, dev);
-      int gridDim = deviceProp.multiProcessorCount;
-      cudaLaunchCooperativeKernel((void *)bah_interpolation_1d_radial_spokes_on_3d_src_grid_kernel, gridDim, THREADSPERBLOCK, Args);
+      cudaLaunchCooperativeKernel((void *)bah_interpolation_1d_radial_spokes_on_3d_src_grid_kernel, gridDim, THREADSPERBLOCK, Args, sharesize);
+#ifdef DEBUG
+    cudaError_t __err = cudaGetLastError();
+    if (__err != cudaSuccess) {
+      fprint(stderr, "FATAL error: %s %s (%s at %s:%d)\n", "cudaKernel", "bah_interpolation_1d_radial_spokes_on_3d_src_grid_kernel", cudaGetErrorString(__err), __FILE__, __LINE__);
+      fprintf(stderr, "*** FAILED - ABORTING\n");
+      exit(1);
+    }
+#endif
       cudaDeviceSynchronize();
-      
+      BHAH_MEMCPY_DEVICE_TO_HOST(&commondata, d_commondata, sizeof(commondata_struct));
 #else
       bah_interpolation_1d_radial_spokes_on_3d_src_grid_kernel(&params, &commondata, dst_radii, dst_interp_gfs);
 #endif
-      int error_code = commondata.error_flag;
-      if (error_code != BHAHAHA_SUCCESS)
+      if (commondata.error_flag != BHAHAHA_SUCCESS)
         break;
     }
 #ifdef __CUDACC__
-    BHAH_MEMCPY_DEVICE_TO_HOST(&commondata, d_commondata, sizeof(commondata_struct));
     BHAH_FREE_DEVICE(d_commondata);
     BHAH_MEMCPY_DEVICE_TO_HOST(&params, d_params, sizeof(params_struct));
     BHAH_FREE_DEVICE(d_params);
@@ -471,9 +485,9 @@ int main() {
     printf("Performance: %.4f million points per second.\n", (double)num_interps / (end_time - start_time) / 1e6);
 #endif
 
-    if (error_code != BHAHAHA_SUCCESS) {
-      fprintf(stderr, "Interpolation failed with error code: %d\n", error_code);
-      return_code = error_code;
+    if (commondata.error_flag != BHAHAHA_SUCCESS) {
+      fprintf(stderr, "Interpolation failed with error code: %d\n", commondata.error_flag);
+      return_code = commondata.error_flag;
       goto cleanup;
     }
 

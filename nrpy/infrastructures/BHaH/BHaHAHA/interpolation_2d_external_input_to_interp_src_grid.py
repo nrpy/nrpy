@@ -519,6 +519,14 @@ int main() {
     cudaGetDeviceProperties(&deviceProp, dev);
     int gridDim = deviceProp.multiProcessorCount;
     cudaLaunchCooperativeKernel((void *)bah_interpolation_2d_external_input_to_interp_src_grid_kernel, gridDim, THREADSPERBLOCK, Args);
+#ifdef DEBUG
+    cudaError_t __err = cudaGetLastError();
+    if (__err != cudaSuccess) {
+      fprint(stderr, "FATAL error: %s %s (%s at %s:%d)\n", "cudaKernel", "bah_interpolation_2d_external_input_to_interp_src_grid_kernel", cudaGetErrorString(__err), __FILE__, __LINE__);
+      fprintf(stderr, "*** FAILED - ABORTING\n");
+      exit(1);
+    }
+#endif
     cudaDeviceSynchronize();
     BHAH_MEMCPY_DEVICE_TO_HOST(&commondata, d_commondata, sizeof(commondata_struct));
     BHAH_FREE_DEVICE(d_commondata);
@@ -547,6 +555,22 @@ int main() {
     free(commondata.bhahaha_params_and_data);
     if (error_code != BHAHAHA_SUCCESS) {
       fprintf(stderr, "Interpolation failed with error code: %d at resolution %d.\n", error_code, res);
+      // Free source-specific memory and nullify pointers
+      for (int i = 0; i < 3; i++) {
+#ifdef __CUDACC__
+        BHAH_FREE_DEVICE(d_src_r_theta_phi[i]);
+        d_src_r_theta_phi[i] = NULL;
+#endif
+        free(src_r_theta_phi[i]);
+        src_r_theta_phi[i] = NULL;
+      } // END LOOP: for i over source coordinate arrays
+#ifdef __CUDACC__
+      BHAH_FREE_DEVICE(d_src_gf);
+      d_src_gf = NULL;
+#endif
+      free(src_gf);
+      src_gf = NULL;
+
       continue; // Continue to next resolution
     } // END IF: interpolation failed
 
