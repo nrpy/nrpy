@@ -220,7 +220,6 @@ par.adjust_CodeParam_default(
 )  # Ensure that pseudo-time limit is never hit; instead we limit by iteration counts.
 
 
-
 #########################################################
 # STEP 8: Generate header files, register C functions, set up boundary conditions, and create a Makefile
 BHaHAHA_cuda_macros = """
@@ -317,7 +316,9 @@ __device__ static REAL atomicMax_double(REAL* address, REAL val)
 BHaH.CodeParameters.write_CodeParameters_h_files(project_dir=project_dir)
 BHaH.CodeParameters.register_CFunctions_params_commondata_struct_set_to_default()
 BHaH.BHaH_defines_h.output_BHaH_defines_h(project_dir=project_dir)
-BHaH.BHaH_device_defines_h.output_device_headers(project_dir=project_dir, additional_macros_str=BHaHAHA_cuda_macros, num_streams=1)
+BHaH.BHaH_device_defines_h.output_device_headers(
+    project_dir=project_dir, additional_macros_str=BHaHAHA_cuda_macros, num_streams=1
+)
 
 #########################################################
 # STEP 9: Copy files and construct Makefile
