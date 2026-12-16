@@ -171,7 +171,7 @@ class CUDA_BHaH_device_defines_h:
             set_parity_on_aux, set_parity_on_auxevol
         )
         self.combined_decl_dict = standard_decl_dict
-        self.decl_str = "" 
+        self.decl_str = ""
         parallelization = par.parval_from_str("parallelization")
         if parallelization == "cuda":
             self.decl_str = "// Standard declarations\n" + generate_declaration_str(
@@ -426,7 +426,7 @@ def output_device_headers(
     :return: Header filename.
     """
     parallelization = par.parval_from_str("parallelization")
-    if parallelization != "cuda" and parallelization != "hybrid":
+    if parallelization not in ("cuda", "hybrid"):
         return ""
 
     gpu_defines = CUDA_BHaH_device_defines_h(

@@ -186,7 +186,7 @@ namespace cg = cooperative_groups;
 cg::grid_group gpu_grid = cg::this_grid();
 #endif
 """
-    body += f"""
+    body += """
 // First set the initial time:
 const REAL time_start = commondata->time;
 """
@@ -537,8 +537,7 @@ _Pragma("omp parallel for simd") \
 // Adding dt to commondata->time many times will induce roundoff error,
 // so here we set time based on the iteration number.
 // Note: t_0 and nn_0 are updated at regrid (when dt may change),
-//       so that the time formula remains correct across dt changes.
-"""
+//       so that the time formula remains correct across dt changes."""
     if parallelization == "hybrid":
         body += """
 #ifdef __CUDACC__

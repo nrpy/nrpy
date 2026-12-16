@@ -6,14 +6,10 @@ Author: Zachariah B. Etienne
 """
 
 import nrpy.c_function as cfc
-from nrpy.infrastructures import BHaH
 
 
 def register_CFunction_main_simulation_loop() -> None:
-    """
-    Register the C function for the main simulation loop in find_horizon.
-    """
-
+    """Register the C function for the main simulation loop in find_horizon."""
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
     prefunc = r"""
 """

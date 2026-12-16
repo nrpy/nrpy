@@ -197,7 +197,7 @@ def _construct_makefile_content(
     :param create_lib: Whether the target is a library.
     :param static_lib: Whether the target is a static library.
     :param use_openmp: If True, request OpenMP and use it when supported; if False, omit it.
-    :param hybrid_compile: Boolean Turns on hybrid compilation options if the (sub-)project can be compiled with nvcc or gcc 
+    :param hybrid_compile: Boolean Turns on hybrid compilation options if the (sub-)project can be compiled with nvcc or gcc
     :return: The complete string content of the Makefile.
     """
     if cc == "nvcc":
@@ -257,7 +257,7 @@ endif
 endif
 endif"""
         if hybrid_compile:
-            openmp_block += f"""
+            openmp_block += """
 ifeq ($(OPENMP_SUPPORTED),1)
   ifeq ($(CC), nvcc)
     OMP_CFLAGS := -Xcompiler -fopenmp
@@ -280,7 +280,7 @@ else
   endif
 endif"""
         else:
-            openmp_block += f"""
+            openmp_block += """
 ifeq ($(OPENMP_SUPPORTED),1)
 OMP_CFLAGS += -fopenmp
 OMP_CXXFLAGS := -fopenmp
@@ -290,7 +290,7 @@ OMP_CFLAGS += -Wno-unknown-pragmas
 OMP_CXXFLAGS := -Wno-unknown-pragmas
 OMP_LDFLAGS +=
 endif"""
-        openmp_block += f"""
+        openmp_block += """
 ALL_CFLAGS = $(CFLAGS) $(OMP_CFLAGS) $(PIC_CFLAGS)
 ALL_CXXFLAGS = $(CXXFLAGS) $(OMP_CXXFLAGS) $(PIC_CFLAGS)
 ALL_LDFLAGS = $(LDFLAGS) $(OMP_LDFLAGS)"""
@@ -306,9 +306,9 @@ ifeq ($(CC), nvcc)
   NVCCFLAGS = {nvccflags}
   CFLAGS = $(NVCCFLAGS)"""
             if parallelization == "hybrid":
-                flags_block += f""" 
+                flags_block += """
   FORCECUDA = -x cu"""
-            flags_block += f"""
+            flags_block += """
 endif"""
         else:
             flags_block = f"""CFLAGS = {cflags}

@@ -13,9 +13,7 @@ from types import FrameType as FT
 from typing import Union, cast
 
 import nrpy.c_function as cfc
-import nrpy.grid as gri
 import nrpy.helpers.parallel_codegen as pcg
-import nrpy.params as par
 from nrpy.infrastructures import BHaH
 
 

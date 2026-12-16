@@ -217,7 +217,10 @@ def register_CFunction_calculate_flux_divergences(
         enable_GoldenKernels=enable_GoldenKernels,
     )
 
-    full_body = pre_body + generated_flux_code + r"""
+    full_body = (
+        pre_body
+        + generated_flux_code
+        + r"""
     rhs_gfs[IDX4pt(RHO_STARGF, index)] +=
         -rescaledrho_starfluxU[flux_dirn] * ReUdD[flux_dirn][flux_dirn]
         + ReU[flux_dirn]
@@ -260,6 +263,7 @@ def register_CFunction_calculate_flux_divergences(
     rhs_gfs[IDX4pt(RESCALEDSTILDED1GF, index)] += StildeD1_rhs * ReU[1];
     rhs_gfs[IDX4pt(RESCALEDSTILDED2GF, index)] += StildeD2_rhs * ReU[2];
 """
+    )
 
     if evolving_temperature:
         full_body += r"""

@@ -602,13 +602,15 @@ def register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
                 )
             )
 
-        core_body_list.append("""
+        core_body_list.append(
+            """
   // Next perform Newton-Raphson iterations as needed:
   const REAL XX_TOLERANCE = 1e-12;  // that's 1 part in 1e12 dxxi.
   const REAL F_OF_XX_TOLERANCE = 1e-12;  // tolerance of function for which we're finding the root.
   const int ITER_MAX = 100;
   int iter;
-""")
+"""
+        )
         for i in range(3):
             if rfm_obj.NewtonRaphson_f_of_xx[i] != sp.sympify(0):
                 nr_input_exprs = [
@@ -627,7 +629,8 @@ def register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
                     include_braces=True,
                     verbose=False,
                 )
-                core_body_list.append(f"""
+                core_body_list.append(
+                    f"""
   {{
   int tolerance_has_been_met = 0;
   iter = 0;
@@ -660,7 +663,8 @@ def register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
   }}
   xx[{i}] = xx{i};
   }}
-""")
+"""
+                )
     else:
         # Step 2.b: Handle purely analytical inversions.
         processed_exprs = _prepare_sympy_exprs_for_codegen(
@@ -675,7 +679,8 @@ def register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
         )
 
     # Step 2.c: Add logic to find the nearest grid point index.
-    core_body_list.append("""
+    core_body_list.append(
+        """
       // A NULL index output requests logical coordinates only. In particular,
       // recoverable callers use this path to validate logical coordinates before
       // performing any floating-to-integer conversion.
@@ -697,20 +702,24 @@ def register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
       Cart_to_i0i1i2[0] = (int)( ( xx[0] - params->xxmin0 ) / params->dxx0 + (REAL)NGHOSTS );
       Cart_to_i0i1i2[1] = (int)( ( xx[1] - params->xxmin1 ) / params->dxx1 + (REAL)NGHOSTS );
       Cart_to_i0i1i2[2] = (int)( ( xx[2] - params->xxmin2 ) / params->dxx2 + (REAL)NGHOSTS );
-""")
+"""
+    )
     core_body = "".join(core_body_list)
 
     # Step 3: Assemble the full C function body.
-    body_parts = ["""
+    body_parts = [
+        """
   // Set (Cartx, Carty, Cartz) relative to the global (as opposed to local) grid.
   //   This local grid may be offset from the origin by adjusting
   //   (Cart_originx, Cart_originy, Cart_originz) to nonzero values.
   REAL Cartx = xCart[0];
   REAL Carty = xCart[1];
   REAL Cartz = xCart[2];
-"""]
+"""
+    ]
     if gridding_approach == "multipatch":
-        body_parts.append("""
+        body_parts.append(
+            """
 if(params->grid_rotates) {
   REAL R[3][3];
   REAL vU[3] = {Cartx, Carty, Cartz};
@@ -721,15 +730,18 @@ if(params->grid_rotates) {
   Carty = vU[1];
   Cartz = vU[2];
 } // END IF: grid rotates
-""")
+"""
+        )
     if relative_to == "local_grid_center":
-        body_parts.append("""
+        body_parts.append(
+            """
   // Set the origin, (Cartx, Carty, Cartz) = (0, 0, 0), to the center of the local grid patch.
   Cartx -= params->Cart_originx;
   Carty -= params->Cart_originy;
   Cartz -= params->Cart_originz;
   {
-""")
+"""
+        )
         body_parts.append(core_body)
         body_parts.append("  } // END BLOCK: Cartesian-to-grid conversion\n")
     else:
@@ -919,11 +931,14 @@ if(r2 <= (REAL)0.0) {{
             processed_exprs,
             ["xCart[0]", "xCart[1]", "xCart[2]"],
         )
-        body = """
+        body = (
+            """
 const REAL xx0 = xx[0];
 const REAL xx1 = xx[1];
 const REAL xx2 = xx[2];
-""" + codegen_results
+"""
+            + codegen_results
+        )
 
     if gridding_approach == "multipatch":
         body += """

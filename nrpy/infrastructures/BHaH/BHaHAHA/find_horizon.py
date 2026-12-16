@@ -13,8 +13,8 @@ def register_CFunction_find_horizon() -> None:
     """Register main driver (find horizon) function for BHaHAHA, based on BlackHoles@Home's main_c.py."""
     # Add BHaHAHA.h include near the top of BHaH_defines.h ("general" module):
     BHaH.BHaH_defines_h.register_BHaH_defines(
-        "after_general", 
-"""#include "BHaHAHA.h"
+        "after_general",
+        """#include "BHaHAHA.h"
 
 typedef struct __diag_norms__ {
   REAL min_radius;
@@ -37,8 +37,7 @@ typedef struct __diagnostics_arrays__ {
   REAL *restrict theta;
   REAL *restrict phi;
 } diagnostics_arrays_struct;
-"""
-
+""",
     )
 
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]

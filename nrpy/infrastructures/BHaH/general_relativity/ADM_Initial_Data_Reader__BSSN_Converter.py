@@ -932,7 +932,9 @@ ROTATE_ADM_BLOCK
 
     BSSN_Cart_basis_struct BSSN_Cart_basis;
     ADM_Cart_to_BSSN_Cart(commondata, params, xCart, &ADM_Cart_basis, &BSSN_Cart_basis);
-""".replace("SPIN_ALIGNMENT_R_SETUP", spin_setup.rstrip())
+""".replace(
+            "SPIN_ALIGNMENT_R_SETUP", spin_setup.rstrip()
+        )
         .replace("XCART_ID_BLOCK", xCart_ID_block.rstrip())
         .replace("XCART_FOR_ID", xCart_for_ID)
         .replace("ROTATE_ADM_BLOCK", rotate_ADM_block.rstrip())

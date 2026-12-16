@@ -6,14 +6,10 @@ Author: Zachariah B. Etienne
 """
 
 import nrpy.c_function as cfc
-from nrpy.infrastructures import BHaH
 
 
 def register_CFunction_store_horizon() -> None:
-    """
-    Register the C function for storing the coarse horizon from y_n_gfs in commondata.
-    """
-
+    """Register the C function for storing the coarse horizon from y_n_gfs in commondata."""
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
     prefunc = r"""
 """

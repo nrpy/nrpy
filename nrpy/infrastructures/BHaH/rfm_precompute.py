@@ -194,7 +194,9 @@ class ReferenceMetricPrecompute:
 
     # --------------------------- per-symbol processing (single-pass emit) ---------------------------
     def _process_expression(
-        self, symbol: sp.Expr, expr: sp.Expr, 
+        self,
+        symbol: sp.Expr,
+        expr: sp.Expr,
     ) -> None:
         # Dependency detection:
         dependencies = [expr.has(self.rfm.xx[i]) for i in range(self.N_DIMS)]
@@ -430,9 +432,7 @@ if (params->is_host) {{
 # --------------------------------------------------------------------------
 # Public entry: register malloc/defines/free for all CoordSystems
 # --------------------------------------------------------------------------
-def register_CFunctions_rfm_precompute(
-    set_of_CoordSystems: Set[str] 
-) -> None:
+def register_CFunctions_rfm_precompute(set_of_CoordSystems: Set[str]) -> None:
     """
     Register C functions for reference-metric precomputation.
 

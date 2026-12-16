@@ -91,7 +91,9 @@ for (int pt = tid0; pt < num_inner_boundary_points; pt+=stride0) {{"""
       gfs[IDX4pt({gf_index}, dstpt)] = inner_bc_array[pt].parity[{parity_ary}[{gf_index}]] * gfs[IDX4pt({gf_index}, srcpt)];
     }} // END for(int pt=0;pt<num_inner_pts;pt++)
   }} // END for(int which_gf=0;which_gf<{loop_bounds};which_gf++)
-""".replace(f"{parity_ary}[{gf_index}]", f"d_{parity_ary}[{gf_index}]")
+""".replace(
+            f"{parity_ary}[{gf_index}]", f"d_{parity_ary}[{gf_index}]"
+        )
         if parallelization == "cuda"
         else """
       const innerpt_bc_struct *restrict bc = &inner_bc_array[pt];
@@ -100,7 +102,9 @@ for (int pt = tid0; pt < num_inner_boundary_points; pt+=stride0) {{"""
       gf[bc->dstpt] = apply_parity_branchless(v, p);
     } // END for(int pt=0;pt<num_inner_pts;pt++)
   } // END for(int which_gf=0;which_gf<loop_bounds;which_gf++)
-""".replace("loop_bounds", loop_bounds)
+""".replace(
+            "loop_bounds", loop_bounds
+        )
     )
     return kernel_body
 

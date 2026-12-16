@@ -450,7 +450,9 @@ const REAL rinv = 1.0 / r;
 const REAL partial_t_f_outgoing_wave = -c * (partial_r_f + (f - f_infinity) * rinv);
 
 return partial_t_f_outgoing_wave + k * rinv*rinv*rinv;
-""".replace("params,", "streamid," if parallelization == "cuda" else "params,")
+""".replace(
+        "params,", "streamid," if parallelization == "cuda" else "params,"
+    )
 
     if rhs_is_scalar:
         params = params.replace("REAL *restrict gfs_rhss", "const REAL partial_t_f_int")
@@ -541,7 +543,9 @@ for (int idx2d = tid0; idx2d < num_pure_outer_boundary_points; idx2d+=stride0) {
                                                         r_int, partial_x0_partial_r_int, partial_x1_partial_r_int, partial_x2_partial_r_int);
     }
   }
-""".replace("params,", "streamid," if parallelization == "cuda" else "params,").replace(
+""".replace(
+        "params,", "streamid," if parallelization == "cuda" else "params,"
+    ).replace(
         "custom_", "d_gridfunctions_" if parallelization == "cuda" else "custom_"
     )
     comments = "Apply BCs to pure points."

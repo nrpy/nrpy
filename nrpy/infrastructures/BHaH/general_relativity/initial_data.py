@@ -239,7 +239,9 @@ if( CHECKPOINT_READ_CALL ) {
         griddata[grid].gridfuncs.y_n_gfs,
         griddata[grid].gridfuncs.auxevol_gfs);
   } // END LOOP: for grid over all grids
-""".replace("PROJECTION_RFM_ARGS", projector_reference_metric_args)
+""".replace(
+                "PROJECTION_RFM_ARGS", projector_reference_metric_args
+            )
         restart_body += """  return;
 }
 """
@@ -281,7 +283,9 @@ for(int grid=0; grid<commondata->NUMGRIDS; grid++) {
       params, PROJECTION_RFM_ARGS,
       griddata[grid].gridfuncs.y_n_gfs,
       griddata[grid].gridfuncs.auxevol_gfs);
-""".replace("PROJECTION_RFM_ARGS", projector_reference_metric_args)
+""".replace(
+            "PROJECTION_RFM_ARGS", projector_reference_metric_args
+        )
     body += "}\n"
     if free_ID_persist_struct_str:
         body += free_ID_persist_struct_str

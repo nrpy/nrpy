@@ -236,8 +236,6 @@ def _register_param_structs() -> None:
             else:
                 params_struct_lines.append(c_declaration)
 
-    diag_norms_struct = False
-    diagnostics_arrays_struct = False
     if "commondata_struct" in par.glb_extras_dict:
         for module, item_list in par.glb_extras_dict["commondata_struct"].items():
             for item in item_list:
@@ -245,7 +243,7 @@ def _register_param_structs() -> None:
                 if item.description:
                     c_code_line += f" // <- {module}: {item.description}"
                 commondata_struct_lines.append(f"{c_code_line}\n")
-  
+
     params_struct_str = "typedef struct __params_struct__ {\n"
     params_struct_str += "".join(sorted(params_struct_lines))
     params_struct_str += "} params_struct;\n"
@@ -522,13 +520,13 @@ def output_BHaH_defines_h(
 #define BHAH_MALLOC(a, sz) \
 do { \
     a = (BHAH_TYPEOF(a)) malloc(sz); \
-} while(0)
+} while(0);
 #define BHAH_MALLOC__PtrMember(a, b, sz) \
 do { \
     if (a) { \
         BHAH_MALLOC(a->b, sz); \
     } \
-} while(0)
+} while(0);
 
 #define BHAH_FREE(a) \
 do { \
@@ -536,13 +534,13 @@ do { \
         free((void*)(a)); \
         (a) = NULL; \
     } \
-} while (0)
+} while (0);
 #define BHAH_FREE__PtrMember(a, b) \
 do { \
     if (a) { \
         BHAH_FREE(a->b); \
     } \
-} while(0)
+} while(0);
 
 #ifdef __CUDACC__
   /* Expand to the statement(s) you pass in */
@@ -570,7 +568,7 @@ do { \
 do {{ \
     {malloc_func}((void**)&a, sz); \
     {check_err_malloc} \
-}} while(0)
+}} while(0);
 #define BHAH_FREE_DEVICE(a) \
 do {{ \
     if (a) {{ \
@@ -578,9 +576,9 @@ do {{ \
         {check_err_free} \
         (a) = nullptr; \
     }} \
-}} while (0) \
+}} while (0); \
 """
-    if parallelization == "cuda" or parallelization == "hybrid":
+    if parallelization in ("cuda", "hybrid"):
         check_err_malloc_host = parallel_utils.get_check_errors_str(
             parallelization, "cudaMallocHost", opt_msg='Malloc: "#a" failed'
         )
@@ -592,7 +590,7 @@ do {{ \
 do {{ \
     cudaMallocHost((void**)&a, sz); \
     {check_err_malloc_host} \
-}} while (0)
+}} while (0);
 
 #define BHAH_FREE_PINNED(a) \
 do {{ \
@@ -601,7 +599,7 @@ do {{ \
         {check_err_free_host} \
         (a) = nullptr; \
     }} \
-}} while (0)
+}} while (0);
 #define BHAH_FREE_DEVICE__PtrMember(a, b) \
 do {{ \
     if (a) {{ \
@@ -612,7 +610,7 @@ do {{ \
             cudaMemcpy(&a->b, &tmp_ptr_##b, sizeof(void *), cudaMemcpyHostToDevice); \
         }}\
     }} \
-}} while(0)
+}} while(0);
 #define BHAH_MALLOC_DEVICE__PtrMember(a, b, sz) \
 do {{ \
     if (a) {{ \
@@ -620,12 +618,12 @@ do {{ \
         BHAH_MALLOC_DEVICE(tmp_ptr_##b, sz); \
         cudaMemcpy((void**)&a->b, &tmp_ptr_##b, sizeof(void *), cudaMemcpyHostToDevice); \
     }} \
-}} while(0) \
+}} while(0); \
 /* In some common header, e.g. cuda_wrap.h */
 """
 
         if parallelization == "hybrid":
-            file_output_str += rf"""
+            file_output_str += r"""
 #endif
 #ifdef __CUDACC__
 #define BHAH_MALLOC_HYBRID(a, sz) BHAH_MALLOC_DEVICE((a), (sz))

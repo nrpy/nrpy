@@ -237,16 +237,15 @@ char {CPname}[{CPsize}]; {comment}
     if ({struct}{pointer}{CPname}[i] == '\0') {{
       break;
     }}
-  }} 
+  }}
 #else
   // Safely copy string with snprintf, which guarantees null termination
   snprintf({CPname}, sizeof({CPname}), "%s", {struct}{pointer}{CPname});
 #endif
 }}"""
                         else:
-                        # Char arrays are never unused; we use them below.
-                            Coutput = rf"""
-char {CPname}[{CPsize}]; {comment}
+                            # Char arrays are never unused; we use them below.
+                            Coutput = rf"""char {CPname}[{CPsize}]; {comment}
 {{
   // Safely copy string with snprintf, which guarantees null termination
   snprintf({CPname}, sizeof({CPname}), "%s", {struct}{pointer}{CPname});
