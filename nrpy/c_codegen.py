@@ -17,6 +17,7 @@ import nrpy.params as par
 from nrpy.helpers.cse_preprocess_postprocess import (  # NRPy: CSE preprocessing and postprocessing
     cse_postprocess,
     cse_preprocess,
+    is_generated_constant_name,
     sort_cse_output_deterministically,
 )
 from nrpy.helpers.custom_c_codegen_functions import custom_functions_for_SymPy_ccode
@@ -125,7 +126,7 @@ class CCodeGen:
         :param enforce_c_parameters_must_be_defined: Boolean to enforce parameter definitions.
         :param enable_fd_functions: Boolean to enable finite difference functions.
         :param mem_alloc_style: Memory allocation style.
-        :param upwind_control_vec: Upwind control vector as a symbol or list of symbols.
+        :param upwind_control_vec: Upwind control vector: a list of SymPy expressions, or sp.Symbol("unset") for none.
         :param ko_fd_order: ``None`` or a non-Boolean positive even integer
             used only as the base order for ``dKOD``.  The KO construction
             adds two to this value.  This option is incompatible with
@@ -136,8 +137,8 @@ class CCodeGen:
         :param stored_first_derivatives: Registered first-derivative gridfunctions valid for this kernel; the caller supplies current values and required halos.
 
         :raises ValueError: If 'fp_type' is not recognized as a valid floating-point type.
-        :raises ValueError: If SIMD optimizations are enabled but the floating-point type is not 'double'.
-        :raises ValueError: If 'upwind_control_vec' is not a sympy Symbol or a list of sympy Symbols.
+        :raises ValueError: If SIMD optimizations are enabled but CSE is disabled or the floating-point type is not 'double'.
+        :raises ValueError: If 'upwind_control_vec' is neither sp.Symbol("unset") nor a list of sympy expressions.
         :raises ValueError: If 'fd_order' is not an even, positive integer.
         :raises ValueError: If ``ko_fd_order`` is neither ``None`` nor a
             non-Boolean positive even integer.
@@ -215,6 +216,8 @@ class CCodeGen:
         # Set fp_type and fp_type_alias
         Infrastructure = par.parval_from_str("Infrastructure")
         if self.enable_simd:
+            if not self.enable_cse:
+                raise ValueError("SIMD output requires enable_cse=True.")
             if self.fp_type != "double":
                 raise ValueError(
                     "SIMD output currently only supports double precision. Sorry!"
@@ -257,16 +260,12 @@ class CCodeGen:
                 )
                 self.enable_cse_preprocess = False
 
-        if (
-            not isinstance(self.upwind_control_vec, sp.Symbol)
-            and str(self.upwind_control_vec) == "unset"
-        ):
-            if not isinstance(self.upwind_control_vec, list) or not isinstance(
-                self.upwind_control_vec[0], sp.Symbol
-            ):
-                raise ValueError(
-                    "When specifying upwind_control_vec, it must be a list of sympy expressions"
-                )
+        if not isinstance(
+            self.upwind_control_vec, list
+        ) and self.upwind_control_vec != sp.Symbol("unset"):
+            raise ValueError(
+                "When specifying upwind_control_vec, it must be a list of sympy expressions"
+            )
 
         if self.fd_order % 2 != 0 or self.fd_order <= 0:
             raise ValueError(
@@ -376,7 +375,6 @@ def c_codegen(
     selected first derivative is 14, its transverse derivative is 2, and the
     unselected field's first derivative is 24. The unused storage contains -999.
 
-    >>> import re
     >>> saved_gfs = gri.glb_gridfcs_dict.copy()
     >>> saved_fd = fin.FDFunctions_dict.copy()
     >>> saved_params = {name: par.parval_from_str(name) for name in ("Infrastructure", "parallelization", "finite_difference::fd_order")}
@@ -392,8 +390,9 @@ def c_codegen(
     ...     values = {"i0": 4, "i1": 5, "i2": 6, "invdxx0": 1, "invdxx1": 1, "UDD0GF": 0, "VDD0GF": 1, "VGF": 1, "IDX4": lambda gf, i, j, k: (gf, i, j, k)}
     ...     values["auxevol_gfs"] = {(gf, i, j, 6): i + 2*j if gf == 0 else -999 for gf in range(2) for i in range(3, 6) for j in range(4, 7)}
     ...     values["in_gfs"] = {(1, i, j, 6): 3*i*i for i in range(3, 6) for j in range(4, 7)}
-    ...     for name, rhs in re.findall(r"(?:const REAL )?([A-Za-z_0-9]+) = ([^;]+);", code):
-    ...         values[name] = sp.sympify(rhs, locals=values, rational=True)
+    ...     for statement in code.split(";")[:-1]:
+    ...         lhs, rhs = statement.strip().split(" = ", 1)
+    ...         values[lhs.split()[-1]] = sp.sympify(rhs, locals=values, rational=True)
     ...     print(values["result"])
     ... finally:
     ...     gri.glb_gridfcs_dict.clear(); gri.glb_gridfcs_dict.update(saved_gfs)
@@ -424,7 +423,7 @@ def c_codegen(
     10 {0}
 
     Compare complete small generated kernels using the standard trusted-source
-    helper. Cover automatic reuse, CPU/CUDA dispatch, scalar/SIMD, and inline/helper emission. Matched
+    helper. Cover automatic reuse, CPU/CUDA dispatch, SIMD, and inline/helper emission. Matched
     derivatives in all three directions coexist with missing-KO and mismatched-
     direction requests, so shared downwind helpers must remain available. Include
     a mixed derivative to cover the pointer/stride helper path. FD4 exercises a
@@ -442,7 +441,8 @@ def c_codegen(
     ...     for backend in ("openmp", "cuda"):
     ...         par.set_parval_from_str("parallelization", backend)
     ...         for helpers in (False, True):
-    ...             for simd in (False, True):
+    ...             # Scalar output prints the upwind formula differently under SymPy 1.14 and SymPy master.
+    ...             for simd in (True,):
     ...                 code = c_codegen(expressions, [f"out[{i}]" for i in range(len(expressions))],
     ...                                  enable_fd_codegen=True, enable_fd_functions=helpers, enable_simd=simd,
     ...                                  upwind_control_vec=[u, v, w])
@@ -458,18 +458,18 @@ def c_codegen(
     >>> print(c_codegen(x**2 + sp.sqrt(y) - sp.sin(x*z), "double blah", include_braces=False, verbose=False))
     double blah = ((x)*(x)) + sqrt(y) - sin(x*z);
     <BLANKLINE>
-    >>> print(c_codegen(1/x**2 + 1/sp.sqrt(y) - 1/sp.sin(x*z), "double blah", include_braces=False, verbose=False))
-    double blah = -1/sin(x*z) + (1.0/sqrt(y)) + (1.0/((x)*(x)));
+    >>> print(c_codegen((1/x**2 + 1/sp.sqrt(y))/sp.sin(x*z), "double blah", include_braces=False, verbose=False))
+    double blah = ((1.0/sqrt(y)) + (1.0/((x)*(x))))/sin(x*z);
     <BLANKLINE>
     >>> for fp_type in ["double", "float", "long double", "double complex"]:
-    ...     print(c_codegen(1/x**2 + 1/sp.sqrt(y) - 1/sp.sin(x*z), f"{fp_type} blah", include_braces=False, verbose=False, fp_type=fp_type))
-    double blah = -1/sin(x*z) + (1.0/sqrt(y)) + (1.0/((x)*(x)));
+    ...     print(c_codegen((1/x**2 + 1/sp.sqrt(y))/sp.sin(x*z), f"{fp_type} blah", include_braces=False, verbose=False, fp_type=fp_type))
+    double blah = ((1.0/sqrt(y)) + (1.0/((x)*(x))))/sin(x*z);
     <BLANKLINE>
-    float blah = -1/sinf(x*z) + (1.0f/sqrtf(y)) + (1.0f/((x)*(x)));
+    float blah = ((1.0f/sqrtf(y)) + (1.0f/((x)*(x))))/sinf(x*z);
     <BLANKLINE>
-    long double blah = -1/sinl(x*z) + (1.0l/sqrtl(y)) + (1.0l/((x)*(x)));
+    long double blah = ((1.0l/sqrtl(y)) + (1.0l/((x)*(x))))/sinl(x*z);
     <BLANKLINE>
-    double complex blah = -1/csin(x*z) + (1.0/csqrt(y)) + (1.0/((x)*(x)));
+    double complex blah = ((1.0/csqrt(y)) + (1.0/((x)*(x))))/csin(x*z);
     <BLANKLINE>
     >>> print(c_codegen(1.0 * sp.sin(x * sp.pi), "float blah", include_braces=False, fp_type="float", verbose=False))
     float blah = 1.0F*sinf(M_PI*x);
@@ -514,7 +514,7 @@ def c_codegen(
     if isinstance(output_varname_str, tuple):
         raise TypeError("output_varname_str cannot be a tuple")
     CCGParams = CCodeGen(**kwargs)
-    if CCGParams.enable_fd_codegen:
+    if CCGParams.automatically_read_gf_data_from_memory:
         fin.FDFunctions_dict.clear()
 
     # Step 1: Initialize
@@ -547,9 +547,34 @@ def c_codegen(
 
     # Step 3: Process code generation for reading/writing gridfunctions and evaluating finite differences
     if CCGParams.automatically_read_gf_data_from_memory or CCGParams.enable_fd_codegen:
+        if (
+            not CCGParams.enable_cse
+            or CCGParams.cse_varprefix
+            or CCGParams.SCALAR_TMP_varnames
+            or CCGParams.postproc_substitution_dict
+        ):
+            raise ValueError(
+                "Gridfunction reads and finite differences support neither enable_cse=False, "
+                "cse_varprefix, SCALAR_TMP_varnames, nor postproc_substitution_dict."
+            )
         free_symbols_list: List[sp.Basic] = []
         for expr in sympyexpr_list:
             free_symbols_list.extend(expr.free_symbols)
+        for sym in free_symbols_list:
+            # These names are declared by the finite-difference code below.
+            name = str(sym)
+            if name.startswith(
+                (
+                    "__RHS_exp_",
+                    "UpwindAlgInput",
+                    "UpwindControlVectorU",
+                    "tmp_upwind_Integer_",
+                    "upwind_Integer_",
+                )
+            ) or (name.startswith("Upwind") and name[6:].isdecimal()):
+                raise ValueError(
+                    f"Input symbol {name} has the name of a variable generated for finite differences."
+                )
         list_of_deriv_vars = fin.extract_list_of_deriv_var_strings_from_sympyexpr_list(
             free_symbols_list, sp.Symbol("unset")
         )
@@ -589,8 +614,17 @@ def c_codegen(
             fp_type=CCGParams.fp_type,
             fp_type_alias=CCGParams.fp_type_alias,
             rational_const_alias=CCGParams.rational_const_alias,
+            cse_sorting=CCGParams.cse_sorting,
+            enable_cse_preprocess=CCGParams.enable_cse_preprocess,
+            simd_find_more_subs=CCGParams.simd_find_more_subs,
+            simd_find_more_FMAsFMSs=CCGParams.simd_find_more_FMAsFMSs,
+            simd_debug=CCGParams.simd_debug,
         )
-        return order_statements_for_register_pressure(fd_kernel_body)
+        return (
+            CCGParams.prestring
+            + order_statements_for_register_pressure(fd_kernel_body)
+            + CCGParams.poststring
+        )
 
     # Step 4: If CCGParams.verbose, then output the original SymPy
     #         expression(s) in code comments prior to actual C code
@@ -598,7 +632,7 @@ def c_codegen(
         plural = "s" if len(output_varname_str) > 1 else ""
         commentblock += f"/*\n *  Original SymPy expression{plural}:\n"
 
-        expressions = "\n".join(
+        expressions = "\n ".join(
             (
                 f'*  "[{varname} = {expr}]"'
                 if len(output_varname_str) > 1
@@ -637,7 +671,20 @@ def c_codegen(
         simd_const_values = []
 
         varprefix = CCGParams.cse_varprefix
+        # Temporaries and generated constants must not take a name that output_varname_str already uses.
+        reserved_names = {
+            name
+            for out in output_varname_str
+            for name in "".join(
+                char if char.isalnum() or char == "_" else " " for char in out
+            ).split()
+        }
         if CCGParams.enable_cse_preprocess or CCGParams.enable_simd:
+            for name in reserved_names:
+                if is_generated_constant_name(name, varprefix):
+                    raise ValueError(
+                        f"Output name {name} has the name of a constant generated by cse_preprocess."
+                    )
             if not CCGParams.symbol_to_Rational_dict:
                 # If enable_cse_preprocess == True, then perform partial factorization
                 # If enable_simd == True, then declare _NegativeOne_ in preprocessing
@@ -690,15 +737,17 @@ def c_codegen(
                 CCGParams.SCALAR_TMP_varnames
                 and var_name in CCGParams.SCALAR_TMP_varnames
             ):
-                if output_varname_str[idx] != var_name:
-                    raise ValueError(
-                        f"Error: where set, CCGParams.SCALAR_TMP_varnames[{idx}] must equal output_varname_str[{idx}]"
-                    )
                 tmp_sympy_expr = CCGParams.SCALAR_TMP_sympyexprs[idx]
                 sympyexprs_SCALAR_TMPs_are_sp_Eq.append(sp.Eq(tmp_sympy_expr, expr))
             else:
                 varnames_excluding_SCALAR_TMPs.append(var_name)
                 sympyexprs_SCALAR_TMPs_are_sp_Eq.append(expr)
+
+        cse_symbols = (
+            sym
+            for sym in sp.numbered_symbols(CCGParams.cse_varprefix + "tmp")
+            if sym.name not in reserved_names
+        )
 
         # Check sympy version and process the main group
         sympy_version = sp.__version__.replace("rc", "...").replace("b", "...")
@@ -712,14 +761,14 @@ def c_codegen(
             )
             cse_results = sp.cse(
                 sympyexprs_SCALAR_TMPs_are_sp_Eq,
-                sp.numbered_symbols(CCGParams.cse_varprefix + "tmp"),
+                cse_symbols,
                 order=CCGParams.cse_sorting,
             )
         else:
             cse_results = cse_postprocess(
                 sp.cse(
                     sympyexprs_SCALAR_TMPs_are_sp_Eq,
-                    sp.numbered_symbols(CCGParams.cse_varprefix + "tmp"),
+                    cse_symbols,
                     order=CCGParams.cse_sorting,
                 )
             )
@@ -727,12 +776,14 @@ def c_codegen(
             cse_results = sort_cse_output_deterministically(
                 cse_results,
                 symbol_prefix=CCGParams.cse_varprefix,
+                reserved_names=reserved_names,
             )
 
         # Important: cse_postprocess() has just removed SCALAR_TMPs from the sympyexprs_SCALAR_TMPs_are_sp_Eq.
 
         # Processing common subexpressions and results from cse_postprocess
         # cse_results[0] contains common subexpression definitions, does not specify varnames.
+        temporaries_read_NegativeOne = False
         for common_subexpression in cse_results[0]:
             full_type_string = f"const {CCGParams.fp_type_alias} "
             if CCGParams.enable_simd:
@@ -743,6 +794,8 @@ def c_codegen(
                     CCGParams.simd_find_more_FMAsFMSs,
                     debug=CCGParams.simd_debug,
                 )
+                if sp.Symbol(f"{varprefix}_NegativeOne_") in simd_expr.free_symbols:
+                    temporaries_read_NegativeOne = True
                 outstring += (
                     f"{full_type_string}{common_subexpression[0]} = {simd_expr};\n"
                 )
@@ -780,7 +833,8 @@ def c_codegen(
                     CCGParams.symbol_to_Rational_dict,
                     varprefix,
                     CCGParams.simd_find_more_FMAsFMSs,
-                    clean_NegativeOnes_after_processing=CCGParams.simd_clean_NegativeOnes_after_processing,
+                    clean_NegativeOnes_after_processing=CCGParams.simd_clean_NegativeOnes_after_processing
+                    and not temporaries_read_NegativeOne,
                     debug=CCGParams.simd_debug,
                 )
                 outstring += f"{varnames_excluding_SCALAR_TMPs[i]} = {simd_expr};\n"
@@ -923,7 +977,7 @@ def gridfunction_management_and_FD_codegen(
     >>> par.set_parval_from_str("Infrastructure", "BHaH")
     >>> gri.glb_gridfcs_dict.clear()
     >>> mem_alloc_style = "210"
-    >>> enable_simd=False
+    >>> enable_simd=True  # scalar FD stencils print differently under SymPy 1.14 and SymPy master
     >>> fp_type="double"
     >>> fp_type_alias="REAL"
     >>> enable_fd_functions=False
@@ -960,46 +1014,67 @@ def gridfunction_management_and_FD_codegen(
      * NRPy-Generated GF Access/FD Code, Step 1 of 3:
      * Read gridfunction(s) from main memory and compute FD stencils as needed.
      */
-    const REAL hDD01_i1m1 = in_gfs[IDX4(HDD01GF, i0, i1-1, i2)];
-    const REAL hDD01 = in_gfs[IDX4(HDD01GF, i0, i1, i2)];
-    const REAL hDD01_i1p1 = in_gfs[IDX4(HDD01GF, i0, i1+1, i2)];
-    const REAL hDD02_i2m2 = in_gfs[IDX4(HDD02GF, i0, i1, i2-2)];
-    const REAL hDD02_i2m1 = in_gfs[IDX4(HDD02GF, i0, i1, i2-1)];
-    const REAL hDD02_i0m2 = in_gfs[IDX4(HDD02GF, i0-2, i1, i2)];
-    const REAL hDD02_i0m1 = in_gfs[IDX4(HDD02GF, i0-1, i1, i2)];
-    const REAL hDD02 = in_gfs[IDX4(HDD02GF, i0, i1, i2)];
-    const REAL hDD02_i0p1 = in_gfs[IDX4(HDD02GF, i0+1, i1, i2)];
-    const REAL hDD02_i0p2 = in_gfs[IDX4(HDD02GF, i0+2, i1, i2)];
-    const REAL hDD02_i2p1 = in_gfs[IDX4(HDD02GF, i0, i1, i2+1)];
-    const REAL hDD02_i2p2 = in_gfs[IDX4(HDD02GF, i0, i1, i2+2)];
-    const REAL vU1 = in_gfs[IDX4(VU1GF, i0, i1, i2)];
-    static const REAL FDPart1_Rational_1_2 = 1.0/2.0;
-    static const REAL FDPart1_Integer_2 = 2;
-    static const REAL FDPart1_Rational_3_2 = 3.0/2.0;
-    const REAL FDPart1tmp0 = FDPart1_Rational_3_2*hDD02;
-    const REAL UpwindAlgInputhDD_ddnD020 = invdxx0*(-FDPart1_Integer_2*hDD02_i0m1 + FDPart1_Rational_1_2*hDD02_i0m2 + FDPart1tmp0);
-    const REAL UpwindAlgInputhDD_ddnD022 = invdxx2*(-FDPart1_Integer_2*hDD02_i2m1 + FDPart1_Rational_1_2*hDD02_i2m2 + FDPart1tmp0);
-    const REAL UpwindAlgInputhDD_dupD020 = invdxx0*(FDPart1_Integer_2*hDD02_i0p1 - FDPart1_Rational_1_2*hDD02_i0p2 - FDPart1tmp0);
-    const REAL UpwindAlgInputhDD_dupD022 = invdxx2*(FDPart1_Integer_2*hDD02_i2p1 - FDPart1_Rational_1_2*hDD02_i2p2 - FDPart1tmp0);
-    const REAL UpwindControlVectorU0 = vetU0;
-    const REAL UpwindControlVectorU2 = vetU2;
-    const REAL hDD_dD011 = FDPart1_Rational_1_2*invdxx1*(-hDD01_i1m1 + hDD01_i1p1);
+    const REAL_SIMD_ARRAY hDD01_i1m1 = ReadSIMD(&in_gfs[IDX4(HDD01GF, i0, i1-1, i2)]);
+    const REAL_SIMD_ARRAY hDD01 = ReadSIMD(&in_gfs[IDX4(HDD01GF, i0, i1, i2)]);
+    const REAL_SIMD_ARRAY hDD01_i1p1 = ReadSIMD(&in_gfs[IDX4(HDD01GF, i0, i1+1, i2)]);
+    const REAL_SIMD_ARRAY hDD02_i2m2 = ReadSIMD(&in_gfs[IDX4(HDD02GF, i0, i1, i2-2)]);
+    const REAL_SIMD_ARRAY hDD02_i2m1 = ReadSIMD(&in_gfs[IDX4(HDD02GF, i0, i1, i2-1)]);
+    const REAL_SIMD_ARRAY hDD02_i0m2 = ReadSIMD(&in_gfs[IDX4(HDD02GF, i0-2, i1, i2)]);
+    const REAL_SIMD_ARRAY hDD02_i0m1 = ReadSIMD(&in_gfs[IDX4(HDD02GF, i0-1, i1, i2)]);
+    const REAL_SIMD_ARRAY hDD02 = ReadSIMD(&in_gfs[IDX4(HDD02GF, i0, i1, i2)]);
+    const REAL_SIMD_ARRAY hDD02_i0p1 = ReadSIMD(&in_gfs[IDX4(HDD02GF, i0+1, i1, i2)]);
+    const REAL_SIMD_ARRAY hDD02_i0p2 = ReadSIMD(&in_gfs[IDX4(HDD02GF, i0+2, i1, i2)]);
+    const REAL_SIMD_ARRAY hDD02_i2p1 = ReadSIMD(&in_gfs[IDX4(HDD02GF, i0, i1, i2+1)]);
+    const REAL_SIMD_ARRAY hDD02_i2p2 = ReadSIMD(&in_gfs[IDX4(HDD02GF, i0, i1, i2+2)]);
+    const REAL_SIMD_ARRAY vU1 = ReadSIMD(&in_gfs[IDX4(VU1GF, i0, i1, i2)]);
+    static const double dblFDPart1_Integer_2 = 2.0;
+     const REAL_SIMD_ARRAY FDPart1_Integer_2 = ConstSIMD(dblFDPart1_Integer_2);
+    <BLANKLINE>
+    static const double dblFDPart1_NegativeOne_ = -1.0;
+    MAYBE_UNUSED const REAL_SIMD_ARRAY FDPart1_NegativeOne_ = ConstSIMD(dblFDPart1_NegativeOne_);
+    <BLANKLINE>
+    static const double dblFDPart1_Rational_1_2 = 1.0/2.0;
+     const REAL_SIMD_ARRAY FDPart1_Rational_1_2 = ConstSIMD(dblFDPart1_Rational_1_2);
+    <BLANKLINE>
+    static const double dblFDPart1_Rational_3_2 = 3.0/2.0;
+     const REAL_SIMD_ARRAY FDPart1_Rational_3_2 = ConstSIMD(dblFDPart1_Rational_3_2);
+    <BLANKLINE>
+    const REAL_SIMD_ARRAY FDPart1tmp0 = MulSIMD(FDPart1_Rational_3_2, hDD02);
+    const REAL_SIMD_ARRAY UpwindAlgInputhDD_ddnD020 = MulSIMD(invdxx0, FusedMulAddSIMD(FDPart1_Rational_1_2, hDD02_i0m2, NegFusedMulAddSIMD(FDPart1_Integer_2, hDD02_i0m1, FDPart1tmp0)));
+    const REAL_SIMD_ARRAY UpwindAlgInputhDD_ddnD022 = MulSIMD(invdxx2, FusedMulAddSIMD(FDPart1_Rational_1_2, hDD02_i2m2, NegFusedMulAddSIMD(FDPart1_Integer_2, hDD02_i2m1, FDPart1tmp0)));
+    const REAL_SIMD_ARRAY UpwindAlgInputhDD_dupD020 = MulSIMD(invdxx0, FusedMulSubSIMD(FDPart1_Integer_2, hDD02_i0p1, FusedMulAddSIMD(FDPart1_Rational_1_2, hDD02_i0p2, FDPart1tmp0)));
+    const REAL_SIMD_ARRAY UpwindAlgInputhDD_dupD022 = MulSIMD(invdxx2, FusedMulSubSIMD(FDPart1_Integer_2, hDD02_i2p1, FusedMulAddSIMD(FDPart1_Rational_1_2, hDD02_i2p2, FDPart1tmp0)));
+    const REAL_SIMD_ARRAY UpwindControlVectorU0 = vetU0;
+    const REAL_SIMD_ARRAY UpwindControlVectorU2 = vetU2;
+    const REAL_SIMD_ARRAY hDD_dD011 = MulSIMD(FDPart1_Rational_1_2, MulSIMD(invdxx1, SubSIMD(hDD01_i1p1, hDD01_i1m1)));
     <BLANKLINE>
     /*
      * NRPy-Generated GF Access/FD Code, Step 2 of 3:
      * Implement upwinding algorithm.
      */
-    const REAL Upwind0 = UPWIND_ALG(UpwindControlVectorU0);
-    const REAL Upwind2 = UPWIND_ALG(UpwindControlVectorU2);
-    const REAL hDD_dupD020 = Upwind0*(-UpwindAlgInputhDD_ddnD020 + UpwindAlgInputhDD_dupD020) + UpwindAlgInputhDD_ddnD020;
-    const REAL hDD_dupD022 = Upwind2*(-UpwindAlgInputhDD_ddnD022 + UpwindAlgInputhDD_dupD022) + UpwindAlgInputhDD_ddnD022;
+    MAYBE_UNUSED const double tmp_upwind_Integer_0 = 0.000000000000000000000000000000000;
+    <BLANKLINE>
+    MAYBE_UNUSED const REAL_SIMD_ARRAY upwind_Integer_0 = ConstSIMD(tmp_upwind_Integer_0);
+    MAYBE_UNUSED const double tmp_upwind_Integer_1 = 1.000000000000000000000000000000000;
+    <BLANKLINE>
+    MAYBE_UNUSED const REAL_SIMD_ARRAY upwind_Integer_1 = ConstSIMD(tmp_upwind_Integer_1);
+    const REAL_SIMD_ARRAY Upwind0 = UPWIND_ALG(UpwindControlVectorU0);
+    const REAL_SIMD_ARRAY Upwind2 = UPWIND_ALG(UpwindControlVectorU2);
+    static const double dblFDPart2_NegativeOne_ = -1.0;
+    MAYBE_UNUSED const REAL_SIMD_ARRAY FDPart2_NegativeOne_ = ConstSIMD(dblFDPart2_NegativeOne_);
+    <BLANKLINE>
+    const REAL_SIMD_ARRAY hDD_dupD020 = FusedMulAddSIMD(Upwind0, SubSIMD(UpwindAlgInputhDD_dupD020, UpwindAlgInputhDD_ddnD020), UpwindAlgInputhDD_ddnD020);
+    const REAL_SIMD_ARRAY hDD_dupD022 = FusedMulAddSIMD(Upwind2, SubSIMD(UpwindAlgInputhDD_dupD022, UpwindAlgInputhDD_ddnD022), UpwindAlgInputhDD_ddnD022);
     <BLANKLINE>
     /*
      * NRPy-Generated GF Access/FD Code, Step 3 of 3:
      * Evaluate SymPy expressions and write to main memory.
      */
-    a0 = b*hDD01 + c*hDD_dD011;
-    a1 = a0*a1*vU1 + b*hDD_dupD020 + c*hDD_dupD022;
+    const REAL_SIMD_ARRAY __RHS_exp_0 = FusedMulAddSIMD(hDD01, b, MulSIMD(hDD_dD011, c));
+    const REAL_SIMD_ARRAY __RHS_exp_1 = FusedMulAddSIMD(hDD_dupD022, c, FusedMulAddSIMD(vU1, MulSIMD(a0, a1), MulSIMD(hDD_dupD020, b)));
+    <BLANKLINE>
+    WriteSIMD(&a0, __RHS_exp_0);
+    WriteSIMD(&a1, __RHS_exp_1);
     <BLANKLINE>
     """
     CCGParams = CCodeGen(**kwargs)
@@ -1258,13 +1333,13 @@ def gridfunction_management_and_FD_codegen(
     )
     if has_reads_or_helpers:
         NRPy_FD__Number_of_Steps += 1
-    if not isinstance(CCGParams.upwind_control_vec, str) and len(upwind_directions) > 0:
+    if len(upwind_directions) > 0:
         NRPy_FD__Number_of_Steps += 1
 
     Coutput = ""
 
-    # Copy kwargs
-    kwargs_FDPart1 = kwargs.copy()
+    # Copy kwargs; the caller places the generated statements, so no braces or comment blocks.
+    kwargs_FDPart1 = {**kwargs, "include_braces": False, "verbose": False}
     if has_reads_or_helpers:
         Coutput += f"""/*\n * NRPy-Generated GF Access/FD Code, Step {NRPy_FD_StepNumber} of {NRPy_FD__Number_of_Steps}:
  * Read gridfunction(s) from main memory and compute FD stencils as needed.\n */
@@ -1275,8 +1350,6 @@ def gridfunction_management_and_FD_codegen(
         kwargs_FDPart1.update(
             {
                 "cse_varprefix": "FDPart1",
-                "verbose": False,
-                "include_braces": False,
                 "enable_cse_preprocess": False,
                 "simd_find_more_subs": False,
                 "automatically_read_gf_data_from_memory": False,
@@ -1331,81 +1404,80 @@ def gridfunction_management_and_FD_codegen(
             )
 
     # Step 5.b.ii: Implement control-vector upwinding algorithm.
-    if not isinstance(CCGParams.upwind_control_vec, str):
-        if len(upwind_directions) > 0:
-            Coutput += f"""\n/*\n * NRPy-Generated GF Access/FD Code, Step {NRPy_FD_StepNumber} of {NRPy_FD__Number_of_Steps}:
+    if len(upwind_directions) > 0:
+        Coutput += f"""\n/*\n * NRPy-Generated GF Access/FD Code, Step {NRPy_FD_StepNumber} of {NRPy_FD__Number_of_Steps}:
  * Implement upwinding algorithm.\n */
 """
-            NRPy_FD_StepNumber += 1
-            if CCGParams.enable_simd:
-                for n in ["0", "1"]:
-                    Coutput += f"""MAYBE_UNUSED const double tmp_upwind_Integer_{n} = {n}.000000000000000000000000000000000;\n
+        NRPy_FD_StepNumber += 1
+        if CCGParams.enable_simd:
+            for n in ["0", "1"]:
+                Coutput += f"""MAYBE_UNUSED const double tmp_upwind_Integer_{n} = {n}.000000000000000000000000000000000;\n
 MAYBE_UNUSED const REAL_SIMD_ARRAY upwind_Integer_{n} = ConstSIMD(tmp_upwind_Integer_{n});
 """
-            for dirn in upwind_directions:
-                Coutput += f"const {CCGParams.fp_type_alias} Upwind{dirn} = UPWIND_ALG(UpwindControlVectorU{dirn});\n"
+        for dirn in upwind_directions:
+            Coutput += f"const {CCGParams.fp_type_alias} Upwind{dirn} = UPWIND_ALG(UpwindControlVectorU{dirn});\n"
 
-        upwindU = [cast(sp.Expr, sp.sympify(0)) for _ in range(3)]
-        # Populate upwindU with symbolic expressions based on direction
-        for direction in upwind_directions:
-            upwindU[direction] = cast(sp.Expr, sp.sympify(f"Upwind{direction}"))
+    upwindU = [cast(sp.Expr, sp.sympify(0)) for _ in range(3)]
+    # Populate upwindU with symbolic expressions based on direction
+    for direction in upwind_directions:
+        upwindU[direction] = cast(sp.Expr, sp.sympify(f"Upwind{direction}"))
 
-        upwind_expr_list, var_list = [], []
+    upwind_expr_list, var_list = [], []
 
-        # Iterate over the list of derivative variables
-        for i, deriv_var_symb in enumerate(list_of_deriv_vars):
-            deriv_var = str(deriv_var_symb)
-            operator = list_of_deriv_operators[i]
+    # Iterate over the list of derivative variables
+    for i, deriv_var_symb in enumerate(list_of_deriv_vars):
+        deriv_var = str(deriv_var_symb)
+        operator = list_of_deriv_operators[i]
 
-            # Check if the operator is a 5-length string and contains "dupD"
-            if len(operator) == 5 and "dupD" in operator:
-                var_dupD = cast(sp.Expr, sp.sympify(f"UpwindAlgInput{deriv_var}"))
-                var_ddnD = cast(
-                    sp.Expr,
-                    sp.sympify(f"UpwindAlgInput{deriv_var.replace('_dupD', '_ddnD')}"),
+        # Check if the operator is a 5-length string and contains "dupD"
+        if len(operator) == 5 and "dupD" in operator:
+            var_dupD = cast(sp.Expr, sp.sympify(f"UpwindAlgInput{deriv_var}"))
+            var_ddnD = cast(
+                sp.Expr,
+                sp.sympify(f"UpwindAlgInput{deriv_var.replace('_dupD', '_ddnD')}"),
+            )
+
+            # Extract direction for upwind operation
+            upwind_direction = int(operator[-1])
+
+            # Substitute ddn = dup - A*raw_KO into the existing selector:
+            # U*(dup - ddn) + ddn = dup + (U - 1)*A*raw_KO.
+            # Thus U=1 selects dup and U=0 selects ddn without evaluating
+            # its stencil separately; raw_KO remains available to the RHS.
+            if deriv_var in upwind_ko_symbols:
+                upwind_expr = (
+                    var_dupD
+                    + (upwindU[upwind_direction] - 1)
+                    * upwind_ko_factor
+                    * upwind_ko_symbols[deriv_var]
+                )
+            else:
+                upwind_expr = (
+                    upwindU[upwind_direction] * (var_dupD - var_ddnD) + var_ddnD
                 )
 
-                # Extract direction for upwind operation
-                upwind_direction = int(operator[-1])
+            # Update expression and variable lists
+            upwind_expr_list.append(upwind_expr)
+            var_list.append(f"const {CCGParams.fp_type_alias} {deriv_var}")
 
-                # Substitute ddn = dup - A*raw_KO into the existing selector:
-                # U*(dup - ddn) + ddn = dup + (U - 1)*A*raw_KO.
-                # Thus U=1 selects dup and U=0 selects ddn without evaluating
-                # its stencil separately; raw_KO remains available to the RHS.
-                if deriv_var in upwind_ko_symbols:
-                    upwind_expr = (
-                        var_dupD
-                        + (upwindU[upwind_direction] - 1)
-                        * upwind_ko_factor
-                        * upwind_ko_symbols[deriv_var]
-                    )
-                else:
-                    upwind_expr = (
-                        upwindU[upwind_direction] * (var_dupD - var_ddnD) + var_ddnD
-                    )
-
-                # Update expression and variable lists
-                upwind_expr_list.append(upwind_expr)
-                var_list.append(f"const {CCGParams.fp_type_alias} {deriv_var}")
-
-        # Copy kwargs
-        kwargs_FDPart2 = kwargs_FDPart1.copy()
-        kwargs_FDPart2["symbol_to_Rational_dict"] = {}
-        # We choose the CSE temporary variable prefix "FDPart2" for the finite difference coefficients:
-        kwargs_FDPart2.update(
-            {
-                "enable_cse_preprocess": CCGParams.enable_cse_preprocess,
-                "simd_find_more_subs": CCGParams.simd_find_more_subs,
-                "enable_GoldenKernels": CCGParams.enable_GoldenKernels,
-                "simd_clean_NegativeOnes_after_processing": False,
-                "cse_varprefix": "FDPart2",
-            }
-        )
-        Coutput += c_codegen(
-            upwind_expr_list,
-            var_list,
-            **kwargs_FDPart2,
-        )
+    # Copy kwargs
+    kwargs_FDPart2 = kwargs_FDPart1.copy()
+    kwargs_FDPart2["symbol_to_Rational_dict"] = {}
+    # We choose the CSE temporary variable prefix "FDPart2" for the finite difference coefficients:
+    kwargs_FDPart2.update(
+        {
+            "enable_cse_preprocess": CCGParams.enable_cse_preprocess,
+            "simd_find_more_subs": CCGParams.simd_find_more_subs,
+            "enable_GoldenKernels": CCGParams.enable_GoldenKernels,
+            "simd_clean_NegativeOnes_after_processing": False,
+            "cse_varprefix": "FDPart2",
+        }
+    )
+    Coutput += c_codegen(
+        upwind_expr_list,
+        var_list,
+        **kwargs_FDPart2,
+    )
 
     # Step 5.c.i: Add input RHS & LHS expressions from
     #             sympyexpr_list[]

@@ -17,9 +17,14 @@ Note: This is the superB version.
 
 """
 
+import argparse
 import os
+import selectors
 import shutil
+import signal
 import subprocess
+import sys
+import time
 from pathlib import Path
 from typing import Callable, Dict, cast
 
@@ -39,17 +44,38 @@ from nrpy.infrastructures.BHaH.general_relativity.TwoPunctures import (
 )
 from nrpy.infrastructures.superB import initial_data, timestepping_chare
 
-register_CFunction__Cart_to_xx_and_nearest_i0i1i2 = cast(
+register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid = cast(
     Callable[[str], object],
-    getattr(xx_tofrom_Cart, "register_CFunction__Cart_to_xx_and_nearest_i0i1i2"),
+    xx_tofrom_Cart.register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid,
 )
 register_CFunction_xx_to_Cart = xx_tofrom_Cart.register_CFunction_xx_to_Cart
 
 par.set_parval_from_str("Infrastructure", "BHaH")
 
 # Code-generation-time parameters:
+parser = argparse.ArgumentParser(description=__doc__)
+grid_options = parser.add_mutually_exclusive_group()
+grid_options.add_argument(
+    "--spheroidal", action="store_true", help="Generate the spheroidal fisheye grid."
+)
+grid_options.add_argument(
+    "--inverse-fisheye",
+    action="store_true",
+    help="Generate the inverse spheroidal fisheye grid.",
+)
+args = parser.parse_args()
+spheroidal = args.spheroidal
+inverse_fisheye = args.inverse_fisheye
 project_name = "superB_blackhole_spectroscopy_8Mseparation"
-CoordSystem = "GeneralRFM_fisheyeN8"
+if spheroidal:
+    project_name += "_spheroidal_fisheye"
+if inverse_fisheye:
+    project_name += "_inverse_fisheye"
+CoordSystem = (
+    "GeneralRFM_inverse_fisheyeN8"
+    if inverse_fisheye
+    else ("GeneralRFM_spheroidal_fisheyeN8" if spheroidal else "GeneralRFM_fisheyeN8")
+)
 set_of_CoordSystems = {CoordSystem}
 IDtype = "TP_Interp"
 IDCoordSystem = "Cartesian"
@@ -88,14 +114,17 @@ if enable_psi4:
     list_of_psi4_extraction_radii = [60.0, 90.0, 120.0, 150.0]
     num_psi4_extraction_radii = len(list_of_psi4_extraction_radii)
 Nxx_dict = {
-    "GeneralRFM_fisheyeN8": [1392, 1392, 1392],
+    CoordSystem: [
+        1392,
+        1392,
+        1104 if inverse_fisheye else 1152 if spheroidal else 1392,
+    ],
 }
 default_BH1_mass = default_BH2_mass = 0.5
 default_BH1_x_posn = +4.0
 default_BH2_x_posn = -4.0
 # Fisheye parameters
-fisheye_param_defaults: Dict[str, float] = {}
-fisheye_param_defaults = {
+fisheye_param_defaults: Dict[str, float] = {
     "fisheye_phys_a0": 1.0,
     "fisheye_phys_a1": 2.0,
     "fisheye_phys_a2": 4.0,
@@ -106,23 +135,101 @@ fisheye_param_defaults = {
     "fisheye_phys_a7": 128.0,
     "fisheye_phys_a8": 256.0,
     "fisheye_phys_L": grid_physical_size,
-    "fisheye_phys_r_trans1": 4.75,
-    "fisheye_phys_w_trans1": 1.0,
-    "fisheye_phys_r_trans2": 5.5,
-    "fisheye_phys_w_trans2": 1.0,
-    "fisheye_phys_r_trans3": 9.0,
-    "fisheye_phys_w_trans3": 2.0,
-    "fisheye_phys_r_trans4": 16.0,
-    "fisheye_phys_w_trans4": 4.0,
-    "fisheye_phys_r_trans5": 34.0,
-    "fisheye_phys_w_trans5": 12.0,
-    "fisheye_phys_r_trans6": 60.0,
-    "fisheye_phys_w_trans6": 20.0,
-    "fisheye_phys_r_trans7": 115.0,
-    "fisheye_phys_w_trans7": 40.0,
-    "fisheye_phys_r_trans8": 208.0,
-    "fisheye_phys_w_trans8": 80.0,
 }
+# Inverse-map centers and widths are physical values in units of M.
+# Layers 1 and 2 are oblate; each polar width follows w_z = w*Rz/R.
+inverse_fisheye_param_defaults: Dict[str, float] = {
+    "inverse_fisheye_phys_a1": 2.0,
+    "inverse_fisheye_phys_R1": 4.640939,
+    "inverse_fisheye_phys_Rz1": 1.5,
+    "inverse_fisheye_phys_w1": 0.887533,
+    "inverse_fisheye_phys_a2": 4.0,
+    "inverse_fisheye_phys_R2": 5.330480,
+    "inverse_fisheye_phys_Rz2": 2.5,
+    "inverse_fisheye_phys_w2": 1.107081,
+    "inverse_fisheye_phys_a3": 8.0,
+    "inverse_fisheye_phys_R3": 8.717449,
+    "inverse_fisheye_phys_Rz3": 8.717449,
+    "inverse_fisheye_phys_w3": 1.903712,
+    "inverse_fisheye_phys_a4": 16.0,
+    "inverse_fisheye_phys_R4": 15.437891,
+    "inverse_fisheye_phys_Rz4": 15.437891,
+    "inverse_fisheye_phys_w4": 3.802808,
+    "inverse_fisheye_phys_a5": 32.0,
+    "inverse_fisheye_phys_R5": 32.381844,
+    "inverse_fisheye_phys_Rz5": 32.381844,
+    "inverse_fisheye_phys_w5": 11.451039,
+    "inverse_fisheye_phys_a6": 64.0,
+    "inverse_fisheye_phys_R6": 57.301167,
+    "inverse_fisheye_phys_Rz6": 57.301167,
+    "inverse_fisheye_phys_w6": 19.198400,
+    "inverse_fisheye_phys_a7": 128.0,
+    "inverse_fisheye_phys_R7": 109.597767,
+    "inverse_fisheye_phys_Rz7": 109.597767,
+    "inverse_fisheye_phys_w7": 38.894618,
+    "inverse_fisheye_phys_a8": 256.0,
+    "inverse_fisheye_phys_R8": 196.835023,
+    "inverse_fisheye_phys_Rz8": 196.835023,
+    "inverse_fisheye_phys_w8": 74.894080,
+}
+if spheroidal:
+    fisheye_param_defaults.update(
+        {
+            "fisheye_phys_xy_r_trans1": 4.75,
+            "fisheye_phys_xy_w_trans1": 1.0,
+            "fisheye_phys_xy_r_trans2": 5.5,
+            "fisheye_phys_xy_w_trans2": 1.0,
+            "fisheye_phys_xy_r_trans3": 9.0,
+            "fisheye_phys_xy_w_trans3": 2.0,
+            "fisheye_phys_xy_r_trans4": 16.0,
+            "fisheye_phys_xy_w_trans4": 4.0,
+            "fisheye_phys_xy_r_trans5": 34.0,
+            "fisheye_phys_xy_w_trans5": 12.0,
+            "fisheye_phys_xy_r_trans6": 60.0,
+            "fisheye_phys_xy_w_trans6": 20.0,
+            "fisheye_phys_xy_r_trans7": 115.0,
+            "fisheye_phys_xy_w_trans7": 40.0,
+            "fisheye_phys_xy_r_trans8": 208.0,
+            "fisheye_phys_xy_w_trans8": 80.0,
+            "fisheye_phys_z_r_trans1": 4.75,
+            "fisheye_phys_z_w_trans1": 1.0,
+            "fisheye_phys_z_r_trans2": 5.5,
+            "fisheye_phys_z_w_trans2": 1.0,
+            "fisheye_phys_z_r_trans3": 5.832,
+            "fisheye_phys_z_w_trans3": 1.296,
+            "fisheye_phys_z_r_trans4": 10.368,
+            "fisheye_phys_z_w_trans4": 2.592,
+            "fisheye_phys_z_r_trans5": 22.032,
+            "fisheye_phys_z_w_trans5": 7.776,
+            "fisheye_phys_z_r_trans6": 43.2,
+            "fisheye_phys_z_w_trans6": 14.4,
+            "fisheye_phys_z_r_trans7": 82.8,
+            "fisheye_phys_z_w_trans7": 28.8,
+            "fisheye_phys_z_r_trans8": 149.76,
+            "fisheye_phys_z_w_trans8": 57.6,
+        }
+    )
+else:
+    fisheye_param_defaults.update(
+        {
+            "fisheye_phys_r_trans1": 4.75,
+            "fisheye_phys_w_trans1": 1.0,
+            "fisheye_phys_r_trans2": 5.5,
+            "fisheye_phys_w_trans2": 1.0,
+            "fisheye_phys_r_trans3": 9.0,
+            "fisheye_phys_w_trans3": 2.0,
+            "fisheye_phys_r_trans4": 16.0,
+            "fisheye_phys_w_trans4": 4.0,
+            "fisheye_phys_r_trans5": 34.0,
+            "fisheye_phys_w_trans5": 12.0,
+            "fisheye_phys_r_trans6": 60.0,
+            "fisheye_phys_w_trans6": 20.0,
+            "fisheye_phys_r_trans7": 115.0,
+            "fisheye_phys_w_trans7": 40.0,
+            "fisheye_phys_r_trans8": 208.0,
+            "fisheye_phys_w_trans8": 80.0,
+        }
+    )
 enable_rfm_precompute = True
 MoL_method = "RK4"
 enable_RK3_accumulation = MoL_method in ("RK3 Ralston", "RK3 Heun")
@@ -136,8 +243,8 @@ outer_bcs_type = "radiation"
 # Number of chares, Nchare0, Nchare1, and Nchare2, in each direction,
 # should be chosen such that Nxx0/Nchare0, Nxx1/Nchare1, Nxx2/Nchare2 are integers greater than NGHOSTS,
 # NGHOSTS is fd_order/2 + 1 because upwinding requires one additional ghost zone
-par.adjust_CodeParam_default("Nchare0", 16)
-par.adjust_CodeParam_default("Nchare1", 16)
+par.adjust_CodeParam_default("Nchare0", 12)
+par.adjust_CodeParam_default("Nchare1", 12)
 par.adjust_CodeParam_default("Nchare2", 12)
 
 BHaHAHA_subdir = "BHaHAHA"
@@ -161,37 +268,72 @@ if enable_BHaHAHA:
     #########################################################
     # Step 2: Declare core C functions & register each to
     #         cfc.CFunction_dict["function_name"]
-    try:
-        # Attempt to run as a script path
-        subprocess.run(
-            [
-                "python",
-                "nrpy/examples/bhahaha.py",
-                "--fdorder",
-                str(fd_order),
-                "--outrootdir",
-                project_dir,
-                "--cpp",
-                "--no-openmp",
-            ],
-            check=True,
-        )
-    except subprocess.CalledProcessError:
-        # If it fails (e.g., from a pip install), try running as a module
-        subprocess.run(
-            [
-                "python",
-                "-m",
-                "nrpy.examples.bhahaha",
-                "--fdorder",
-                str(fd_order),
-                "--outrootdir",
-                project_dir,
-                "--cpp",
-                "--no-openmp",
-            ],
-            check=True,
-        )
+    # Allow each finite-difference-order-8 BHaHAHA generation attempt 15 minutes.
+    bhahaha_timeout_seconds = 900
+    bhahaha_args = [
+        "--fdorder",
+        str(fd_order),
+        "--outrootdir",
+        project_dir,
+        "--cpp",
+        "--no-openmp",
+    ]
+    if spheroidal:
+        bhahaha_args.append("--sequential-codegen")
+    for invocation in (
+        [sys.executable, "nrpy/examples/bhahaha.py"],
+        [sys.executable, "-m", "nrpy.examples.bhahaha"],
+    ):
+        command = [*invocation, *bhahaha_args]
+        with subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        ) as process:
+            output_tail = b""
+            deadline = time.monotonic() + bhahaha_timeout_seconds
+            try:
+                assert process.stdout is not None
+                with selectors.DefaultSelector() as selector:
+                    selector.register(process.stdout, selectors.EVENT_READ)
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0 or not selector.select(timeout=remaining):
+                            raise subprocess.TimeoutExpired(
+                                command, bhahaha_timeout_seconds
+                            )
+                        chunk = os.read(process.stdout.fileno(), 4096)
+                        if not chunk:
+                            break
+                        # Drain continuously, retaining only the last 4 KiB in memory.
+                        output_tail = (output_tail + chunk)[-4096:]
+                returncode = process.wait(timeout=max(0, deadline - time.monotonic()))
+                if returncode:
+                    raise subprocess.CalledProcessError(returncode, command)
+            except (
+                subprocess.TimeoutExpired,
+                subprocess.CalledProcessError,
+            ) as error:
+                diagnostics = output_tail.decode("utf-8", errors="replace")
+                if isinstance(error, subprocess.TimeoutExpired):
+                    raise RuntimeError(
+                        f"BHaHAHA C-code generation exceeded {bhahaha_timeout_seconds} seconds.\n{diagnostics}"
+                    ) from error
+                if invocation[1] == "-m":
+                    raise RuntimeError(
+                        f"BHaHAHA C-code generation failed with exit code {error.returncode}.\n{diagnostics}"
+                    ) from error
+                # A missing script path can still be run from an installed module.
+            else:
+                break
+            finally:
+                # Also stop forked workers before retrying or propagating a failure.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
     from nrpy.infrastructures.superB import BHaH_implementation
 
     BHaH_implementation.register_CFunction_bhahaha_find_horizons(
@@ -308,9 +450,14 @@ if enable_psi4:
 if __name__ == "__main__":
     pcg.do_parallel_codegen()
 # Does not need to be parallelized.
-phys_params_to_fisheye.register_CFunction_fisheye_params_from_physical_N(
-    num_transitions=num_fisheye_transitions
-)
+if spheroidal:
+    phys_params_to_fisheye.register_CFunction_spheroidal_fisheye_params_from_physical_N(
+        num_transitions=num_fisheye_transitions
+    )
+elif not inverse_fisheye:
+    phys_params_to_fisheye.register_CFunction_fisheye_params_from_physical_N(
+        num_transitions=num_fisheye_transitions
+    )
 if enable_psi4:
     superB.general_relativity.psi4_spinweightm2_decomposition.register_CFunction_psi4_spinweightm2_decomposition()
 
@@ -319,8 +466,12 @@ BHaH.numerical_grids_and_timestep.register_CFunctions(
     list_of_grid_physical_sizes=[grid_physical_size],
     Nxx_dict=Nxx_dict,
     enable_rfm_precompute=enable_rfm_precompute,
-    enable_CurviBCs=True,
+    enable_CurviBCs=not inverse_fisheye,
+    enable_set_cfl_timestep=not inverse_fisheye,
 )
+if inverse_fisheye:
+    BHaH.numerical_grids_and_timestep.register_CFunction_cfl_limited_timestep()
+    BHaH.numerical_grids_and_timestep.register_CFunction_ds_min_single_pt(CoordSystem)
 superB.numerical_grids.register_CFunctions(
     set_of_CoordSystems={CoordSystem},
     enable_rfm_precompute=enable_rfm_precompute,
@@ -365,7 +516,7 @@ superB.MoL.register_CFunctions(
     enable_psi4=enable_psi4,
     rhs_accumulation_string=rhs_accumulation_string,
 )
-register_CFunction__Cart_to_xx_and_nearest_i0i1i2(CoordSystem)
+register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(CoordSystem)
 register_CFunction_xx_to_Cart(CoordSystem)
 BHaH.read_checkpoint.register_CFunction_read_checkpoint()
 BHaH.write_checkpoint.register_CFunction_write_checkpoint(
@@ -376,7 +527,9 @@ BHaH.rfm_wrapper_functions.register_CFunctions_CoordSystem_wrapper_funcs()
 
 # Reset CodeParameter defaults according to variables set above.
 # Coord system parameters
-for parname, value in fisheye_param_defaults.items():
+for parname, value in (
+    inverse_fisheye_param_defaults if inverse_fisheye else fisheye_param_defaults
+).items():
     par.adjust_CodeParam_default(parname, value)
 
 par.adjust_CodeParam_default("t_final", t_final)
@@ -409,7 +562,6 @@ if enable_psi4:
     par.adjust_CodeParam_default(
         "swm2sh_maximum_l_mode_to_compute", swm2sh_maximum_l_mode_to_compute
     )
-if enable_psi4:
     par.adjust_CodeParam_default("num_psi4_extraction_radii", num_psi4_extraction_radii)
     par.adjust_CodeParam_default(
         "list_of_psi4_extraction_radii",
@@ -422,7 +574,9 @@ if enable_BHaHAHA:
         "bah_initial_grid_x_center",
         [default_BH1_x_posn, default_BH2_x_posn, 0.0],
     )
-    par.adjust_CodeParam_default("bah_Nr_interp_max", 40)
+    par.adjust_CodeParam_default("bah_Nr_interp_max", 44 if spheroidal else 40)
+    if spheroidal:
+        par.adjust_CodeParam_default("bah_cfl_factor", [0.80, 0.80, 0.90])
     par.adjust_CodeParam_default(
         "bah_M_scale",
         [default_BH1_mass, default_BH2_mass, default_BH1_mass + default_BH2_mass],
@@ -430,8 +584,8 @@ if enable_BHaHAHA:
     par.adjust_CodeParam_default(
         "bah_max_search_radius",
         [
-            1.2 * default_BH1_mass,
-            1.2 * default_BH2_mass,
+            (1.3 if spheroidal else 1.2) * default_BH1_mass,
+            (1.3 if spheroidal else 1.2) * default_BH2_mass,
             1.3 * (default_BH1_mass + default_BH2_mass),
         ],
     )
@@ -468,7 +622,8 @@ superB.main_chare.output_commondata_object_h_and_main_h_cpp_ci(
     enable_BHaHAHA=enable_BHaHAHA,
 )
 BHaH.griddata_commondata.register_CFunction_griddata_free(
-    enable_rfm_precompute=enable_rfm_precompute, enable_CurviBCs=True
+    enable_rfm_precompute=enable_rfm_precompute,
+    enable_CurviBCs=not inverse_fisheye,
 )
 
 post_non_y_n_auxevol_mallocs = ""
@@ -479,17 +634,25 @@ if enable_CAHD:
       griddata_chare[grid].gridfuncs.auxevol_gfs);
 """
 
+if inverse_fisheye:
+    post_params_struct_set_to_default = ""
+else:
+    post_params_hook = (
+        phys_params_to_fisheye.build_spheroidal_post_params_struct_set_to_default_hook
+        if spheroidal
+        else phys_params_to_fisheye.build_post_params_struct_set_to_default_hook
+    )
+    post_params_struct_set_to_default = post_params_hook(
+        num_transitions=num_fisheye_transitions,
+        compute_griddata="griddata",
+    ) + post_params_hook(
+        num_transitions=num_fisheye_transitions,
+        compute_griddata="griddata_chare",
+    )
+
 timestepping_chare.output_timestepping_h_cpp_ci_register_CFunctions(
-    post_params_struct_set_to_default=(
-        BHaH.fisheye.phys_params_to_fisheye.build_post_params_struct_set_to_default_hook(
-            num_transitions=num_fisheye_transitions,
-            compute_griddata="griddata",
-        )
-        + BHaH.fisheye.phys_params_to_fisheye.build_post_params_struct_set_to_default_hook(
-            num_transitions=num_fisheye_transitions,
-            compute_griddata="griddata_chare",
-        )
-    ),
+    post_params_struct_set_to_default=post_params_struct_set_to_default,
+    enable_distributed_cfl=inverse_fisheye,
     project_dir=project_dir,
     MoL_method=MoL_method,
     post_non_y_n_auxevol_mallocs=post_non_y_n_auxevol_mallocs,

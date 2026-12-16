@@ -11,15 +11,25 @@ Authors: Zachariah B. Etienne; zachetie **at** gmail **dot* com
 """
 
 import re
-from typing import Any, Dict, List, Tuple, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union, cast
 
 import sympy as sp
 
 import nrpy.grid as gri
 import nrpy.indexedexp as ixp
 import nrpy.params as par
+from nrpy.equations.generalrfm.inverse_fisheye import (
+    GeneralRFMInverseFisheye,
+    InverseFisheyeComponent,
+)
 from nrpy.helpers.cached_functions import cached_simplify
 from nrpy.helpers.generic import superfast_uniq
+
+if TYPE_CHECKING:
+    from nrpy.equations.generalrfm.fisheye import (
+        GeneralRFMFisheye,
+        GeneralRFMSpheroidalFisheye,
+    )
 
 par.register_param(str, __name__, "CoordSystem_to_register_CodeParameters", "All")
 
@@ -124,7 +134,7 @@ class ReferenceMetric:
 
         # START: RFM PRECOMPUTE STUFF
         # Must be set in terms of generic functions of xx[]s
-        self.scalefactor_orthog_funcform = [sp.sympify(0)] * 3
+        self.scalefactor_orthog_funcform: List[sp.Expr] = [sp.sympify(0)] * 3
 
         self.f0_of_xx0_funcform = sp.Function("f0_of_xx0_funcform")(self.xx[0])
         self.f1_of_xx1_funcform = sp.Function("f1_of_xx1_funcform")(self.xx[1])
@@ -186,14 +196,49 @@ class ReferenceMetric:
         def compute_Jacobian_and_inverseJacobian_tofrom_Cartesian(
             self: ReferenceMetric,
         ) -> Tuple[List[List[sp.Expr]], List[List[sp.Expr]]]:
+            if getattr(self, "general_rfm_provider_name", "") == "inverse_fisheye":
+                n = self.general_rfm_provider_meta["num_transitions"]
+                # Calling this SymPy Function subclass returns an Expr.
+                return (
+                    [
+                        [
+                            cast(sp.Expr, InverseFisheyeComponent(n, 1, i, j, *self.xx))
+                            for j in range(3)
+                        ]
+                        for i in range(3)
+                    ],
+                    [
+                        [
+                            cast(sp.Expr, InverseFisheyeComponent(n, 2, i, j, *self.xx))
+                            for j in range(3)
+                        ]
+                        for i in range(3)
+                    ],
+                )
             # Step 2.a: First construct Jacobian matrix:
 
-            Jac_dUCart_dDrfmUD: List[List[sp.Expr]] = [
-                [sp.sympify(0) for _ in range(3)] for _ in range(3)
-            ]
-            for i in range(3):
-                for j in range(3):
-                    Jac_dUCart_dDrfmUD[i][j] = sp.diff(self.xx_to_Cart[i], self.xx[j])
+            provider_jac = None
+            if self.CoordSystem.startswith("GeneralRFM_spheroidal_fisheyeN"):
+                provider = getattr(self, "general_rfm_provider", None)
+                provider_jac = getattr(provider, "dCart_dxxUD", None)
+
+            if provider_jac is not None:
+                Jac_dUCart_dDrfmUD = cast(
+                    List[List[sp.Expr]],
+                    [
+                        [sp.sympify(provider_jac[i][j]) for j in range(3)]
+                        for i in range(3)
+                    ],
+                )
+            else:
+                Jac_dUCart_dDrfmUD = [
+                    [sp.sympify(0) for _ in range(3)] for _ in range(3)
+                ]
+                for i in range(3):
+                    for j in range(3):
+                        Jac_dUCart_dDrfmUD[i][j] = sp.diff(
+                            self.xx_to_Cart[i], self.xx[j]
+                        )
             Jac_dUrfm_dDCartUD, dummyDET = ixp.generic_matrix_inverter3x3(
                 Jac_dUCart_dDrfmUD
             )
@@ -209,10 +254,76 @@ class ReferenceMetric:
             self: ReferenceMetric,
         ) -> Tuple[List[List[sp.Expr]], List[List[sp.Expr]]]:
             # Step 2.a: First construct Jacobian matrix:
-            Jac_dUSph_dDrfmUD = ixp.zerorank2()
-            for i in range(3):
-                for j in range(3):
-                    Jac_dUSph_dDrfmUD[i][j] = sp.diff(self.xxSph[i], self.xx[j])
+            #
+            # GeneralRFM providers may define xx->Cart using stabilized helper
+            # functions (e.g. log1p/expm1-based fisheye kernels). Differentiating
+            # xxSph = (r, theta, phi)(Cart(xx)) symbolically can reintroduce
+            # unevaluated Derivative objects through acos/atan2. Build the
+            # spherical Jacobian analytically from dCart/dxx instead.
+            provider_jac = None
+            inverse_fisheye = (
+                getattr(self, "general_rfm_provider_name", "") == "inverse_fisheye"
+            )
+            if inverse_fisheye:
+                provider_jac = self.Jac_dUCart_dDrfmUD
+            elif self.CoordSystem.startswith("GeneralRFM_spheroidal_fisheyeN"):
+                provider = getattr(self, "general_rfm_provider", None)
+                provider_jac = getattr(provider, "dCart_dxxUD", None)
+
+            if provider_jac is not None:
+                xCart = self.xx_to_Cart[0]
+                yCart = self.xx_to_Cart[1]
+                zCart = self.xx_to_Cart[2]
+                rho2 = xCart**2 + yCart**2
+                rho = sp.sqrt(rho2)
+                rSph = sp.sqrt(rho2 + zCart**2)
+                dUSph_dUCartUD = [
+                    [xCart / rSph, yCart / rSph, zCart / rSph],
+                    [
+                        xCart * zCart / (rho * rSph**2),
+                        yCart * zCart / (rho * rSph**2),
+                        -rho / rSph**2,
+                    ],
+                    [-yCart / rho2, xCart / rho2, sp.sympify(0)],
+                ]
+                Jac_dUSph_dDrfmUD = ixp.zerorank2()
+                for i in range(3):
+                    for j in range(3):
+                        Jac_dUSph_dDrfmUD[i][j] = sum(
+                            dUSph_dUCartUD[i][mu] * provider_jac[mu][j]
+                            for mu in range(3)
+                        )
+                if inverse_fisheye:
+                    # q = lambda(x)*x preserves theta and phi. Differentiate
+                    # these angles directly in q to avoid zero times undefined
+                    # Cartesian angular derivatives on the polar axis.
+                    cart_to_raw = dict(zip(self.xx_to_Cart, self.xx))
+                    for i in (1, 2):
+                        for j in range(3):
+                            Jac_dUSph_dDrfmUD[i][j] = dUSph_dUCartUD[i][j].xreplace(
+                                cart_to_raw
+                            )
+                    dUCart_dUSphUD = [
+                        [xCart / rSph, xCart * zCart / rho, -yCart],
+                        [yCart / rSph, yCart * zCart / rho, xCart],
+                        [zCart / rSph, -rho, sp.sympify(0)],
+                    ]
+                    Jac_dUrfm_dDSphUD = [
+                        [
+                            sum(
+                                self.Jac_dUrfm_dDCartUD[i][mu] * dUCart_dUSphUD[mu][j]
+                                for mu in range(3)
+                            )
+                            for j in range(3)
+                        ]
+                        for i in range(3)
+                    ]
+                    return Jac_dUSph_dDrfmUD, Jac_dUrfm_dDSphUD
+            else:
+                Jac_dUSph_dDrfmUD = ixp.zerorank2()
+                for i in range(3):
+                    for j in range(3):
+                        Jac_dUSph_dDrfmUD[i][j] = sp.diff(self.xxSph[i], self.xx[j])
             Jac_dUrfm_dDSphUD, dummyDET = ixp.generic_matrix_inverter3x3(
                 Jac_dUSph_dDrfmUD
             )
@@ -526,7 +637,7 @@ class ReferenceMetric:
                     oper = "__D" + "D" * (order - 1) + var * order
                     # add replacement rule to dictionary
                     rule[item] = sp.sympify(strfunc + oper)
-            expr = expr.xreplace(rule)
+            expr = cast(sp.Expr, expr.xreplace(rule))
             rule = {}
 
             # Example: f0_of_xx0_funcform(xx0)(xx0) >> f0_of_xx0
@@ -1492,10 +1603,10 @@ class ReferenceMetric:
 
             # Inverse transformation derived from Mathematica (see validation script)
             def acsch(x: sp.Expr) -> sp.Expr:
-                return cast(sp.Expr, sp.log(sp.sqrt(1 + x ** (-2)) + 1 / x))
+                return sp.log(sp.sqrt(1 + x ** (-2)) + 1 / x)
 
             def csch(x: sp.Expr) -> sp.Expr:
-                return cast(sp.Expr, 2 / (sp.exp(x) - sp.exp(-x)))
+                return 2 / (sp.exp(x) - sp.exp(-x))
 
             self.Cart_to_xx[0] = SINHWAA * acsch(
                 sp.sqrt(sp.Integer(2)) * AMAX * csch(1 / SINHWAA) / (denom_sqrt_x0)
@@ -1754,8 +1865,8 @@ class ReferenceMetric:
 
         The coordinates xx^i are treated as Cartesian-labeled coordinates
         for the forward map xx->Cart. GeneralRFM providers define metric
-        tensors and potentially nonlinear forward maps; inverse maps are
-        handled numerically in infrastructure code.
+        tensors and potentially nonlinear maps. Infrastructure evaluates explicit
+        maps or solves implicit maps numerically, according to the provider.
 
         :raises ValueError: If the GeneralRFM coordinate-system suffix is malformed.
         """
@@ -1792,25 +1903,74 @@ class ReferenceMetric:
 
         # Provider metadata for downstream infrastructure.
         self.general_rfm_provider_name = "identity_placeholder"
-        self.general_rfm_provider = None
+        self.general_rfm_provider: Optional[
+            Union[
+                "GeneralRFMFisheye",
+                "GeneralRFMSpheroidalFisheye",
+                GeneralRFMInverseFisheye,
+            ]
+        ] = None
         self.general_rfm_provider_meta: Dict[str, Any] = {}
 
         # If this is a known GeneralRFM provider, override the default map.
-        if self.CoordSystem.startswith("GeneralRFM_fisheyeN"):
+        if self.CoordSystem.startswith(
+            ("GeneralRFM_fisheyeN", "GeneralRFM_spheroidal_fisheyeN")
+        ):
             from nrpy.equations.generalrfm import fisheye as generalrfm_fisheye
 
-            match = re.match(r"GeneralRFM_fisheyeN(\d+)$", self.CoordSystem)
-            if not match:
-                raise ValueError(
-                    f"GeneralRFM CoordSystem {self.CoordSystem} not supported (expected GeneralRFM_fisheyeN*)."
+            if self.CoordSystem.startswith("GeneralRFM_fisheyeN"):
+                match = re.match(r"GeneralRFM_fisheyeN(\d+)$", self.CoordSystem)
+                if not match:
+                    raise ValueError(
+                        f"GeneralRFM CoordSystem {self.CoordSystem} not supported (expected GeneralRFM_fisheyeN*)."
+                    )
+                num_transitions = int(match.group(1))
+                provider = generalrfm_fisheye.build_fisheye(num_transitions)
+                for i in range(3):
+                    self.xx_to_Cart[i] = provider.xx_to_CartU[i]
+                self.general_rfm_provider_name = "fisheye"
+                self.general_rfm_provider = provider
+            else:
+                spheroidal_prefix = "GeneralRFM_spheroidal_fisheyeN"
+                num_transitions_str = self.CoordSystem[len(spheroidal_prefix) :]
+                if num_transitions_str.endswith("\n"):
+                    num_transitions_str = num_transitions_str[:-1]
+                if not num_transitions_str.isdecimal():
+                    raise ValueError(
+                        f"GeneralRFM CoordSystem {self.CoordSystem} not supported (expected GeneralRFM_spheroidal_fisheyeN*)."
+                    )
+                num_transitions = int(num_transitions_str)
+                spheroidal_provider = generalrfm_fisheye.build_spheroidal_fisheye(
+                    num_transitions
                 )
-            num_transitions = int(match.group(1))
-            provider = generalrfm_fisheye.build_fisheye(num_transitions)
-            for i in range(3):
-                self.xx_to_Cart[i] = provider.xx_to_CartU[i]
-            self.general_rfm_provider_name = "fisheye"
-            self.general_rfm_provider = provider
+                for i in range(3):
+                    self.xx_to_Cart[i] = spheroidal_provider.xx_to_CartU[i]
+                self.general_rfm_provider_name = "spheroidal_fisheye"
+                self.general_rfm_provider = spheroidal_provider
             self.general_rfm_provider_meta = {"num_transitions": num_transitions}
+
+        if self.CoordSystem.startswith("GeneralRFM_inverse_fisheyeN"):
+            suffix = self.CoordSystem[len("GeneralRFM_inverse_fisheyeN") :]
+            if not suffix.isdigit() or int(suffix) < 1:
+                raise ValueError(
+                    "Expected GeneralRFM_inverse_fisheyeN followed by a positive integer."
+                )
+            n = int(suffix)
+            inverse_provider = GeneralRFMInverseFisheye(n)
+            self.general_rfm_provider_name = "inverse_fisheye"
+            self.general_rfm_provider = inverse_provider
+            self.general_rfm_provider_meta = {"num_transitions": n}
+            for i in range(3):
+                self.xx_to_Cart[i] = cast(
+                    sp.Expr, InverseFisheyeComponent(n, 0, i, 0, *self.xx)
+                )
+                self.Cart_to_xx[i] = inverse_provider.Cart_to_xxU[i].xreplace(
+                    dict(
+                        zip(inverse_provider.Cart, [self.Cartx, self.Carty, self.Cartz])
+                    )
+                )
+            # Bounds and c are initialized together by the BHaH normalization helper.
+            self.grid_physical_size_dict = {}
 
         # Define spherical coordinates from the Cartesian map
         # (for ancillary purposes only; not used for metric construction).
