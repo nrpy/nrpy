@@ -422,6 +422,7 @@ __device__
 #else
     } // END LOOP: loop (i1, i2) over (theta, phi) points on horizon surface
     END_LOOP; 
+    gpu_grid.sync();
 #endif
 
     // Apply inner boundary conditions to q-metric gridfunctions sqrt(qtt), sqrt(qpp), and qtp:
@@ -430,6 +431,9 @@ __device__
       apply_inner_bc_for_selected_gfs(&griddata[grid].bcstruct, metric_data_gfs, Nxx_plus_2NGHOSTS0, Nxx_plus_2NGHOSTS1, Nxx_plus_2NGHOSTS2,
                                       which_gfs_1, 3);
     } // END BLOCK: apply inner boundary conditions to q-metric root gridfunctions
+    #ifdef __CUDACC__
+    gpu_grid.sync();
+    #endif
   } // END BLOCK: compute q-metric root gridfunctions on the horizon surface
 
   // Number of angular points to sample over 2 pi radians (controls resolution of great-circle integrals).
@@ -547,6 +551,7 @@ __device__
 #else
   } // END LOOP: loop (i1, i2) over (theta, phi)
   END_LOOP;
+  gpu_grid.sync();
 #endif
 
   // Apply inner boundary conditions to the newly computed scalar integrands f_eq (which_gf=3)
@@ -556,6 +561,9 @@ __device__
     apply_inner_bc_for_selected_gfs(&griddata[grid].bcstruct, metric_data_gfs, Nxx_plus_2NGHOSTS0, Nxx_plus_2NGHOSTS1, Nxx_plus_2NGHOSTS2,
                                     which_gfs_2, 2);
   } // END BLOCK: apply inner boundary conditions to equatorial and polar integrands
+  #ifdef __CUDACC__
+  gpu_grid.sync();
+  #endif
 
   // Convenience base pointers for scalar integrands:
   const REAL *restrict src_feq = &metric_data_gfs[IDX4pt(3, 0)];
@@ -579,17 +587,25 @@ __device__
   } // END LOOP: for i over alpha: cell-centered sampling 2 pi across N_angle points
   END_LOOP;
 
+  #ifdef __CUDACC__
+  gpu_grid.sync();
+  #endif
   {
     // Interpolate precomputed equator integrand f_eq onto the alpha-midpoints.
     bah_interpolation_2d_general__uniform_src_grid(NinterpGHOSTS, griddata[grid].params.dxx1, griddata[grid].params.dxx2, Nxx_plus_2NGHOSTS1,
                                                        Nxx_plus_2NGHOSTS2, (REAL *restrict *)(*coords), src_feq, N_angle, dst_pts, integrand, &commondata->error_flag);
     if (commondata->error_flag != BHAHAHA_SUCCESS) {
-      free(metric_data_gfs);
       return commondata->error_flag;
     } // END IF: equatorial-integrand interpolation failed
   } // END BLOCK: interpolate equatorial integrand onto great-circle samples
+  #ifdef __CUDACC__
+  gpu_grid.sync();
+  #endif
 
   const REAL C_equator = integrate_over_alpha(integrand, N_angle, d_alpha);
+  #ifdef __CUDACC__
+  gpu_grid.sync();
+  #endif
 
   // ================================================================
   // Polar great circle: contains s.
@@ -605,19 +621,30 @@ __device__
     dst_pts[i][1] = phi[i];
   } // END LOOP: for i over alpha: cell-centered sampling 2 pi across N_angle points
   END_LOOP;
+  #ifdef __CUDACC__
+  gpu_grid.sync();
+  #endif
 
   {
     // Interpolate precomputed polar integrand f_pol onto the alpha-midpoints.
     bah_interpolation_2d_general__uniform_src_grid(NinterpGHOSTS, griddata[grid].params.dxx1, griddata[grid].params.dxx2, Nxx_plus_2NGHOSTS1,
                                                        Nxx_plus_2NGHOSTS2, (REAL *restrict *)(*coords), src_fpol, N_angle, dst_pts, integrand, &commondata->error_flag);
     if (commondata->error_flag != BHAHAHA_SUCCESS) {
-      free(metric_data_gfs);
       return commondata->error_flag;
     } // END IF: polar-integrand interpolation failed
   } // END BLOCK: interpolate polar integrand onto great-circle samples
+  #ifdef __CUDACC__
+  gpu_grid.sync();
+  #endif
 
   const REAL C_polar = integrate_over_alpha(integrand, N_angle, d_alpha);
+  #ifdef __CUDACC__
+  gpu_grid.sync();
+  #endif
 
+  #ifdef __CUDACC__
+  CUDA_ONE_THREAD(gpu_grid) {
+  #endif
   // Compute ratio and spin estimate; write results to macro-backed fields.
   const REAL ratio = C_polar / C_equator; // C_polar / C_equator wrt spin axis
   const REAL a_est = compute_spin(ratio); // compute_spin(circumf_ratio_polar_over_equator)
@@ -625,9 +652,10 @@ __device__
   commondata->bhahaha_diagnostics->BHAHAHA_CIRC_GENERAL_POLAR = C_polar;     // polar_circ
   commondata->bhahaha_diagnostics->BHAHAHA_CIRC_GENERAL_EQUATOR = C_equator; // equator_circ
   commondata->bhahaha_diagnostics->BHAHAHA_CIRC_GENERAL_SPIN = a_est;        // spin_a_along_spin_axis_from_circumf
-
-  // Free the only heap allocation from this scope.
-  free(metric_data_gfs);
+  #ifdef __CUDACC__
+  }
+  END_CUDA_ONE_THREAD;
+  #endif
 
   return BHAHAHA_SUCCESS; // Return success status code.
 """
