@@ -144,6 +144,7 @@ typedef struct {
 
   // Diagnostic settings
   int verbosity_level;                                     // 0 = essential only; 1 = physical summary of found horizons;
+  int enable_general_proper_circumferences;                // 0 = no; 1 = yes.
                                                            // 2 = full algorithmic details.
   int enable_eta_varying_alg_for_precision_common_horizon; // 0 = no; 1 = yes. Janky, unless trying to find R_crit for a common horizon.
 

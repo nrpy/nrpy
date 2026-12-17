@@ -34,8 +34,6 @@ typedef struct __diagnostics_arrays__ {
   REAL *restrict metric_data_gfs;
   REAL (*dst_pts)[2];
   REAL *restrict integrand;
-  REAL *restrict theta;
-  REAL *restrict phi;
 } diagnostics_arrays_struct;
 """,
     )
@@ -381,9 +379,12 @@ to identify the apparent horizon with progressively refined grid resolutions.
 
       // Allocate arrays needed for proper circumference diagnostics only on the final iteration
       if (commondata.is_final_iteration) {
-        // Proper Circumferences general requires 5 instead of 2
-        //int NUM_DIAG_GFS = 5; 
-        int NUM_DIAG_GFS = 2;
+        int NUM_DIAG_GFS;
+        if (bhahaha_params_and_data->enable_general_proper_circumferences) {
+          NUM_DIAG_GFS = 5; 
+        } else {
+          NUM_DIAG_GFS = 2;
+        }        
         int N_angle = griddata[grid].params.Nxx2;
         commondata.diagnostics_arrays.metric_data_gfs = NULL;
         BHAH_MALLOC_HYBRID(commondata.diagnostics_arrays.metric_data_gfs,
@@ -393,17 +394,10 @@ to identify the apparent horizon with progressively refined grid resolutions.
         BHAH_MALLOC_HYBRID(commondata.diagnostics_arrays.dst_pts, sizeof(REAL) * N_angle * 2);
         commondata.diagnostics_arrays.integrand = NULL;
         BHAH_MALLOC_HYBRID(commondata.diagnostics_arrays.integrand, N_angle * sizeof(REAL));
-        // theta and phi arrays are unused without proper_circumferences_general
-        // commondata.diagnostics_arrays.theta = NULL;
-        // BHAH_MALLOC_HYBRID(commondata.diagnostics_arrays.theta, N_angle * sizeof(REAL));
-        // commondata.diagnostics_arrays.phi = NULL;
-        // BHAH_MALLOC_HYBRID(commondata.diagnostics_arrays.phi, N_angle * sizeof(REAL));
-        if (commondata.diagnostics_arrays.metric_data_gfs == NULL || commondata.diagnostics_arrays.dst_pts == NULL || commondata.diagnostics_arrays.integrand== NULL /*|| commondata.diagnostics_arrays.theta== NULL || commondata.diagnostics_arrays.phi == NULL */) {
+        if (commondata.diagnostics_arrays.metric_data_gfs == NULL || commondata.diagnostics_arrays.dst_pts == NULL || commondata.diagnostics_arrays.integrand== NULL) {
           BHAH_FREE_HYBRID(commondata.diagnostics_arrays.metric_data_gfs);
           BHAH_FREE_HYBRID(commondata.diagnostics_arrays.integrand);
           BHAH_FREE_HYBRID(commondata.diagnostics_arrays.dst_pts);
-          // BHAH_FREE_HYBRID(commondata.diagnostics_arrays.theta);
-          // BHAH_FREE_HYBRID(commondata.diagnostics_arrays.phi);
           compute_proper_circumferences= 0;
         }
       }
@@ -432,8 +426,6 @@ to identify the apparent horizon with progressively refined grid resolutions.
         BHAH_FREE_HYBRID(commondata.diagnostics_arrays.metric_data_gfs);
         BHAH_FREE_HYBRID(commondata.diagnostics_arrays.dst_pts);
         BHAH_FREE_HYBRID(commondata.diagnostics_arrays.integrand);
-        BHAH_FREE_HYBRID(commondata.diagnostics_arrays.theta);
-        BHAH_FREE_HYBRID(commondata.diagnostics_arrays.phi);
       }
 
       commondata.output_diagnostics_every_nn = orig_output_diagnostics_every_nn;

@@ -120,6 +120,10 @@ def register_CFunction_bhahaha_find_horizons(
             48,
         ),
         "bah_verbosity_level": ("Verbosity level", 2),
+        "bah_enable_general_proper_circumferences": (
+            "Use general proper circumferences diagnostic? Enable 1 ; Disable 0",
+            0,
+         ),
         "bah_max_iterations": (
             "Maximum iterations before giving up. 10000 recommended",
             5000,
@@ -373,6 +377,7 @@ static void initialize_bhahaha_solver_params_and_shapes(commondata_struct *restr
   // STEP 3: Copies non-persistent solver parameters from `commondata` to `current_horizon_params`.
   current_horizon_params->enable_eta_varying_alg_for_precision_common_horizon = commondata->bah_enable_eta_varying_alg_for_precision_common_horizon;
   current_horizon_params->verbosity_level = commondata->bah_verbosity_level;
+  current_horizon_params->enable_general_proper_circumferences = commondata->bah_enable_general_proper_circumferences;
   current_horizon_params->max_iterations = commondata->bah_max_iterations;
   current_horizon_params->cfl_factor = commondata->bah_cfl_factor[h];
   current_horizon_params->Theta_L2_times_M_tolerance = commondata->bah_Theta_L2_times_M_tolerance[h];

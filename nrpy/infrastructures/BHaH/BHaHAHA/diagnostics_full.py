@@ -96,7 +96,11 @@ void bah_diagnostics_final(commondata_struct *restrict commondata, griddata_stru
   
   // Calculate proper circumferences and update the error flag based on the outcome.
   if (compute_proper_circumferences) {
-    bah_diagnostics_proper_circumferences(commondata, griddata);
+    if (commondata->bhahaha_params_and_data->enable_general_proper_circumferences) {
+      bah_diagnostics_proper_circumferences_general(commondata, griddata);
+    } else {
+      bah_diagnostics_proper_circumferences(commondata, griddata);
+    }
 #ifdef __CUDACC__
     gpu_grid.sync();
 #endif

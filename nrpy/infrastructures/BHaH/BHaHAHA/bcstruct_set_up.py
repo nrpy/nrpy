@@ -1204,9 +1204,9 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
 #endif
     if (commondata->error_flag != BHAHAHA_SUCCESS) {
 #ifdef __CUDACC__
-      BHAH_FREE(d_commondata);
-      BHAH_FREE(d_bcstruct);
-      BHAH_FREE(d_bc_params);
+      BHAH_FREE_DEVICE(d_commondata);
+      BHAH_FREE_DEVICE(d_bcstruct);
+      BHAH_FREE_DEVICE(d_bc_params);
 #endif
       return;
     }
@@ -1234,9 +1234,9 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
 #endif
     if (commondata->error_flag != BHAHAHA_SUCCESS) {
 #ifdef __CUDACC__
-      BHAH_FREE(d_commondata);
-      BHAH_FREE(d_bcstruct);
-      BHAH_FREE(d_bc_params);
+      BHAH_FREE_DEVICE(d_commondata);
+      BHAH_FREE_DEVICE(d_bcstruct);
+      BHAH_FREE_DEVICE(d_bc_params);
 #endif
       BHAH_FREE_HYBRID(bcstruct->inner_bc_array);
       return;

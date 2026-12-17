@@ -341,7 +341,7 @@ Precomputation strategy on the (theta,phi) grid at fixed i0=NGHOSTS:
   only interpolates a single scalar per sample. This avoids finite differencing of angles entirely
   and aligns the derivative accuracy with the high-order midpoint quadrature.
 """
-    cfunc_type = "int"
+    cfunc_type = "void"
     name = "diagnostics_proper_circumferences_general"
     params = (
         "commondata_struct *restrict commondata, griddata_struct *restrict griddata"
@@ -359,7 +359,6 @@ __device__
 #endif
 // which_gf in {0: sqrt(q_tt), 1: sqrt(q_pp), 2: q_tp, 3: f_eq(θ,φ), 4: f_pol(θ,φ)};
   // diagonals as sqrt for stability; f_eq/f_pol are scalar line-element integrands.
-  //const int NUM_DIAG_GFS = 5;
   const int grid = 0;
   // Extract grid dimensions, including ghost zones, for each coordinate direction. Needed for IDX4() macro.
   const int Nxx_plus_2NGHOSTS0 = griddata[grid].params.Nxx_plus_2NGHOSTS0;
@@ -369,12 +368,6 @@ __device__
 
   // Must be allocated before function is called.
   REAL *restrict metric_data_gfs = commondata->diagnostics_arrays.metric_data_gfs;
-
-  /*
-  REAL *restrict metric_data_gfs;
-  // Single heap allocation sized for a 2D (theta,phi) slab at i0 = NGHOSTS.
-  BHAH_MALLOC(metric_data_gfs, Nxx_plus_2NGHOSTS0 * Nxx_plus_2NGHOSTS1 * Nxx_plus_2NGHOSTS2 * NUM_DIAG_GFS * sizeof(REAL));
-  */
 
   // Compute sqrt(q_{theta theta}), sqrt(q_{phi phi}), and q_{theta phi} across the entire (theta,phi) grid at i0=NGHOSTS.
   {
@@ -442,16 +435,7 @@ __device__
   const REAL d_alpha = (M_PI - (-M_PI)) / ((REAL)N_angle);
 
   REAL(*dst_pts)[2] = commondata->diagnostics_arrays.dst_pts;
-  REAL *theta = commondata->diagnostics_arrays.theta;
-  REAL *phi = commondata->diagnostics_arrays.phi;
   REAL *integrand = commondata->diagnostics_arrays.integrand;
-
-  /*
-  REAL dst_pts[N_angle][2];
-  REAL theta[N_angle];
-  REAL phi[N_angle];
-  REAL integrand[N_angle];
-  */
 
   // Normalize spin axis; if zero-length is provided, fall back to z-axis for determinism.
   REAL s[3] = {
@@ -469,9 +453,17 @@ __device__
     s[1] = 0.0;
     s[2] = 1.0;
   } // END ELSE: fallback to z-axis when spin axis norm vanishes
-  commondata->bhahaha_diagnostics->BHAHAHA_SPIN_AXIS_X = s[0];
-  commondata->bhahaha_diagnostics->BHAHAHA_SPIN_AXIS_Y = s[1];
-  commondata->bhahaha_diagnostics->BHAHAHA_SPIN_AXIS_Z = s[2];
+#ifdef __CUDACC__
+  CUDA_ONE_THREAD(gpu_grid) {
+#endif
+    commondata->bhahaha_diagnostics->BHAHAHA_SPIN_AXIS_X = s[0];
+    commondata->bhahaha_diagnostics->BHAHAHA_SPIN_AXIS_Y = s[1];
+    commondata->bhahaha_diagnostics->BHAHAHA_SPIN_AXIS_Z = s[2];
+#ifdef __CUDACC__
+  } 
+  END_CUDA_ONE_THREAD;
+  gpu_grid.sync();
+#endif
 
   // Build an orthonormal basis {e1, e2} orthogonal to s, to define great circles.
   REAL e1[3], e2[3];
@@ -581,9 +573,7 @@ __device__
   LOOP(i, 0, N_angle) {
     const REAL alpha = -M_PI + ((REAL)i + 0.5) * d_alpha;
     REAL rvec[3] = {cos(alpha) * e1[0] + sin(alpha) * e2[0], cos(alpha) * e1[1] + sin(alpha) * e2[1], cos(alpha) * e1[2] + sin(alpha) * e2[2]};
-    cart_to_sph(rvec, &theta[i], &phi[i]);
-    dst_pts[i][0] = theta[i];
-    dst_pts[i][1] = phi[i];
+    cart_to_sph(rvec, &dst_pts[i][0], &dst_pts[i][1]);
   } // END LOOP: for i over alpha: cell-centered sampling 2 pi across N_angle points
   END_LOOP;
 
@@ -594,13 +584,13 @@ __device__
     // Interpolate precomputed equator integrand f_eq onto the alpha-midpoints.
     bah_interpolation_2d_general__uniform_src_grid(NinterpGHOSTS, griddata[grid].params.dxx1, griddata[grid].params.dxx2, Nxx_plus_2NGHOSTS1,
                                                        Nxx_plus_2NGHOSTS2, (REAL *restrict *)(*coords), src_feq, N_angle, dst_pts, integrand, &commondata->error_flag);
+#ifdef __CUDACC__
+    gpu_grid.sync();
+#endif
     if (commondata->error_flag != BHAHAHA_SUCCESS) {
-      return commondata->error_flag;
+      return;
     } // END IF: equatorial-integrand interpolation failed
   } // END BLOCK: interpolate equatorial integrand onto great-circle samples
-  #ifdef __CUDACC__
-  gpu_grid.sync();
-  #endif
 
   const REAL C_equator = integrate_over_alpha(integrand, N_angle, d_alpha);
   #ifdef __CUDACC__
@@ -616,9 +606,7 @@ __device__
   LOOP(i, 0, N_angle) {
     const REAL alpha = -M_PI + ((REAL)i + 0.5) * d_alpha;
     REAL rvec[3] = {cos(alpha) * s[0] + sin(alpha) * e1[0], cos(alpha) * s[1] + sin(alpha) * e1[1], cos(alpha) * s[2] + sin(alpha) * e1[2]};
-    cart_to_sph(rvec, &theta[i], &phi[i]);
-    dst_pts[i][0] = theta[i];
-    dst_pts[i][1] = phi[i];
+    cart_to_sph(rvec, &dst_pts[i][0], &dst_pts[i][1]);
   } // END LOOP: for i over alpha: cell-centered sampling 2 pi across N_angle points
   END_LOOP;
   #ifdef __CUDACC__
@@ -629,13 +617,13 @@ __device__
     // Interpolate precomputed polar integrand f_pol onto the alpha-midpoints.
     bah_interpolation_2d_general__uniform_src_grid(NinterpGHOSTS, griddata[grid].params.dxx1, griddata[grid].params.dxx2, Nxx_plus_2NGHOSTS1,
                                                        Nxx_plus_2NGHOSTS2, (REAL *restrict *)(*coords), src_fpol, N_angle, dst_pts, integrand, &commondata->error_flag);
+#ifdef __CUDACC__
+    gpu_grid.sync();
+#endif
     if (commondata->error_flag != BHAHAHA_SUCCESS) {
-      return commondata->error_flag;
+      return;
     } // END IF: polar-integrand interpolation failed
   } // END BLOCK: interpolate polar integrand onto great-circle samples
-  #ifdef __CUDACC__
-  gpu_grid.sync();
-  #endif
 
   const REAL C_polar = integrate_over_alpha(integrand, N_angle, d_alpha);
   #ifdef __CUDACC__
@@ -655,9 +643,10 @@ __device__
   #ifdef __CUDACC__
   }
   END_CUDA_ONE_THREAD;
+  gpu_grid.sync();
   #endif
 
-  return BHAHAHA_SUCCESS; // Return success status code.
+  return; // Return success status code.
 """
     cfc.register_CFunction(
         subdirectory="",

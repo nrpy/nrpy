@@ -329,9 +329,9 @@ static void apply_bcs_interp_src(commondata_struct *restrict commondata, bc_stru
     } // END LOOP: which_gf over gridfunctions
   } // END BLOCK: Step 1 apply inner boundary conditions to selected interpolation-source fields
   
-  #ifdef __CUDACC__
+#ifdef __CUDACC__
   gpu_grid.sync();
-  #endif
+#endif
 
   // Step 2: Compute spatial derivatives of h_{ij} within the interior of the interpolation source grid.
   bah_hDD_dD_and_W_dD_in_interp_src_grid_interior(commondata);
@@ -341,6 +341,9 @@ static void apply_bcs_interp_src(commondata_struct *restrict commondata, bc_stru
   bah_apply_bcs_r_maxmin_partial_r_hDD_upwinding(commondata, commondata->interp_src_r_theta_phi, commondata->interp_src_gfs,
                                                  commondata->bhahaha_params_and_data->r_min_external_input != 0);
 
+#ifdef __CUDACC__
+  gpu_grid.sync();
+#endif
   // Step 4: Enforce boundary conditions on all interpolation source grid functions.
   {
     // Step 4.a: Access boundary condition information.
