@@ -1,5 +1,5 @@
 """
-Configure optional raytracing output for BHaH evolution examples.
+Configure BHaH raytracing output and numerical photon integration.
 
 This module stores example defaults, adds command-line options, validates the
 selected grid and output times, and writes the files used to combine raytracing
@@ -15,9 +15,10 @@ import os
 import shlex
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Callable, Mapping, Optional, Sequence, Tuple, Union
+from typing import Mapping, Optional, Sequence, Tuple, Union
 
 import nrpy.params as par
+import nrpy.reference_metric as refmetric
 from nrpy.helpers.generic import copy_files
 
 NameValue = Union[str, int, float]
@@ -388,64 +389,112 @@ def adjust_photon_plane_defaults(args: argparse.Namespace) -> None:
     par.adjust_CodeParam_default("terminal_plane_max_coord_radius", radial_bounds[1])
 
 
-def adjust_numerical_rkf45_defaults(
-    args: argparse.Namespace, normalized_eom: bool, require: Callable[[bool, str], None]
-) -> None:
+def add_numerical_photon_cli(parser: argparse.ArgumentParser) -> None:
     """
-    Set numerical RKF45 defaults and validate their CLI overrides.
-
-    :param args: Parsed photon generator arguments.
-    :param normalized_eom: Whether coordinate time is the integration parameter.
-    :param require: Argument validation function for the selected example.
-    """
-    par.adjust_CodeParam_default("initial_h", -0.05 if normalized_eom else 0.05)
-    par.adjust_CodeParam_default("rkf45_absolute_error_tolerance", 1.0e-8)
-    par.adjust_CodeParam_default("rkf45_error_tolerance", 1.0e-8)
-    par.adjust_CodeParam_default("rkf45_h_max", 10.0)
-    par.adjust_CodeParam_default("rkf45_h_min", 1.0e-8)
-    if args.initial_step is not None:
-        require(args.initial_step > 0.0, "--initial-step must be positive.")
-        par.adjust_CodeParam_default(
-            "initial_h", -args.initial_step if normalized_eom else args.initial_step
-        )
-    if args.rkf45_tolerances is not None:
-        absolute_tolerance, relative_tolerance = args.rkf45_tolerances
-        require(
-            absolute_tolerance > 0.0 and relative_tolerance > 0.0,
-            "RKF45 tolerances must be positive.",
-        )
-        par.adjust_CodeParam_default(
-            "rkf45_absolute_error_tolerance", absolute_tolerance
-        )
-        par.adjust_CodeParam_default("rkf45_error_tolerance", relative_tolerance)
-    if args.rkf45_step_range is not None:
-        h_min, h_max = args.rkf45_step_range
-        require(0.0 < h_min <= h_max, "Invalid RKF45 step range.")
-        par.adjust_CodeParam_default("rkf45_h_min", h_min)
-        par.adjust_CodeParam_default("rkf45_h_max", h_max)
-    if args.rkf45_max_retries is not None:
-        require(args.rkf45_max_retries >= 0, "--rkf45-max-retries must be nonnegative.")
-        par.adjust_CodeParam_default("rkf45_max_retries", args.rkf45_max_retries)
-    if args.rkf45_max_consecutive_min_steps is not None:
-        par.adjust_CodeParam_default(
-            "rkf45_max_consecutive_min_steps", args.rkf45_max_consecutive_min_steps
-        )
-    if args.evolution_measure_max is not None:
-        require(
-            args.evolution_measure_max > 0.0,
-            "--evolution-measure-max must be positive.",
-        )
-        par.adjust_CodeParam_default(
-            "evolution_measure_max", args.evolution_measure_max
-        )
-
-
-def add_numerical_photon_interpolation_cli(parser: argparse.ArgumentParser) -> None:
-    """
-    Add numerical photon interpolation and time-window options.
+    Add common dataset, evolution, and interpolation options for numerical photons.
 
     :param parser: Argument parser for a numerical photon generator.
     """
+    parser.add_argument(
+        "--bin-name",
+        type=str,
+        required=True,
+        help=(
+            "Basename of the combined numerical-spacetime .bin file under "
+            "project/raytracing_data."
+        ),
+    )
+    parser.add_argument(
+        "--outdir",
+        type=str,
+        default="project",
+        help="Parent directory for the generated C project.",
+    )
+    parser.add_argument(
+        "--apparent-horizon-bin-path",
+        default="",
+        help="Combined apparent-horizon file. Stops the photon at an accepted point inside a horizon.",
+    )
+    parser.add_argument(
+        "--coord-system-numerical",
+        type=str,
+        required=True,
+        choices=("SinhCylindricalv2n2",),
+        help="Coordinate system used by the numerical-spacetime dataset.",
+    )
+    parser.add_argument(
+        "--domain",
+        nargs=5,
+        type=float,
+        required=True,
+        help="""SinhCylindricalv2n2 domain: GRID_PHYSICAL_SIZE SINHWRHO SINHWZ RHO_SLOPE Z_SLOPE.""",
+    )
+    parser.add_argument(
+        "--t-numerical-end",
+        type=float,
+        required=True,
+        help="""Coordinate time of the final stored numerical slice. After this time the numerical spacetime is frozen to that final slice.""",
+    )
+    parser.add_argument(
+        "--dt-spacetime-data",
+        type=float,
+        required=True,
+        help="""Nominal coordinate-time spacing; actual time gaps are approximately this size, while stored slice-table times remain authoritative.""",
+    )
+    parser.add_argument(
+        "--t-start",
+        type=float,
+        required=True,
+        help="Initial observer-event coordinate time for the photon.",
+    )
+    parser.add_argument(
+        "--eom",
+        type=str,
+        choices=("geodesic", "normalized"),
+        required=True,
+        help="""Photon equations of motion: direct affine-parameter geodesics or normalized coordinate-time evolution.""",
+    )
+    parser.add_argument(
+        "--fast-light",
+        action="store_true",
+        help=(
+            "Generate geometry evaluations at t-start throughout propagation, "
+            "retaining dynamical metric time derivatives. Internal photon "
+            "times and integration parameters still advance."
+        ),
+    )
+    parser.add_argument(
+        "--axisymmetric-about-z",
+        action="store_true",
+        help=(
+            "Generate accepted-step L_z diagnostics. Use only when the numerical "
+            "spacetime has rotational symmetry about the Cartesian z axis."
+        ),
+    )
+    parser.add_argument(
+        "--l-sense",
+        type=float,
+        metavar="LENGTH",
+        help=(
+            "Length multiplying the maximum metric derivative for tolerance scaling; "
+            "requires g4DD or g4DD_d0; default: 1; 0 disables scaling."
+        ),
+    )
+    parser.add_argument(
+        "--tol-scale-min",
+        type=float,
+        metavar="SCALE",
+        help=(
+            "Minimum multiplier for absolute and relative RKF45 tolerances, "
+            "with 0 < SCALE <= 1; requires g4DD or g4DD_d0; default: 1 disables scaling."
+        ),
+    )
+    parser.add_argument(
+        "--rkf45-log-energy-tolerance",
+        type=float,
+        metavar="VALUE",
+        help="Normalized-EOM RKF45 log-energy tolerance; invalid in direct mode.",
+    )
     parser.add_argument(
         "--interpolation-family",
         choices=("lagrange", "hermite"),
@@ -473,7 +522,6 @@ def add_numerical_photon_interpolation_cli(parser: argparse.ArgumentParser) -> N
     parser.add_argument(
         "--spatial-mask-threshold",
         type=float,
-        default=10.0,
         metavar="FACTOR",
         help=(
             "Lagrange only. Exclude nodes whose spatial-metric norm exceeds FACTOR times "
@@ -509,6 +557,343 @@ def add_numerical_photon_interpolation_cli(parser: argparse.ArgumentParser) -> N
         metavar="N",
         help="Retained numerical-spacetime time-slice stride.",
     )
+
+
+def _require(condition: bool, message: str) -> None:
+    """
+    Raise ``ValueError`` if an argument validation condition fails.
+
+    :param condition: Condition that must hold.
+    :param message: Description of the violated constraint.
+    :raises ValueError: If ``condition`` is false.
+    """
+    if not condition:
+        raise ValueError(message)
+
+
+def validate_numerical_photon_cli(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> None:
+    """
+    Check numerical photon options before creating the project directory.
+
+    :param parser: Argument parser for reporting incompatible options.
+    :param args: Parsed numerical photon arguments.
+    """
+    hermite = args.interpolation_family == "hermite"
+    interpolation_method = args.interpolation_method
+    rhs_uses_metric_derivatives = interpolation_method != "GammaUDD"
+    for option in (
+        ("interpolation_half_widths", "spatial_mask_threshold")
+        if hermite
+        else ("hermite_spatial_degree", "hermite_temporal_degree")
+    ):
+        if getattr(args, option) is not None:
+            parser.error(
+                f"--{option.replace('_', '-')} is incompatible with --interpolation-family {args.interpolation_family}."
+            )
+    if args.rkf45_max_consecutive_min_steps is not None and not (
+        0 <= args.rkf45_max_consecutive_min_steps <= 2147483647
+    ):
+        parser.error(
+            "--rkf45-max-consecutive-min-steps must be between 0 and 2147483647."
+        )
+
+    if args.apparent_horizon_bin_path:
+        args.apparent_horizon_bin_path = os.path.abspath(args.apparent_horizon_bin_path)
+        if not os.path.isfile(args.apparent_horizon_bin_path) or not os.access(
+            args.apparent_horizon_bin_path, os.R_OK
+        ):
+            parser.error(
+                f"Cannot read apparent-horizon file '{args.apparent_horizon_bin_path}'."
+            )
+
+    a_range = args.a_range if args.a_range is not None else [0.0, 1.0]
+    b_range = args.b_range if args.b_range is not None else [0.0, 1.0]
+    for option, bounds in (("--a-range", a_range), ("--b-range", b_range)):
+        if not all(math.isfinite(value) for value in bounds) or not (
+            0.0 <= bounds[0] < bounds[1] <= 1.0
+        ):
+            parser.error(f"{option} requires finite bounds with 0 <= MIN < MAX <= 1.")
+    if not hermite:
+        if args.spatial_mask_threshold is None:
+            args.spatial_mask_threshold = 10.0
+        _require(
+            math.isfinite(args.spatial_mask_threshold)
+            and args.spatial_mask_threshold > 1.0,
+            "--spatial-mask-threshold must be finite and greater than 1.",
+        )
+    for option, value in (
+        ("--l-sense", args.l_sense),
+        ("--tol-scale-min", args.tol_scale_min),
+    ):
+        if value is not None:
+            _require(
+                rhs_uses_metric_derivatives,
+                f"{option} requires --interpolation-method g4DD or g4DD_d0.",
+            )
+            _require(math.isfinite(value), f"{option} must be finite.")
+    if args.l_sense is not None:
+        _require(args.l_sense >= 0.0, "--l-sense must be nonnegative.")
+    if args.tol_scale_min is not None:
+        _require(
+            0.0 < args.tol_scale_min <= 1.0,
+            "--tol-scale-min must satisfy 0 < SCALE <= 1.",
+        )
+
+    _require(
+        os.path.basename(args.bin_name) == args.bin_name,
+        "--bin-name must be a filename only, not a path.",
+    )
+    _require(
+        args.bin_name.endswith(".bin"),
+        "--bin-name must name a numerical spacetime .bin file.",
+    )
+    _require(
+        args.dt_spacetime_data > 0.0,
+        "--dt-spacetime-data must be positive.",
+    )
+    _require(
+        args.t_start >= 0.0,
+        "--t-start must be nonnegative.",
+    )
+    _require(
+        args.escape_radius > 0.0,
+        "--escape-radius must be positive.",
+    )
+    validate_photon_plane_cli(args)
+    _require(
+        all(value > 0.0 for value in args.observer_fov),
+        "--observer-fov values must be positive.",
+    )
+    temporal_half_width = (
+        args.interpolation_half_widths[1]
+        if args.interpolation_half_widths is not None
+        else 3
+    )
+    time_slice_stride = (
+        args.time_slice_stride if args.time_slice_stride is not None else 1
+    )
+    temporal_margin = (
+        (temporal_half_width + 1) * time_slice_stride * args.dt_spacetime_data
+    )
+    if not hermite and args.t_start + temporal_margin > args.t_numerical_end:
+        print(
+            "WARNING: t-start is most likely too close to the numerical "
+            "spacetime t_final for centered temporal interpolation using only "
+            "the provided spacetime data. The last temporal slice of the .bin "
+            "file will fill missing data. If the numerical evolution is not "
+            "approximately static by its last slice, integration and photon "
+            "trajectories may be inaccurate."
+        )
+        print(
+            "         Set --t-start <= "
+            f"{args.t_numerical_end - temporal_margin:.3f} "
+            "(generated .par: t_start)."
+        )
+        if interpolation_method == "GammaUDD":
+            print(
+                "WARNING: GammaUDD users who do not lower --t-start should "
+                "generate the numerical spacetime with "
+                "'--raytracing-static-christoffels'."
+            )
+
+    for name, value in zip(
+        ("GRID_PHYSICAL_SIZE", "SINHWRHO", "SINHWZ", "RHO_SLOPE", "Z_SLOPE"),
+        args.domain,
+    ):
+        _require(value > 0.0, f"{name} must be positive.")
+
+
+def adjust_numerical_photon_defaults(args: argparse.Namespace) -> str:
+    """
+    Set numerical photon parameters after the example registers its C functions.
+
+    :param args: Validated numerical photon arguments.
+    :return: Absolute path of the combined spacetime file.
+    :raises ValueError: If the reference metric uses an unsupported size mapping.
+    """
+    normalized_eom = args.eom == "normalized"
+    hermite = args.interpolation_family == "hermite"
+    coord_system_numerical = args.coord_system_numerical
+    grid_physical_size, sinhw_numerical_rho, sinhw_numerical_z, rho_slope, z_slope = (
+        args.domain
+    )
+    # The generated project may live anywhere. Both readers use the same data directory.
+    numerical_spacetime_bin_path = os.path.abspath(
+        os.path.join("project", "raytracing_data", args.bin_name)
+    )
+    par.adjust_CodeParam_default(
+        "numerical_spacetime_bin_path", numerical_spacetime_bin_path
+    )
+
+    par.adjust_CodeParam_default("grid_physical_size", grid_physical_size)
+    rfm = refmetric.reference_metric[coord_system_numerical]
+    for param_name, grid_size_mapping in rfm.grid_physical_size_dict.items():
+        if grid_size_mapping == "grid_physical_size":
+            par.adjust_CodeParam_default(param_name, grid_physical_size)
+        elif grid_size_mapping == "-grid_physical_size":
+            par.adjust_CodeParam_default(param_name, -grid_physical_size)
+        else:
+            raise ValueError(
+                f"""Unsupported grid_physical_size mapping '{grid_size_mapping}' for {coord_system_numerical}:{param_name}"""
+            )
+    par.adjust_CodeParam_default("SINHWRHO", sinhw_numerical_rho)
+    par.adjust_CodeParam_default("SINHWZ", sinhw_numerical_z)
+    par.adjust_CodeParam_default("rho_slope", rho_slope)
+    par.adjust_CodeParam_default("z_slope", z_slope)
+
+    if hermite:
+        for name, degree in (
+            ("hermite_spatial_degree", args.hermite_spatial_degree),
+            ("hermite_temporal_degree", args.hermite_temporal_degree),
+        ):
+            if degree is not None:
+                par.adjust_CodeParam_default(name, degree)
+    else:
+        par.adjust_CodeParam_default("numerical_spacetime_spatial_interp_half_width", 3)
+        par.adjust_CodeParam_default(
+            "numerical_spacetime_temporal_interp_half_width", 3
+        )
+        par.adjust_CodeParam_default(
+            "numerical_spacetime_spatial_mask_threshold", args.spatial_mask_threshold
+        )
+
+    par.adjust_CodeParam_default("t_start", args.t_start)
+    par.adjust_CodeParam_default(
+        "apparent_horizon_bin_path", args.apparent_horizon_bin_path
+    )
+    adjust_photon_observer_defaults(
+        args, args.a_range or [0.0, 1.0], args.b_range or [0.0, 1.0]
+    )
+    adjust_photon_plane_defaults(args)
+    par.adjust_CodeParam_default(
+        "plane_crossing_residual_tolerance", args.plane_crossing_residual_tolerance
+    )
+    par.adjust_CodeParam_default(
+        "plane_crossing_parameter_tolerance", args.plane_crossing_parameter_tolerance
+    )
+
+    par.adjust_CodeParam_default("evolution_measure_max", 3.0)
+    par.adjust_CodeParam_default("perform_normalization_check", True)
+    par.adjust_CodeParam_default("perform_synthetic_slice_check", True)
+    par.adjust_CodeParam_default("r_escape", args.escape_radius)
+
+    par.adjust_CodeParam_default("t_numerical_end", args.t_numerical_end)
+    par.adjust_CodeParam_default("dt_numerical_spacetime_data", args.dt_spacetime_data)
+    # Keep sparse retained-slice debugging disabled for normal runs.
+    par.adjust_CodeParam_default("numerical_spacetime_time_slice_stride", 1)
+
+    par.adjust_CodeParam_default("rkf45_max_delta_t", 0.5)
+
+    par.adjust_CodeParam_default("slot_manager_delta_t", 5.0)
+    par.adjust_CodeParam_default("slot_manager_t_min", -150.0)
+
+    if args.l_sense is not None:
+        par.adjust_CodeParam_default("L_sense", args.l_sense)
+    if args.tol_scale_min is not None:
+        par.adjust_CodeParam_default("tol_scale_min", args.tol_scale_min)
+    if normalized_eom:
+        par.adjust_CodeParam_default("rkf45_log_energy_tolerance", 1.0e00)
+    par.adjust_CodeParam_default("initial_h", -0.05 if normalized_eom else 0.05)
+    par.adjust_CodeParam_default("rkf45_absolute_error_tolerance", 1.0e-8)
+    par.adjust_CodeParam_default("rkf45_error_tolerance", 1.0e-8)
+    par.adjust_CodeParam_default("rkf45_h_max", 10.0)
+    par.adjust_CodeParam_default("rkf45_h_min", 1.0e-8)
+    if args.initial_step is not None:
+        _require(args.initial_step > 0.0, "--initial-step must be positive.")
+        par.adjust_CodeParam_default(
+            "initial_h", -args.initial_step if normalized_eom else args.initial_step
+        )
+    if args.rkf45_tolerances is not None:
+        absolute_tolerance, relative_tolerance = args.rkf45_tolerances
+        _require(
+            absolute_tolerance > 0.0 and relative_tolerance > 0.0,
+            "RKF45 tolerances must be positive.",
+        )
+        par.adjust_CodeParam_default(
+            "rkf45_absolute_error_tolerance", absolute_tolerance
+        )
+        par.adjust_CodeParam_default("rkf45_error_tolerance", relative_tolerance)
+    if args.rkf45_step_range is not None:
+        h_min, h_max = args.rkf45_step_range
+        _require(0.0 < h_min <= h_max, "Invalid RKF45 step range.")
+        par.adjust_CodeParam_default("rkf45_h_min", h_min)
+        par.adjust_CodeParam_default("rkf45_h_max", h_max)
+    if args.rkf45_max_retries is not None:
+        _require(
+            args.rkf45_max_retries >= 0, "--rkf45-max-retries must be nonnegative."
+        )
+        par.adjust_CodeParam_default("rkf45_max_retries", args.rkf45_max_retries)
+    if args.rkf45_max_consecutive_min_steps is not None:
+        par.adjust_CodeParam_default(
+            "rkf45_max_consecutive_min_steps", args.rkf45_max_consecutive_min_steps
+        )
+    if args.evolution_measure_max is not None:
+        _require(
+            args.evolution_measure_max > 0.0,
+            "--evolution-measure-max must be positive.",
+        )
+        par.adjust_CodeParam_default(
+            "evolution_measure_max", args.evolution_measure_max
+        )
+
+    if args.rkf45_log_energy_tolerance is not None:
+        _require(
+            normalized_eom,
+            "--rkf45-log-energy-tolerance requires --eom normalized.",
+        )
+        _require(
+            args.rkf45_log_energy_tolerance > 0.0,
+            "--rkf45-log-energy-tolerance must be positive.",
+        )
+        par.adjust_CodeParam_default(
+            "rkf45_log_energy_tolerance", args.rkf45_log_energy_tolerance
+        )
+    if not hermite and args.interpolation_half_widths is not None:
+        spatial_width, temporal_width = args.interpolation_half_widths
+        _require(
+            spatial_width >= 1 and temporal_width >= 0,
+            "Spatial interpolation half-width must be positive; temporal "
+            "interpolation half-width must be nonnegative.",
+        )
+        par.adjust_CodeParam_default(
+            "numerical_spacetime_spatial_interp_half_width", spatial_width
+        )
+        par.adjust_CodeParam_default(
+            "numerical_spacetime_temporal_interp_half_width", temporal_width
+        )
+    if args.time_window_slot_parameters is not None:
+        slot_t_min, slot_delta_t = args.time_window_slot_parameters
+        _require(slot_delta_t > 0.0, "Time-window slot delta_t must be positive.")
+        par.adjust_CodeParam_default("slot_manager_t_min", slot_t_min)
+        par.adjust_CodeParam_default("slot_manager_delta_t", slot_delta_t)
+    if args.time_window_max_delta_t is not None:
+        _require(
+            args.time_window_max_delta_t > 0.0,
+            "Time-window max delta_t must be positive.",
+        )
+        par.adjust_CodeParam_default("rkf45_max_delta_t", args.time_window_max_delta_t)
+    if args.time_slice_stride is not None:
+        _require(args.time_slice_stride >= 1, "Time-slice stride must be positive.")
+        par.adjust_CodeParam_default(
+            "numerical_spacetime_time_slice_stride", args.time_slice_stride
+        )
+
+    print(f" -> Numerical spacetime .bin path: {numerical_spacetime_bin_path}")
+    print(f" -> Numerical coordinate system: {coord_system_numerical}")
+    print(f" -> Interpolation method: {args.interpolation_method}")
+    print(f" -> Photon equations of motion: {args.eom}")
+    print(f" -> Fixed geometry sampling at t_start: {args.fast_light}")
+    print(f" -> Numerical domain: {args.domain}")
+    print(f" -> Numerical SINHWRHO: {sinhw_numerical_rho}")
+    print(f" -> Numerical SINHWZ: {sinhw_numerical_z}")
+    print(f" -> Numerical rho_slope: {rho_slope}")
+    print(f" -> Numerical z_slope: {z_slope}")
+    print(f" -> t_start: {args.t_start}")
+    print(f" -> t_numerical_end: {args.t_numerical_end}")
+    print(f" -> dt_spacetime_data: {args.dt_spacetime_data}")
+    return numerical_spacetime_bin_path
 
 
 def add_raytracing_cli(parser: argparse.ArgumentParser, example_name: str) -> None:

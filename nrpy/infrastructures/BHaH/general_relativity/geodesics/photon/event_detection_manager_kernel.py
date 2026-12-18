@@ -15,14 +15,13 @@ from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.puncture_diag
 
 
 def event_detection_manager_kernel(
-    normalized_eom: bool = False, analytical: bool = False, project_dir: str = "."
+    normalized_eom: bool = False, analytical: bool = False
 ) -> None:
     """
     Register accepted-step plane crossings and physical photon stops.
 
     :param normalized_eom: Whether coordinate time is the integration parameter.
     :param analytical: Whether analytic geometry has no numerical time window.
-    :param project_dir: Generated project directory for numerical horizon interpolation.
     """
     par.register_CodeParameters(
         "bool",
@@ -43,7 +42,7 @@ def event_detection_manager_kernel(
     horizon_check = ""
     horizon_desc = ""
     if not analytical:
-        register_apparent_horizons(project_dir)
+        register_apparent_horizons()
         horizon_params = (
             ", const apparent_horizon_file_t *horizons, "
             "const NumericalTimeWindowManager *numerical_window, "

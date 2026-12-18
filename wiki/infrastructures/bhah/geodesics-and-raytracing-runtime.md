@@ -31,15 +31,19 @@ Evidence (descriptive behavior): `ode_gsl_wrapper_massive.py`; corroboration: `c
 
 The time-window manager maps combined spacetime slices for the current scheduling slot, including the interpolation halo and backward lookahead. Stored times specify the actual temporal nodes. The nominal spacing contributes to the spacing of synthetic endpoint nodes. See [Raytracing Export](diagnostics-output-and-checkpointing.md#raytracing-export-and-progress-indicator) for the three stored data formats.
 
-With `--cuda --interpolation-family hermite`, each of the two CUDA streams processes a photon chunk and reads the same device copy of the retained spacetime slices. When the mapped window changes, the host finishes both streams, keeps the overlapping slices in device memory, and uploads the entering slices before launching the next chunks. Fast light reuses the window that contains `t_start`. The device evaluates Hermite geometry and the RKF45 stages. The host applies the RKF45 error controller, checks accepted-step events, and refines saved plane crossings.
+With `--cuda --interpolation-family hermite`, both CUDA streams share the retained slices. After both streams finish, the host keeps overlapping slices on the device. For each entering slice it encodes the ADM factors on the first interior azimuthal plane and uploads only those factors and any stored time derivatives or Christoffels. Fast light reuses the window containing `t_start`. The device evaluates Hermite geometry and RKF45 stages. The host controls the step size, checks events, and refines plane crossings.
 
-Evidence (descriptive behavior): `photon_batch_geodesic_integrator_numerical.py`, `batch_integrator_numerical.py::batch_integrator_numerical`, and `time_window_manager_numerical.py::time_window_manager_numerical`.
+Evidence (descriptive behavior): `numerical_rkf45_cuda.py::numerical_cuda_map_window` and `batch_integrator_numerical.py::batch_integrator_numerical`.
 
 The reader uses the numerical file's ghost-zone count to index the stored grid. Startup checks that the grid supports the requested interpolation. The batch startup also checks the observer and escape-radius probes against the stored grid.
 
-On each selected slice, spatial Lagrange interpolation uses the nonazimuthal native coordinates of a `SinhCylindricalv2n2` grid with two stored azimuthal planes separated by pi. The stencil reads the full stored grid, including ghost records. It accumulates the Cartesian components stored at those nodes, then rotates the reconstructed tensors from the selected reference plane to the target azimuth. Metric interpolation differentiates the same spatial polynomial and azimuthal rotation and converts the native derivatives to Cartesian derivatives using the inverse reference-metric Jacobian.
+Spatial Lagrange interpolation uses the native radial and vertical coordinates of a `SinhCylindricalv2n2` grid with two stored azimuthal planes separated by pi. The stencil can include ghost cells. The interpolator rotates the reconstructed tensors from the reference plane to the target azimuth.
 
 Evidence (descriptive behavior): `azimuthal_symmetry_spatial_lagrange_interpolation.py::register_CFunction_azimuthal_symmetry_spatial_lagrange_interpolation`; corroboration: `time_window_manager_numerical.py::time_window_manager_numerical`.
+
+For `g4DD` and `g4DD_d0`, Lagrange factors out the signed native radius $u$ from $g_{0x}, g_{0y}, g_{xz}, g_{yz}$ and $u^2$ from $g_{xy}$ and $g_{yy}-g_{xx}$ at cell centers. Hermite factors the corresponding ADM variables. Both methods restore the radial powers by the product rule and combine $\partial_\phi g/u$ with the angular row of the inverse Jacobian scaled by $u$. This gives finite Cartesian derivatives on the axis without dividing by the query radius.
+
+Evidence (descriptive behavior): `time_window_manager_numerical.py::restore_axisymmetric_sample`, `numerical_interpolation_hermite.py::hermite_cartesian_geometry`, and `geodesic_codegen.py::cylindrical_derivative_jacobian`.
 
 Lagrange then interpolates in time. For `g4DD`, it differentiates the temporal metric polynomial. For `g4DD_d0`, it interpolates the stored coordinate-time derivatives. For `GammaUDD`, it interpolates the stored Christoffels. Outside the retained time range it samples the nearest endpoint. The `g4DD_d0` path sets the coordinate-time derivative slots to zero for frozen endpoint evaluations and synthetic endpoint nodes. The `GammaUDD` path reuses the stored endpoint Christoffels.
 
@@ -122,6 +126,7 @@ Evidence (descriptive behavior): `puncture_diagnostics.py::write_puncture_diagno
 - [azimuthal_symmetry_spatial_lagrange_interpolation.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/interpolation/azimuthal_symmetry_spatial_lagrange_interpolation.py) - spatial Lagrange interpolation
 - [numerical_interpolation_lagrange.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/interpolation/numerical_interpolation_lagrange.py) - Lagrange metric and geometry wrapper
 - [numerical_interpolation_hermite.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/interpolation/numerical_interpolation_hermite.py) - Hermite metric and geometry wrapper
+- [geodesic_codegen.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/geodesic_codegen.py) - scaled cylindrical inverse Jacobian
 - [numerical_rkf45_cuda.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/photon/numerical_rkf45_cuda.py) - shared CUDA slice window and RKF45 stages
 - [temporal_hermite_interpolation.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/interpolation/temporal_hermite_interpolation.py) - retained time-slice weights and knot derivatives
 - [temporal_lagrange_interpolation.py](../../../nrpy/infrastructures/BHaH/general_relativity/geodesics/interpolation/temporal_lagrange_interpolation.py) - register_CFunction_temporal_lagrange_interpolation

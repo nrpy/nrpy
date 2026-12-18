@@ -42,10 +42,7 @@ def register_CFunction_interpolation_1d_radial_spokes_on_3d_src_grid(
         )
     copy_files(
         package="nrpy.infrastructures.BHaH.interpolation",
-        filenames_list=[
-            "interpolation_lagrange_uniform.h",
-            "interpolation_lagrange_uniform_scalar.h",
-        ],
+        filenames_list=["interpolation_lagrange_uniform.h"],
         project_dir=project_dir,
         subdirectory="./",
     )

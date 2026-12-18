@@ -1216,7 +1216,7 @@ static void raytracing_data_write_slice(
           3.0 * payload_{mode_name}[base_offset1_{mode_name} + comp]
           - 3.0 * payload_{mode_name}[base_offset2_{mode_name} + comp]
           + payload_{mode_name}[base_offset3_{mode_name} + comp];
-    }} // END LOOP: for comp over {mode_name} tensor
+    }} // END LOOP: {mode_name} tensor components
 """
     body += r"""
       } // END LOOP: for idx2d over outer
@@ -1236,7 +1236,7 @@ static void raytracing_data_write_slice(
     for (size_t comp = 3; comp < (size_t)point_record_real_count_{mode_name}; comp++) {{
       payload_{mode_name}[dst_base_offset_{mode_name} + comp] =
       payload_{mode_name}[src_base_offset_{mode_name} + comp];
-    }} // END LOOP: for comp over {mode_name} inner-boundary
+    }} // END LOOP: {mode_name} inner boundary components
 """
     body += r"""
   } // END LOOP: for pt over inner

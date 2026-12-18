@@ -23,11 +23,9 @@ The metric is rotated from the selected stored reference-phi plane to the
 target azimuth, and the native phi derivative of its fixed Cartesian
 components is obtained analytically by differentiating that rotation.
 
-Finally, the native derivative index is transformed to Cartesian with the
-inverse coordinate Jacobian generated directly from
-``reference_metric[CoordSystem].Jac_dUrfm_dDCartUD``. Thus nonlinear mappings
-such as ``SinhCylindricalv2n2`` inherit their stretching factors from the
-reference-metric definition rather than from duplicated handwritten formulas.
+Interpolate the odd components divided by xx0 and the two transverse
+anisotropies divided by xx0 squared. The scaled inverse Jacobian transforms
+the angular derivative divided by xx0 without dividing by the target radius.
 
 The selected payload record contains three Cartesian coordinates, ten metric
 values, and either ten stored metric time derivatives or forty stored
@@ -50,13 +48,15 @@ import nrpy.infrastructures.BHaH.BHaH_defines_h as Bdefines_h
 import nrpy.params as par
 from nrpy.c_codegen import c_codegen
 from nrpy.helpers.generic import copy_files
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.geodesic_codegen import (
+    cylindrical_derivative_jacobian,
+)
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.interpolation.time_window_manager_numerical import (
     register_numerical_interpolation_types,
 )
 from nrpy.infrastructures.BHaH.xx_tofrom_Cart import (
     register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid,
 )
-from nrpy.reference_metric import reference_metric
 
 AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_INTERP_DEFINES = r"""
 // Constants for azimuthal-symmetry spatial Lagrange interpolation.
@@ -332,7 +332,6 @@ def register_CFunction_azimuthal_symmetry_spatial_lagrange_interpolation(
         filenames_list=[
             "differentiate_interpolation_lagrange_uniform.h",
             "interpolation_lagrange_uniform.h",
-            "interpolation_lagrange_uniform_scalar.h",
         ],
         project_dir=project_dir,
         subdirectory="interpolation",
@@ -355,6 +354,7 @@ def register_CFunction_azimuthal_symmetry_spatial_lagrange_interpolation(
         "BHaH_function_prototypes.h",
         "<math.h>",
         "<stdint.h>",
+        "<string.h>",
         "interpolation/differentiate_interpolation_lagrange_uniform.h",
         "interpolation/interpolation_lagrange_uniform.h",
     ]
@@ -557,40 +557,19 @@ static void azimuthal_symmetry_spatial_lagrange_rotate_gamma_about_z(
 } // END FUNCTION: azimuthal_symmetry_spatial_lagrange_rotate_gamma_about_z
         """.replace(
                 "{direct_gamma_metric_assignments}", direct_gamma_metric_assignments
-            ).replace("{direct_gamma_assignments}", direct_gamma_assignments)
+            ).replace(
+                "{direct_gamma_assignments}", direct_gamma_assignments
+            )
         )
     else:
-        rfm = reference_metric[CoordSystem]
-        expressions: List[sp.Expr] = []
-        output_names: List[str] = []
-        for native_direction in range(3):
-            for cartesian_direction in range(3):
-                expressions.append(
-                    sp.sympify(
-                        rfm.Jac_dUrfm_dDCartUD[native_direction][cartesian_direction]
-                    )
-                )
-                output_names.append(
-                    f"inverse_jacobian[{native_direction}][{cartesian_direction}]"
-                )
-
-        substitutions: Dict[sp.Basic, sp.Basic] = {}
-        for expression in expressions:
-            for symbol in expression.free_symbols:
-                symbol_name = str(symbol)
-                if symbol_name not in ("xx0", "xx1", "xx2"):
-                    substitutions[symbol] = sp.Symbol(f"params->{symbol_name}")
-        inverse_jacobian_assignments = c_codegen(
-            [expression.xreplace(substitutions) for expression in expressions],
-            output_names,
-            include_braces=False,
-            verbose=False,
-        ).rstrip()
+        inverse_jacobian_assignments = cylindrical_derivative_jacobian()
         direct_metric_assignments = metric_rotation_assignments["g4dd_ref"]
         direct_interp_0_derivative_assignments = metric_rotation_assignments[
             "g4dd_interp_0_ref"
         ]
-        direct_phi_derivative_assignments = metric_phi_derivative_assignments
+        direct_phi_derivative_assignments = metric_phi_derivative_assignments.replace(
+            "g4dd_ref[", "angular["
+        )
         direct_interp_1_derivative_assignments = metric_rotation_assignments[
             "g4dd_interp_1_ref"
         ]
@@ -614,9 +593,7 @@ static void azimuthal_symmetry_spatial_lagrange_rotate_gamma_about_z(
 /**
  * Evaluate the inverse reference-metric coordinate Jacobian at one native point.
  *
- * The generated entries satisfy
- * `inverse_jacobian[native_direction][cartesian_direction] =
- * d xx^native_direction / d xCart^cartesian_direction`.
+ * The angular row includes xx0 to cancel the 1/rho coordinate singularity.
  *
  * @param[in] params Generated BHaH parameter struct.
  * @param[in] xx Native target coordinates.
@@ -635,13 +612,12 @@ static void azimuthal_symmetry_spatial_lagrange_inverse_jacobian(
 /**
  * Accumulate metric values and two native derivatives from one payload record.
  *
- * The record begins with the ten Cartesian-basis metric components after its
- * three Cartesian coordinate values have been skipped by the caller.
+ * The radial powers have been removed from the Cartesian metric components.
  *
  * @param value_weight Two-dimensional Lagrange value weight.
  * @param interp_0_derivative_weight Derivative weight in the first native interpolation direction.
  * @param interp_1_derivative_weight Derivative weight in the second native interpolation direction.
- * @param[in] tensor_record Serialized payload record beginning at the metric fields.
+ * @param[in] tensor_record Factored metric and optional time derivatives.
  * @param[in,out] g4dd_ref Interpolated metric on the selected stored phi plane.
 {metric_time_derivative_doc} * @param[in,out] g4dd_interp_0_ref First native interpolation-direction derivative.
  * @param[in,out] g4dd_interp_1_ref Second native interpolation-direction derivative.
@@ -669,13 +645,12 @@ static void azimuthal_symmetry_spatial_lagrange_accumulate_metric_record_direct(
 /**
  * Rotate the metric and native metric derivatives about the z axis.
  *
- * The two differentiated Lagrange reconstructions rotate as ordinary metric
- * tensors. The native phi derivative is generated analytically by
- * differentiating the same z-axis rotation used for the metric values. No
- * interpolation in phi is performed.
+ * The radial and vertical derivatives rotate as ordinary tensors. The angular
+ * row stores the derivative of the rotation divided by xx0.
  *
  * @param delta_phi Active rotation angle from stored plane to target azimuth.
  * @param[in] g4dd_ref Metric components on the selected stored phi plane.
+ * @param[in] angular Rotation-dependent metric terms divided by xx0.
  * @param[in] g4dd_interp_0_ref First interpolated native derivative on that plane.
  * @param[in] g4dd_interp_1_ref Second interpolated native derivative on that plane.
  * @param[out] g4dd_rot Metric components at the target azimuth.
@@ -684,6 +659,7 @@ static void azimuthal_symmetry_spatial_lagrange_accumulate_metric_record_direct(
 static void azimuthal_symmetry_spatial_lagrange_rotate_metric_and_derivatives_about_z(
     const REAL delta_phi,
     const REAL g4dd_ref[AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_RT_G4_COMPONENT_COUNT],
+    const REAL angular[10],
     const REAL g4dd_interp_0_ref[AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_RT_G4_COMPONENT_COUNT],
     const REAL g4dd_interp_1_ref[AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_RT_G4_COMPONENT_COUNT],
     REAL g4dd_rot[AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_RT_G4_COMPONENT_COUNT],
@@ -832,17 +808,17 @@ static void azimuthal_symmetry_spatial_lagrange_rotate_metric_and_derivatives_ab
         metric_accumulation_call = (
             """        azimuthal_symmetry_spatial_lagrange_accumulate_metric_record_direct(
             value_weight, interp_0_derivative_weight,
-            interp_1_derivative_weight, tensor_record, g4dd_ref,
+            interp_1_derivative_weight, sample, g4dd_ref,
             g4dd_dt_ref, g4dd_interp_0_ref, g4dd_interp_1_ref);"""
             if is_metric_time_derivative_method
             else """        azimuthal_symmetry_spatial_lagrange_accumulate_metric_record_direct(
             value_weight, interp_0_derivative_weight,
-            interp_1_derivative_weight, tensor_record, g4dd_ref,
+            interp_1_derivative_weight, sample, g4dd_ref,
             g4dd_interp_0_ref, g4dd_interp_1_ref);"""
         )
         metric_time_rotation = (
             """    azimuthal_symmetry_spatial_lagrange_rotate_metric_and_derivatives_about_z(
-        target_phi - phi_ref, g4dd_dt_ref, g4dd_dt_zero, g4dd_dt_zero,
+        target_phi - phi_ref, g4dd_dt_ref, g4dd_dt_zero, g4dd_dt_zero, g4dd_dt_zero,
         g4dd_dt_rot, g4dd_dt_native_derivatives_rot);
 """
             if is_metric_time_derivative_method
@@ -883,12 +859,19 @@ static void azimuthal_symmetry_spatial_lagrange_rotate_metric_and_derivatives_ab
         const REAL interp_0_derivative_weight = rho_weights[v][u];
         const REAL interp_1_derivative_weight = z_weights[v][u];
 
+        double sample[{sample_size}];
+        memcpy(sample, tensor_record, sizeof(sample));
+        factor_axisymmetric_sample(src_interp_0_stencil[u], sample);
+{factor_dt}
 {metric_accumulation_call}
       } // END LOOP: for u over first interpolation-dimension
     } // END LOOP: for v over second interpolation-dimension
 
+    REAL angular[10];
+    restore_axisymmetric_sample(target_interp_0, g4dd_ref, g4dd_interp_0_ref,
+                                g4dd_interp_1_ref, {dt_values}, angular);
     azimuthal_symmetry_spatial_lagrange_rotate_metric_and_derivatives_about_z(
-        target_phi - phi_ref, g4dd_ref, g4dd_interp_0_ref,
+        target_phi - phi_ref, g4dd_ref, angular, g4dd_interp_0_ref,
         g4dd_interp_1_ref, g4dd_rot, g4dd_native_derivatives_rot);
 {metric_time_rotation}
     REAL *restrict g4dd_slice_out =
@@ -921,6 +904,19 @@ static void azimuthal_symmetry_spatial_lagrange_rotate_metric_and_derivatives_ab
     } // END LOOP: for metric_component over symmetric g4DD
   } // END LOOP: for which_slice over requested slice
 """.replace("{metric_time_declarations}", metric_time_declarations)
+            .replace("{sample_size}", str(record_component_count - 3))
+            .replace(
+                "{factor_dt}",
+                (
+                    "        factor_axisymmetric_sample(src_interp_0_stencil[u], sample+10);"
+                    if is_metric_time_derivative_method
+                    else ""
+                ),
+            )
+            .replace(
+                "{dt_values}",
+                "g4dd_dt_ref" if is_metric_time_derivative_method else "NULL",
+            )
             .replace("{metric_accumulation_call}", metric_accumulation_call)
             .replace("{metric_time_rotation}", metric_time_rotation)
             .replace("{metric_time_output}", metric_time_output)
@@ -1000,10 +996,6 @@ static void azimuthal_symmetry_spatial_lagrange_rotate_metric_and_derivatives_ab
   const REAL target_interp_0 = xx_target[{interp_dim0}];
   const REAL target_interp_1 = xx_target[{interp_dim1}];
   REAL target_phi = xx_target[{phi_dim}];
-  const REAL x_local = x - params->Cart_originx, y_local = y - params->Cart_originy;
-  const REAL rho_sq = x_local * x_local + y_local * y_local;
-  const REAL origin_epsilon = 1.0e-14;
-  const REAL axis_rho_epsilon = 1.0e-14;
   const int n_interp_ghosts = commondata->numerical_spacetime_spatial_interp_half_width;
   const long int interp_order_long = 2L * (long int)n_interp_ghosts + 1L;
   const REAL phi0 = (REAL)context->stored_phi_samples[0];
@@ -1020,11 +1012,6 @@ static void azimuthal_symmetry_spatial_lagrange_rotate_metric_and_derivatives_ab
       target_phi > (REAL)(AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_INTERP_PI + 1.0e-12))
     return AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_INTERP_INVALID_TARGET;
 
-  // The azimuthal rotation and inverse cylindrical/spherical Jacobians are
-  // singular on the symmetry axis, so retain the existing axis rejection.
-  if (target_interp_0 <= origin_epsilon ||
-      rho_sq <= axis_rho_epsilon * axis_rho_epsilon)
-    return AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_INTERP_INVALID_TARGET;
   while (phi_delta <= (REAL)(-AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_INTERP_PI))
     phi_delta += (REAL)(2.0 * AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_INTERP_PI);
   while (phi_delta > (REAL)AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_INTERP_PI)
@@ -1113,8 +1100,7 @@ Christoffel components.
 Axisymmetry is handled without phi interpolation. The interpolated Cartesian
 quantities are rotated from one stored reference-phi plane to the target
 azimuth. The metric derivative index is transformed to Cartesian with the
-inverse Jacobian generated from
-`reference_metric[CoordSystem].Jac_dUrfm_dDCartUD` for the two metric methods.
+scaled inverse Jacobian generated from the cylindrical reference metric.
 The Christoffel rotation uses the constant Cartesian z-axis transformation.
 
 The neutral `rhs_geometry_out` buffer contains forty values per slice. Its

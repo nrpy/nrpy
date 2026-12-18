@@ -105,7 +105,7 @@ def normal_observer_log_energy(
         loop_close = ""
     else:
         loop_preamble = """
-    #pragma omp parallel for
+    #pragma omp parallel for if(chunk_size > 1)
     for (int i = 0; i < chunk_size; ++i) {
         """
         loop_close = "    } // END LOOP: for i over photon chunk"

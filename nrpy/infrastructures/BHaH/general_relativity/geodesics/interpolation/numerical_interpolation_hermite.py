@@ -5,11 +5,11 @@ Author: Dalton J. Moone
         daltonmoone **at** gmail **dot** com
 """
 
-import sympy as sp
-
 from nrpy import c_function as cfc
-from nrpy.c_codegen import c_codegen
 from nrpy.infrastructures.BHaH import BHaH_defines_h as Bdefines_h
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.geodesic_codegen import (
+    cylindrical_derivative_jacobian,
+)
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.interpolation import (
     azimuthal_symmetry_spatial_hermite_interpolation as spatial,
 )
@@ -22,7 +22,6 @@ from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.numerical_rkf
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.rkf45_stage_update import (
     RKF45_STAGE_TIME_FRACTIONS,
 )
-from nrpy.reference_metric import reference_metric
 
 _RECONSTRUCT_METRIC = r"""
 // Reconstruct the metric and differentiate the same ADM factorization.
@@ -86,7 +85,6 @@ static inline NUMERICAL_GEOMETRY_HD bool hermite_decode_adm(const double a[10], 
   return true;
 } // END FUNCTION: hermite_decode_adm
 
-// d/dx of the SinhCylindricalv2n2 rho or z map in native coordinate x.
 /**
  * Rotate Cartesian Christoffels from the stored plane to the query azimuth.
  *
@@ -124,8 +122,8 @@ static inline NUMERICAL_GEOMETRY_HD void hermite_rotate_christoffels(const doubl
  * @param[in] params Reference-metric parameters.
  * @param[in] native Native coordinates of the query.
  * @param phi_ref Azimuth of the stored plane.
- * @param[in] adm Interpolated ADM factors.
- * @param[in] d_adm Interpolated time and native spatial ADM derivatives.
+ * @param[in,out] adm Interpolated ADM factors restored to their physical values.
+ * @param[in,out] d_adm Interpolated time and native spatial ADM derivatives.
  * @param[in] extra Interpolated stored time derivatives or Christoffels.
  * @param use_stored_d0 Whether to use the stored metric time derivatives.
  * @param[out] metric Independent Cartesian metric components.
@@ -134,8 +132,11 @@ static inline NUMERICAL_GEOMETRY_HD void hermite_rotate_christoffels(const doubl
  */
 static inline NUMERICAL_GEOMETRY_HD bool hermite_cartesian_geometry(
     const params_struct *params, const REAL native[3], double phi_ref,
-    const double adm[10], const double d_adm[3][10], const double extra[40], bool use_stored_d0,
+    double adm[10], double d_adm[3][10], const double extra[40], bool use_stored_d0,
     double metric[10], double *geometry) {
+  double angular[10] = {0};
+  if (HERMITE_EXTRA_COMPONENTS != 40)
+    restore_axisymmetric_sample(native[0], adm, d_adm[1], d_adm[2], d_adm[0], angular);
   double g[4][4], dg[3][4][4];
   if (!hermite_decode_adm(adm, d_adm, g, dg))
     return false;
@@ -151,10 +152,22 @@ static inline NUMERICAL_GEOMETRY_HD bool hermite_cartesian_geometry(
   const double rotation[4][4] = {{1,0,0,0}, {0,c,-s,0}, {0,s,c,0}, {0,0,0,1}};
   const double d_rotation[4][4] = {{0}, {0,-s,-c,0}, {0,c,-s,0}, {0}};
   const bool metric_derivatives = geometry != NULL && HERMITE_EXTRA_COMPONENTS != 40;
-  double inverse_jacobian[3][3];
+  double inverse_jacobian[3][3], angular_metric[4][4] = {{0}};
   if (metric_derivatives) {
     const REAL xx0 = native[0], xx1 = native[1], xx2 = native[2];
 @INVERSE_JACOBIAN@
+    // Form the rotation-dependent part of g/xx0 before rotating. The
+    // transverse trace has zero angular derivative. Use expm1 to retain
+    // (L_yy^2-L_xx^2)/xx0 even when L_yy rounds to L_xx.
+    const double l00 = exp(adm[4]), l11 = exp(adm[7]);
+    const double delta = 2.0*xx0*angular[7];
+    const double exprel = delta == 0.0 ? 1.0 : expm1(delta)/delta;
+    angular_metric[0][1] = angular_metric[1][0] = l00*angular[1];
+    angular_metric[0][2] = angular_metric[2][0] = adm[5]*angular[1] + l11*angular[2];
+    angular_metric[1][3] = angular_metric[3][1] = l00*angular[6];
+    angular_metric[2][3] = angular_metric[3][2] = adm[5]*angular[6] + l11*angular[8];
+    angular_metric[1][2] = angular_metric[2][1] = l00*angular[5];
+    angular_metric[2][2] = adm[5]*angular[5] + 2.0*g[1][1]*angular[7]*exprel;
   } // END IF: Cartesian derivative transformation
   int n = 0;
   for (int i = 0; i < 4; ++i)
@@ -167,7 +180,7 @@ static inline NUMERICAL_GEOMETRY_HD bool hermite_cartesian_geometry(
           if (metric_derivatives) {
             for (int q = 0; q < 3; ++q)
               gradient[q] += weight*dg[q][a][b];
-            d_phi += (d_rotation[i][a]*rotation[j][b] + rotation[i][a]*d_rotation[j][b])*g[a][b];
+            d_phi += (d_rotation[i][a]*rotation[j][b] + rotation[i][a]*d_rotation[j][b])*angular_metric[a][b];
           } // END IF: compute the rotated derivatives
         } // END LOOP: reference-plane metric components
       if (!isfinite(value))
@@ -223,10 +236,6 @@ static inline NUMERICAL_GEOMETRY_HD termination_type_t hermite_geometry_at_point
   const bool use_stored_d0 = HERMITE_EXTRA_COMPONENTS == 10 &&
       time >= window->slice_times[stride] && time <= window->slice_times[final_slice - stride];
   const bool need_metric_derivatives = geometry != NULL && HERMITE_EXTRA_COMPONENTS != 40;
-  const double rho = hypot((double)cart[0] - params->Cart_originx,
-                           (double)cart[1] - params->Cart_originy);
-  if (need_metric_derivatives && !(rho > 1.0e-14))
-    return FAILURE_SPATIAL_INTERPOLATION;
   double adm[10] = {0}, d_adm[3][10] = {{0}}, extra[40] = {0};
   for (int j = 0; j < temporal.count; ++j) {
     const double weight = temporal.value[j];
@@ -275,24 +284,7 @@ def register_CFunction_numerical_interpolation_hermite(
     """
     temporal.register_temporal_hermite_interpolation()
     spatial.register_azimuthal_symmetry_spatial_hermite_interpolation(cuda_hermite)
-    rfm = reference_metric["SinhCylindricalv2n2"]
-    expressions = [
-        sp.sympify(rfm.Jac_dUrfm_dDCartUD[native_direction][cartesian_direction])
-        for native_direction in range(3)
-        for cartesian_direction in range(3)
-    ]
-    substitutions = {
-        symbol: sp.Symbol(f"params->{symbol}")
-        for expression in expressions
-        for symbol in expression.free_symbols
-        if str(symbol) not in ("xx0", "xx1", "xx2")
-    }
-    inverse_jacobian = c_codegen(
-        [expression.xreplace(substitutions) for expression in expressions],
-        [f"inverse_jacobian[{i}][{j}]" for i in range(3) for j in range(3)],
-        include_braces=False,
-        verbose=False,
-    )
+    inverse_jacobian = cylindrical_derivative_jacobian()
     Bdefines_h.register_BHaH_defines(
         "time_window_manager_numerical_spatial_hermite_wrapper",
         _RECONSTRUCT_METRIC.replace("@INVERSE_JACOBIAN@", inverse_jacobian),
@@ -409,17 +401,10 @@ def register_CFunction_numerical_interpolation_hermite(
             """Evaluate Hermite geometry on a CUDA photon chunk.
 @param[in] commondata Photon integration parameters.
 @param[in] params Numerical grid parameters.
-@param[in] spatial Stored azimuthal planes.
-@param[in] window Retained spacetime slices in device memory.
+@param spatial Stored azimuthal planes.
+@param window Retained spacetime slices in device memory.
 @param[in] d_f_bundle Intermediate photon state.
 @param[in,out] d_status Per-photon interpolation status.
-@param[in,out] diagnostic_by_photon First frozen endpoint queries, if requested.
-@param[out] d_metric_bundle Interpolated Cartesian metric.
-@param[out] d_rhs_geometry_bundle Interpolated metric derivatives or Christoffels.
-@param[in,out] gradient_max Maximum metric derivative over the attempted step.
-@param rk_stage Current RKF45 stage for derivative diagnostics.
-@param chunk_size Number of photons.
-@param bundle_stride Distance between state components.
 """
             + (
                 "@param[in] d_integration_param_bundle Coordinate times at the start of the attempt.\n"
@@ -427,7 +412,15 @@ def register_CFunction_numerical_interpolation_hermite(
                 "@param stage Current stage for coordinate-time evaluation.\n"
                 if normalized_eom
                 else ""
-            ),
+            )
+            + """@param[in,out] diagnostic_by_photon First frozen endpoint queries, if requested.
+@param[out] d_metric_bundle Interpolated Cartesian metric.
+@param[out] d_rhs_geometry_bundle Interpolated metric derivatives or Christoffels.
+@param[in,out] gradient_max Maximum metric derivative over the attempted step.
+@param rk_stage Current RKF45 stage for derivative diagnostics.
+@param chunk_size Number of photons.
+@param bundle_stride Distance between state components.
+""",
             threads_per_block=64,
             subdirectory="interpolation",
         )

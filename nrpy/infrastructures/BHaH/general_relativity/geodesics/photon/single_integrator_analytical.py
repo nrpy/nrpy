@@ -23,6 +23,7 @@ import nrpy.params as par
 from nrpy.infrastructures.BHaH import BHaH_defines_h
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.geodesic_codegen import (
     register_geodesic_escape_radius,
+    rkf45_trial_debug,
 )
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon.handle_terminal_plane_intersection import (
     register_photon_plane_validation,
@@ -66,20 +67,20 @@ def single_integrator_analytical(
     >>> import os
     >>> import tempfile
     >>> from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon import rkf45_finalize_and_control_kernel
-    >>> cache_dir = tempfile.TemporaryDirectory()
-    >>> os.environ["XDG_CACHE_HOME"] = cache_dir.name
-    >>> par.set_parval_from_str("Infrastructure", "BHaH")
-    >>> par.set_parval_from_str("parallelization", "openmp")
-    >>> cfc.CFunction_dict.clear()
-    >>> rkf45_finalize_and_control_kernel.rkf45_finalize_and_control_kernel(
-    ...     normalized_eom=True, enable_rkf45_trial_debug=True
-    ... )
-    >>> single_integrator_analytical(
-    ...     "BrillLindquist_InitialData_Static_Cartesian",
-    ...     "photon",
-    ...     normalized_eom=True,
-    ...     enable_rkf45_trial_debug=True,
-    ... )
+    >>> from unittest.mock import patch
+    >>> with tempfile.TemporaryDirectory() as cache_dir, patch.dict(os.environ, {"XDG_CACHE_HOME": cache_dir}):
+    ...     par.set_parval_from_str("Infrastructure", "BHaH")
+    ...     par.set_parval_from_str("parallelization", "openmp")
+    ...     cfc.CFunction_dict.clear()
+    ...     rkf45_finalize_and_control_kernel.rkf45_finalize_and_control_kernel(
+    ...         normalized_eom=True, enable_rkf45_trial_debug=True
+    ...     )
+    ...     single_integrator_analytical(
+    ...         "BrillLindquist_InitialData_Static_Cartesian",
+    ...         "photon",
+    ...         normalized_eom=True,
+    ...         enable_rkf45_trial_debug=True,
+    ...     )
     >>> generated = cfc.CFunction_dict["single_integrator_analytical"].full_function
     >>> ("rkf45_trials.txt" in generated and "rkf45_stages.txt" in generated and
     ...  "# lambda t x y z u Pi_1 Pi_2 Pi_3 L_normal" in generated)
@@ -94,7 +95,6 @@ def single_integrator_analytical(
     >>> assert source.rfind("log_energy_measure>commondata.evolution_measure_max", 0, limit_check) != -1
     >>> assert source.rfind("*status==FAILURE_RKF45_REJECTION_LIMIT", 0, limit_check) != -1
     >>> assert "*status=FAILURE_RKF45_MIN_STEP_LIMIT;" in source[limit_check:]
-    >>> cache_dir.cleanup()
     """
     register_photon_batch_structs()
     register_photon_plane_validation()
@@ -272,38 +272,9 @@ static void evaluate_normalized_photon_geometry(
         );"""
 
     if enable_rkf45_trial_debug:
-        trial_component_names = (
-            r"""
-    "lambda",
-    "x",
-    "y",
-    "z",
-    "u",
-    "Pi_1",
-    "Pi_2",
-    "Pi_3",
-    "L_normal"
-"""
-            if normalized_eom
-            else r"""
-    "t",
-    "x",
-    "y",
-    "z",
-    "p^0",
-    "p^1",
-    "p^2",
-    "p^3",
-    "L_normal"
-"""
+        trial_debug_declarations, trial_debug_open, trial_debug_record = (
+            rkf45_trial_debug(normalized_eom)
         )
-        trial_debug_declarations = r"""
-    FILE *trial_debug_file = NULL;
-    rkf45_trial_diagnostic_t trial_debug;
-    const char *trial_component_names[] = {
-{trial_component_names}
-    };
-""".replace("{trial_component_names}", trial_component_names)
         stage_debug_declarations = "    FILE *stage_debug_file = NULL;"
         stage_debug_header = (
             """# accepted_step trial_number retry_number stage h_trial t_start stage_time lambda x y z r_stage stage_norm_error u Pi_1 Pi_1_derivative
@@ -316,21 +287,6 @@ static void evaluate_normalized_photon_geometry(
             stage_debug_header.rstrip("\n").replace("\\", "\\\\").replace('"', '\\"')
             + "\\n"
         )
-        trial_debug_open = r"""
-    trial_debug_file = fopen("rkf45_trials.txt", "w");
-    if (trial_debug_file == NULL) {
-      fprintf(stderr, "ERROR: could not open rkf45_trials.txt for writing.\n");
-      exit_status = EXIT_FAILURE;
-      goto cleanup;
-    } // END IF: RKF45 trial diagnostics unavailable
-    fprintf(
-      trial_debug_file,
-      "# accepted_step trial_number retry_number_before retry_number_after "
-      "status_name status_value t_start h_trial h_error_controller h_proposed "
-      "err_norm limiting_component limiting_component_name "
-      "limiting_delta_5_minus_4 limiting_error_absolute limiting_scale "
-      "limiting_error_normalized trial_result x_start y_start z_start r_start\n");
-"""
         stage_debug_open = rf"""
     stage_debug_file = fopen("rkf45_stages.txt", "w");
     if (stage_debug_file == NULL) {{
@@ -395,54 +351,6 @@ static void evaluate_normalized_photon_geometry(
         trial_debug_call_argument = "&trial_debug,\n        "
         trial_debug_attempt_declaration = "    long int rkf45_attempts = 0;\n"
         trial_debug_attempt_increment = "      rkf45_attempts++;\n"
-        trial_debug_record = r"""
-      const int trial_status_value = (int)*status;
-      const char *trial_status_name =
-        (trial_status_value >= 0 && (size_t)trial_status_value < sizeof(status_names) / sizeof(*status_names))
-          ? status_names[trial_status_value]
-          : "UNKNOWN_STATUS";
-      const int trial_component_value = trial_debug.limiting_component;
-      const char *trial_component_name =
-        (trial_component_value >= 0 && trial_component_value < 9)
-          ? trial_component_names[trial_component_value]
-          : "UNKNOWN_COMPONENT";
-      const int retry_number_after = *rejection_retries;
-      const char *trial_result = "FAILED_OTHER";
-      if (*status == ACTIVE) {
-        trial_result = "ACCEPTED";
-      } else if (*status == REJECTED) {
-        trial_result = "REJECTED";
-      } else if (*status == FAILURE_RKF45_REJECTION_LIMIT) {
-        trial_result = "FAILED_REJECTION_LIMIT";
-      } // END ELSE IF: classify RKF45 trial result
-      fprintf(
-        trial_debug_file,
-        "%ld %ld %d %d %s %d %.17g %.17g %.17g %.17g %.17g %d %s "
-        "%.17g %.17g %.17g %.17g %s %.17g %.17g %.17g %.17g\n",
-        accepted_step_before_trial,
-        trial_number,
-        retry_number_before,
-        retry_number_after,
-        trial_status_name,
-        trial_status_value,
-        t_start,
-        h_trial,
-        trial_debug.h_error_controller,
-        *h,
-        trial_debug.err_norm,
-        trial_component_value,
-        trial_component_name,
-        trial_debug.limiting_delta_5_minus_4,
-        trial_debug.limiting_error_absolute,
-        trial_debug.limiting_scale,
-        trial_debug.limiting_error_normalized,
-        trial_result,
-        x_start,
-        y_start,
-        z_start,
-        r_start);
-      fflush(trial_debug_file);
-"""
         trial_debug_cleanup = r"""
     if (trial_debug_file != NULL)
       fclose(trial_debug_file);

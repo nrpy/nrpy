@@ -822,7 +822,7 @@ def register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
       const double cosh_ratio{i} = scaled_exp * (1.0 + exp(-2.0 * abs_x_scaled));
 {nr_codegen_output}
     }} // END BLOCK: coordinate map and derivative
-    if (isnan(f_of_xx{i}) || !isfinite(target{i}))
+    if (isnan(f_of_xx{i}))
       break;
     if (fabs(f_of_xx{i}) <= relative_tolerance * fabs(target{i})) {{
       tolerance_has_been_met = 1;
@@ -849,8 +849,6 @@ def register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
           xx{i}_hi += expansion_step;
           xx{i} = xx{i}_hi;
         }} // END ELSE: extend upper endpoint
-        if (!isfinite(xx{i}))
-          break;
         --iter;
         continue;
       }} // END IF: extend monotone bracket
@@ -936,18 +934,6 @@ def register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid(
       Cart_to_i0i1i2[1] = (int)( ( xx[1] - params->xxmin1 ) / params->dxx1 + (REAL)grid_ghost_zones );
       Cart_to_i0i1i2[2] = (int)( ( xx[2] - params->xxmin2 ) / params->dxx2 + (REAL)grid_ghost_zones );
 """.replace("grid_ghost_zones", ghost_zone_count))
-    if rfm_obj.requires_NewtonRaphson_for_Cart_to_xx:
-        core_body_list[-1] = """
-      if (Cart_to_i0i1i2 == NULL)
-        return;
-      for (int dirn = 0; dirn < 3; ++dirn) {
-        const REAL bounds[3] = {params->xxmin0, params->xxmin1, params->xxmin2};
-        const REAL spacing[3] = {params->dxx0, params->dxx1, params->dxx2};
-        const double index = ((double)xx[dirn] - bounds[dirn]) / spacing[dirn] + grid_ghost_zones;
-        // Saturate before converting an out-of-domain index to int.
-        Cart_to_i0i1i2[dirn] = index <= INT_MIN ? INT_MIN : index >= INT_MAX ? INT_MAX : (int)index;
-      } // END LOOP: nearest grid indices
-""".replace("grid_ghost_zones", ghost_zone_count)
     core_body = "".join(core_body_list)
 
     # Step 3: Assemble the full C function body.
@@ -990,7 +976,7 @@ if(params->grid_rotates) {
     if gridding_approach == "multipatch" or is_inverse_fisheye:
         includes.append("BHaH_function_prototypes.h")
     if rfm_obj.requires_NewtonRaphson_for_Cart_to_xx:
-        includes.extend(["<float.h>", "<limits.h>"])
+        includes.append("<float.h>")
     cfc.register_CFunction(
         includes=includes,
         desc=desc,

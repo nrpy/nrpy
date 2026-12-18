@@ -10,7 +10,9 @@ from typing import Dict, List, Tuple
 import sympy as sp
 
 import nrpy.params as par
+from nrpy.c_codegen import c_codegen
 from nrpy.equations.general_relativity.geodesics.geodesics import GeodesicEquations
+from nrpy.reference_metric import reference_metric
 
 
 def register_geodesic_escape_radius() -> None:
@@ -50,6 +52,152 @@ def numerical_photon_equations(
         else GeodesicEquations.normalization_constraint()
     )
     return coordinate_symbols, geodesic_rhs, normalization_constraint_expr
+
+
+def cylindrical_derivative_jacobian() -> str:
+    """
+    Transform native derivatives to Cartesian derivatives on SinhCylindricalv2n2.
+
+    The interpolators supply (d/dphi)/xx0. Cancel xx0 analytically in the
+    angular row so all entries have finite limits on the symmetry axis.
+
+    :return: C assignments for the scaled inverse Jacobian.
+    """
+    rfm = reference_metric["SinhCylindricalv2n2"]
+    u, phi, v = rfm.xx
+    rho = rfm.xx_to_Cart[0].subs(phi, 0)
+    drho = sp.diff(rho, u)
+    dz = sp.diff(rfm.xx_to_Cart[2], v)
+    rho_over_u = sp.Add(*(term / u for term in sp.Add.make_args(rho)))
+    expressions = [
+        sp.cos(phi) / drho,
+        sp.sin(phi) / drho,
+        sp.S.Zero,
+        -sp.sin(phi) / rho_over_u,
+        sp.cos(phi) / rho_over_u,
+        sp.S.Zero,
+        sp.S.Zero,
+        sp.S.Zero,
+        1 / dz,
+    ]
+    substitutions = {
+        symbol: sp.Symbol(f"params->{symbol}")
+        for expression in expressions
+        for symbol in expression.free_symbols
+        if symbol not in (u, phi, v)
+    }
+    return c_codegen(
+        [expression.xreplace(substitutions) for expression in expressions],
+        [f"inverse_jacobian[{i}][{j}]" for i in range(3) for j in range(3)],
+        include_braces=False,
+        verbose=False,
+    ).rstrip()
+
+
+def rkf45_trial_debug(
+    normalized_eom: bool,
+    extra_columns: str = "",
+    extra_format: str = "",
+    extra_arguments: str = "",
+) -> Tuple[str, str, str]:
+    """
+    Generate the common single-photon RKF45 trial log.
+
+    :param normalized_eom: Select the coordinate-time state component names.
+    :param extra_columns: Additional numerical interpolation column names.
+    :param extra_format: Corresponding fprintf format fields.
+    :param extra_arguments: Corresponding fprintf arguments including their leading comma.
+    :return: Trial declarations, file initialization, and one trial record.
+    """
+    components = (
+        ("lambda", "x", "y", "z", "u", "Pi_1", "Pi_2", "Pi_3", "L_normal")
+        if normalized_eom
+        else ("t", "x", "y", "z", "p^0", "p^1", "p^2", "p^3", "L_normal")
+    )
+    names = ", ".join(f'"{name}"' for name in components)
+    declarations = f"""
+    FILE *trial_debug_file = NULL;
+    rkf45_trial_diagnostic_t trial_debug;
+    const char *trial_component_names[] = {{{names}}};
+"""
+    open_file = r"""
+    trial_debug_file = fopen("rkf45_trials.txt", "w");
+    if (trial_debug_file == NULL) {
+      fprintf(stderr, "ERROR: could not open rkf45_trials.txt for writing.\n");
+      exit_status = EXIT_FAILURE;
+      goto cleanup;
+    } // END IF: RKF45 trial diagnostics unavailable
+    fprintf(
+      trial_debug_file,
+      "# accepted_step trial_number retry_number_before retry_number_after "
+      "status_name status_value t_start h_trial h_error_controller h_proposed "
+      "err_norm limiting_component limiting_component_name "
+      "limiting_delta_5_minus_4 limiting_error_absolute limiting_scale "
+      "limiting_error_normalized trial_result x_start y_start z_start r_start@EXTRA_COLUMNS@\n");
+""".replace("@EXTRA_COLUMNS@", extra_columns)
+    interpolation_failures = (
+        r"""
+    } else if (*status == FAILURE_SPATIAL_INTERPOLATION) {
+      trial_result = "FAILED_SPATIAL_INTERPOLATION";
+    } else if (*status == FAILURE_TEMPORAL_INTERPOLATION) {
+      trial_result = "FAILED_TEMPORAL_INTERPOLATION";
+"""
+        if extra_columns
+        else ""
+    )
+    record = (
+        r"""
+      const int trial_status_value = (int)*status;
+      const char *trial_status_name =
+        (trial_status_value >= 0 && (size_t)trial_status_value < sizeof(status_names) / sizeof(*status_names))
+          ? status_names[trial_status_value]
+          : "UNKNOWN_STATUS";
+      const int trial_component_value = trial_debug.limiting_component;
+      const char *trial_component_name =
+        (trial_component_value >= 0 && trial_component_value < 9)
+          ? trial_component_names[trial_component_value]
+          : "UNKNOWN_COMPONENT";
+      const int retry_number_after = *rejection_retries;
+      const char *trial_result = "FAILED_OTHER";
+      if (*status == ACTIVE) {
+        trial_result = "ACCEPTED";
+      } else if (*status == REJECTED) {
+        trial_result = "REJECTED";
+      } else if (*status == FAILURE_RKF45_REJECTION_LIMIT) {
+        trial_result = "FAILED_REJECTION_LIMIT";
+@EXTRA_STATUS@      } // END ELSE IF: classify RKF45 trial result
+      fprintf(
+        trial_debug_file,
+        "%ld %ld %d %d %s %d %.17g %.17g %.17g %.17g %.17g %d %s "
+        "%.17g %.17g %.17g %.17g %s %.17g %.17g %.17g %.17g@EXTRA_FORMAT@\n",
+        accepted_step_before_trial,
+        trial_number,
+        retry_number_before,
+        retry_number_after,
+        trial_status_name,
+        trial_status_value,
+        t_start,
+        h_trial,
+        trial_debug.h_error_controller,
+        *h,
+        trial_debug.err_norm,
+        trial_component_value,
+        trial_component_name,
+        trial_debug.limiting_delta_5_minus_4,
+        trial_debug.limiting_error_absolute,
+        trial_debug.limiting_scale,
+        trial_debug.limiting_error_normalized,
+        trial_result,
+        x_start,
+        y_start,
+        z_start,
+        r_start@EXTRA_ARGUMENTS@);
+      fflush(trial_debug_file);
+""".replace("@EXTRA_STATUS@", interpolation_failures)
+        .replace("@EXTRA_FORMAT@", extra_format)
+        .replace("@EXTRA_ARGUMENTS@", extra_arguments)
+    )
+    return declarations, open_file, record
 
 
 def geodesic_openmp_defines(hybrid_cuda: bool = False) -> Dict[str, str]:

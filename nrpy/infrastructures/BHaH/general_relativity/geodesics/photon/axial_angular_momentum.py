@@ -130,7 +130,7 @@ def axial_angular_momentum(normalized_eom: bool = False) -> None:
     #define IDX_STATE(component, ray_id) ((component) * bundle_stride + (ray_id))
     #define IDX_METRIC(component, ray_id) ((component) * bundle_stride + (ray_id))
 
-    #pragma omp parallel for
+    #pragma omp parallel for if(current_chunk_size > 1)
     for (long int c = 0; c < current_chunk_size; ++c) {{
 {preamble}
 

@@ -159,10 +159,7 @@ def register_CFunction_temporal_lagrange_interpolation(
         )
     copy_files(
         package="nrpy.infrastructures.BHaH.interpolation",
-        filenames_list=[
-            "interpolation_lagrange_uniform.h",
-            "interpolation_lagrange_uniform_scalar.h",
-        ],
+        filenames_list=["interpolation_lagrange_uniform.h"],
         project_dir=project_dir,
         subdirectory="interpolation",
     )
@@ -337,8 +334,8 @@ half-width is outside the supported range.
       } // END LOOP: for s over trusted spatial-derivative
       rhs_geometry_out[derivative_slot] =
           sum_lagrange_x0_simd(interp_order, component_series, coeff_t);
-    } // END LOOP: for derivative_direction over Cartesian spatial
-  } // END LOOP: for metric_comp over serialized metric
+    } // END LOOP: Cartesian spatial derivatives
+  } // END LOOP: stored metric components
 """
     else:
         basis_evaluation = r"""
@@ -388,7 +385,7 @@ half-width is outside the supported range.
               s * TEMPORAL_LAGRANGE_INTERP_GEOMETRY_COMPONENT_COUNT + comp];
     rhs_geometry_out[comp] =
         sum_lagrange_x0_simd(interp_order, component_series, coeff_t);
-  } // END LOOP: for comp over stored secondary
+  } // END LOOP: stored geometry components
 """
 
     common_basis_body = r"""

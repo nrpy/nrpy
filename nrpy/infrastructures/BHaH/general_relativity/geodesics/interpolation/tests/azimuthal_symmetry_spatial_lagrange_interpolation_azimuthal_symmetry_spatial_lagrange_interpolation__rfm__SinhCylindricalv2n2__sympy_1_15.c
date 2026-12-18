@@ -4,6 +4,7 @@
 #include "interpolation/interpolation_lagrange_uniform.h"
 #include <math.h>
 #include <stdint.h>
+#include <string.h>
 
 /**
  * Map one full-payload storage-grid index triplet to the serialized point order.
@@ -33,9 +34,7 @@ int azimuthal_symmetry_spatial_lagrange_point_index_from_full_payload_indices(co
 /**
  * Evaluate the inverse reference-metric coordinate Jacobian at one native point.
  *
- * The generated entries satisfy
- * `inverse_jacobian[native_direction][cartesian_direction] =
- * d xx^native_direction / d xCart^cartesian_direction`.
+ * The angular row includes xx0 to cancel the 1/rho coordinate singularity.
  *
  * @param[in] params Generated BHaH parameter struct.
  * @param[in] xx Native target coordinates.
@@ -48,46 +47,37 @@ static void azimuthal_symmetry_spatial_lagrange_inverse_jacobian(const params_st
   const REAL xx2 = xx[2];
   const REAL tmp0 = cos(xx1);
   const REAL tmp1 = (1.0 / (params->SINHWRHO));
-  const REAL tmp7 = params->AMPLRHO - params->rho_slope;
+  const REAL tmp8 = sin(xx1);
   const REAL tmp10 = (1.0 / (params->SINHWZ));
-  const REAL tmp16 = sin(xx1);
-  const REAL tmp6 = (1.0 / (exp(tmp1) - exp(-tmp1)));
+  const REAL tmp5 = (params->AMPLRHO - params->rho_slope) / (exp(tmp1) - exp(-tmp1));
   const REAL tmp14 = (params->AMPLZ - params->z_slope) / (exp(tmp10) - exp(-tmp10));
   const REAL tmp3 = exp(-tmp1 * xx0);
   const REAL tmp4 = exp(tmp1 * xx0);
-  const REAL tmp8 = tmp6 * tmp7 * ((xx0) * (xx0));
   const REAL tmp12 = exp(-tmp10 * xx2);
   const REAL tmp13 = exp(tmp10 * xx2);
-  const REAL tmp5 = tmp4 - tmp3;
-  const REAL tmp15 = params->z_slope + tmp14 * ((xx2) * (xx2)) * (tmp10 * tmp12 + tmp10 * tmp13) + 2 * tmp14 * xx2 * (tmp13 - tmp12);
-  const REAL tmp9 = params->rho_slope * xx0 + tmp5 * tmp8;
-  const REAL tmp17 = params->rho_slope + 2 * tmp5 * tmp6 * tmp7 * xx0 + tmp8 * (tmp1 * tmp3 + tmp1 * tmp4);
-  const REAL tmp19 = ((tmp16) * (tmp16)) * tmp17 * tmp9;
-  const REAL tmp20 = ((tmp0) * (tmp0)) * tmp17 * tmp9;
-  const REAL tmp21 = (1.0 / (tmp15 * tmp19 + tmp15 * tmp20));
-  const REAL tmp23 = tmp15 * tmp21 * tmp9;
-  const REAL tmp24 = tmp15 * tmp17 * tmp21;
-  inverse_jacobian[0][0] = tmp0 * tmp23;
-  inverse_jacobian[0][1] = tmp16 * tmp23;
+  const REAL tmp6 = tmp5 * xx0 * (tmp4 - tmp3);
+  const REAL tmp7 = (1.0 / (params->rho_slope + tmp5 * ((xx0) * (xx0)) * (tmp1 * tmp3 + tmp1 * tmp4) + 2 * tmp6));
+  const REAL tmp9 = (1.0 / (params->rho_slope + tmp6));
+  inverse_jacobian[0][0] = tmp0 * tmp7;
+  inverse_jacobian[0][1] = tmp7 * tmp8;
   inverse_jacobian[0][2] = 0;
-  inverse_jacobian[1][0] = -tmp16 * tmp24;
-  inverse_jacobian[1][1] = tmp0 * tmp24;
+  inverse_jacobian[1][0] = -tmp8 * tmp9;
+  inverse_jacobian[1][1] = tmp0 * tmp9;
   inverse_jacobian[1][2] = 0;
   inverse_jacobian[2][0] = 0;
   inverse_jacobian[2][1] = 0;
-  inverse_jacobian[2][2] = tmp21 * (tmp19 + tmp20);
+  inverse_jacobian[2][2] = (1.0 / (params->z_slope + tmp14 * ((xx2) * (xx2)) * (tmp10 * tmp12 + tmp10 * tmp13) + 2 * tmp14 * xx2 * (tmp13 - tmp12)));
 } // END FUNCTION: azimuthal_symmetry_spatial_lagrange_inverse_jacobian
 
 /**
  * Accumulate metric values and two native derivatives from one payload record.
  *
- * The record begins with the ten Cartesian-basis metric components after its
- * three Cartesian coordinate values have been skipped by the caller.
+ * The radial powers have been removed from the Cartesian metric components.
  *
  * @param value_weight Two-dimensional Lagrange value weight.
  * @param interp_0_derivative_weight Derivative weight in the first native interpolation direction.
  * @param interp_1_derivative_weight Derivative weight in the second native interpolation direction.
- * @param[in] tensor_record Serialized payload record beginning at the metric fields.
+ * @param[in] tensor_record Factored metric and optional time derivatives.
  * @param[in,out] g4dd_ref Interpolated metric on the selected stored phi plane.
  * @param[in,out] g4dd_interp_0_ref First native interpolation-direction derivative.
  * @param[in,out] g4dd_interp_1_ref Second native interpolation-direction derivative.
@@ -110,20 +100,19 @@ static void azimuthal_symmetry_spatial_lagrange_accumulate_metric_record_direct(
 /**
  * Rotate the metric and native metric derivatives about the z axis.
  *
- * The two differentiated Lagrange reconstructions rotate as ordinary metric
- * tensors. The native phi derivative is generated analytically by
- * differentiating the same z-axis rotation used for the metric values. No
- * interpolation in phi is performed.
+ * The radial and vertical derivatives rotate as ordinary tensors. The angular
+ * row stores the derivative of the rotation divided by xx0.
  *
  * @param delta_phi Active rotation angle from stored plane to target azimuth.
  * @param[in] g4dd_ref Metric components on the selected stored phi plane.
+ * @param[in] angular Rotation-dependent metric terms divided by xx0.
  * @param[in] g4dd_interp_0_ref First interpolated native derivative on that plane.
  * @param[in] g4dd_interp_1_ref Second interpolated native derivative on that plane.
  * @param[out] g4dd_rot Metric components at the target azimuth.
  * @param[out] g4dd_native_derivatives_rot Native derivatives at the target azimuth.
  */
 static void azimuthal_symmetry_spatial_lagrange_rotate_metric_and_derivatives_about_z(
-    const REAL delta_phi, const REAL g4dd_ref[AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_RT_G4_COMPONENT_COUNT],
+    const REAL delta_phi, const REAL g4dd_ref[AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_RT_G4_COMPONENT_COUNT], const REAL angular[10],
     const REAL g4dd_interp_0_ref[AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_RT_G4_COMPONENT_COUNT],
     const REAL g4dd_interp_1_ref[AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_RT_G4_COMPONENT_COUNT],
     REAL g4dd_rot[AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_RT_G4_COMPONENT_COUNT],
@@ -160,18 +149,18 @@ static void azimuthal_symmetry_spatial_lagrange_rotate_metric_and_derivatives_ab
   g4dd_native_derivatives_rot[0][8] = cos_delta * g4dd_interp_0_ref[8] + g4dd_interp_0_ref[6] * sin_delta;
   g4dd_native_derivatives_rot[0][9] = g4dd_interp_0_ref[9];
   g4dd_native_derivatives_rot[1][0] = 0;
-  g4dd_native_derivatives_rot[1][1] = -cos_delta * g4dd_ref[2] - g4dd_ref[1] * sin_delta;
-  g4dd_native_derivatives_rot[1][2] = cos_delta * g4dd_ref[1] - g4dd_ref[2] * sin_delta;
+  g4dd_native_derivatives_rot[1][1] = -cos_delta * angular[2] - angular[1] * sin_delta;
+  g4dd_native_derivatives_rot[1][2] = cos_delta * angular[1] - angular[2] * sin_delta;
   g4dd_native_derivatives_rot[1][3] = 0;
-  g4dd_native_derivatives_rot[1][4] = -2 * ((cos_delta) * (cos_delta)) * g4dd_ref[5] - 2 * cos_delta * g4dd_ref[4] * sin_delta +
-                                      2 * cos_delta * g4dd_ref[7] * sin_delta + 2 * g4dd_ref[5] * ((sin_delta) * (sin_delta));
-  g4dd_native_derivatives_rot[1][5] = ((cos_delta) * (cos_delta)) * g4dd_ref[4] - ((cos_delta) * (cos_delta)) * g4dd_ref[7] -
-                                      4 * cos_delta * g4dd_ref[5] * sin_delta - g4dd_ref[4] * ((sin_delta) * (sin_delta)) +
-                                      g4dd_ref[7] * ((sin_delta) * (sin_delta));
-  g4dd_native_derivatives_rot[1][6] = -cos_delta * g4dd_ref[8] - g4dd_ref[6] * sin_delta;
-  g4dd_native_derivatives_rot[1][7] = 2 * ((cos_delta) * (cos_delta)) * g4dd_ref[5] + 2 * cos_delta * g4dd_ref[4] * sin_delta -
-                                      2 * cos_delta * g4dd_ref[7] * sin_delta - 2 * g4dd_ref[5] * ((sin_delta) * (sin_delta));
-  g4dd_native_derivatives_rot[1][8] = cos_delta * g4dd_ref[6] - g4dd_ref[8] * sin_delta;
+  g4dd_native_derivatives_rot[1][4] = -2 * ((cos_delta) * (cos_delta)) * angular[5] - 2 * cos_delta * angular[4] * sin_delta +
+                                      2 * cos_delta * angular[7] * sin_delta + 2 * angular[5] * ((sin_delta) * (sin_delta));
+  g4dd_native_derivatives_rot[1][5] = ((cos_delta) * (cos_delta)) * angular[4] - ((cos_delta) * (cos_delta)) * angular[7] -
+                                      4 * cos_delta * angular[5] * sin_delta - angular[4] * ((sin_delta) * (sin_delta)) +
+                                      angular[7] * ((sin_delta) * (sin_delta));
+  g4dd_native_derivatives_rot[1][6] = -cos_delta * angular[8] - angular[6] * sin_delta;
+  g4dd_native_derivatives_rot[1][7] = 2 * ((cos_delta) * (cos_delta)) * angular[5] + 2 * cos_delta * angular[4] * sin_delta -
+                                      2 * cos_delta * angular[7] * sin_delta - 2 * angular[5] * ((sin_delta) * (sin_delta));
+  g4dd_native_derivatives_rot[1][8] = cos_delta * angular[6] - angular[8] * sin_delta;
   g4dd_native_derivatives_rot[1][9] = 0;
   g4dd_native_derivatives_rot[2][0] = g4dd_interp_1_ref[0];
   g4dd_native_derivatives_rot[2][1] = cos_delta * g4dd_interp_1_ref[1] - g4dd_interp_1_ref[2] * sin_delta;
@@ -311,8 +300,7 @@ static int spatial_lagrange_masked_weights(const int count, const REAL target0, 
  * Axisymmetry is handled without phi interpolation. The interpolated Cartesian
  * quantities are rotated from one stored reference-phi plane to the target
  * azimuth. The metric derivative index is transformed to Cartesian with the
- * inverse Jacobian generated from
- * `reference_metric[CoordSystem].Jac_dUrfm_dDCartUD` for the two metric methods.
+ * scaled inverse Jacobian generated from the cylindrical reference metric.
  * The Christoffel rotation uses the constant Cartesian z-axis transformation.
  *
  * The neutral `rhs_geometry_out` buffer contains forty values per slice. Its
@@ -355,10 +343,6 @@ int azimuthal_symmetry_spatial_lagrange_interpolation__rfm__SinhCylindricalv2n2(
   const REAL target_interp_0 = xx_target[0];
   const REAL target_interp_1 = xx_target[2];
   REAL target_phi = xx_target[1];
-  const REAL x_local = x - params->Cart_originx, y_local = y - params->Cart_originy;
-  const REAL rho_sq = x_local * x_local + y_local * y_local;
-  const REAL origin_epsilon = 1.0e-14;
-  const REAL axis_rho_epsilon = 1.0e-14;
   const int n_interp_ghosts = commondata->numerical_spacetime_spatial_interp_half_width;
   const long int interp_order_long = 2L * (long int)n_interp_ghosts + 1L;
   const REAL phi0 = (REAL)context->stored_phi_samples[0];
@@ -374,10 +358,6 @@ int azimuthal_symmetry_spatial_lagrange_interpolation__rfm__SinhCylindricalv2n2(
       target_phi > (REAL)(AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_INTERP_PI + 1.0e-12))
     return AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_INTERP_INVALID_TARGET;
 
-  // The azimuthal rotation and inverse cylindrical/spherical Jacobians are
-  // singular on the symmetry axis, so retain the existing axis rejection.
-  if (target_interp_0 <= origin_epsilon || rho_sq <= axis_rho_epsilon * axis_rho_epsilon)
-    return AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_INTERP_INVALID_TARGET;
   while (phi_delta <= (REAL)(-AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_INTERP_PI))
     phi_delta += (REAL)(2.0 * AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_INTERP_PI);
   while (phi_delta > (REAL)AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_INTERP_PI)
@@ -488,13 +468,19 @@ int azimuthal_symmetry_spatial_lagrange_interpolation__rfm__SinhCylindricalv2n2(
         const REAL interp_0_derivative_weight = rho_weights[v][u];
         const REAL interp_1_derivative_weight = z_weights[v][u];
 
+        double sample[10];
+        memcpy(sample, tensor_record, sizeof(sample));
+        factor_axisymmetric_sample(src_interp_0_stencil[u], sample);
+
         azimuthal_symmetry_spatial_lagrange_accumulate_metric_record_direct(value_weight, interp_0_derivative_weight, interp_1_derivative_weight,
-                                                                            tensor_record, g4dd_ref, g4dd_interp_0_ref, g4dd_interp_1_ref);
+                                                                            sample, g4dd_ref, g4dd_interp_0_ref, g4dd_interp_1_ref);
       } // END LOOP: for u over first interpolation-dimension
     } // END LOOP: for v over second interpolation-dimension
 
-    azimuthal_symmetry_spatial_lagrange_rotate_metric_and_derivatives_about_z(target_phi - phi_ref, g4dd_ref, g4dd_interp_0_ref, g4dd_interp_1_ref,
-                                                                              g4dd_rot, g4dd_native_derivatives_rot);
+    REAL angular[10];
+    restore_axisymmetric_sample(target_interp_0, g4dd_ref, g4dd_interp_0_ref, g4dd_interp_1_ref, NULL, angular);
+    azimuthal_symmetry_spatial_lagrange_rotate_metric_and_derivatives_about_z(target_phi - phi_ref, g4dd_ref, angular, g4dd_interp_0_ref,
+                                                                              g4dd_interp_1_ref, g4dd_rot, g4dd_native_derivatives_rot);
 
     REAL *restrict g4dd_slice_out = &g4dd_out[which_slice * AZIMUTHAL_SYMMETRY_SPATIAL_LAGRANGE_RT_G4_COMPONENT_COUNT];
     REAL *restrict metric_derivative_slice_out =

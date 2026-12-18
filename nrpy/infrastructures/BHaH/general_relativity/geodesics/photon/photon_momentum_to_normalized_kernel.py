@@ -114,7 +114,7 @@ def photon_momentum_to_normalized_kernel(
     // OPENMP LOOP ARCHITECTURE
     //==========================================
     // Distribute photon rays across available CPU threads for parallel evaluation.
-    #pragma omp parallel for
+    #pragma omp parallel for if(chunk_size > 1)
     for(int i = 0; i < chunk_size; i++) {
     """
     loop_postamble = "    } // END LOOP: for i over chunk_size rays"

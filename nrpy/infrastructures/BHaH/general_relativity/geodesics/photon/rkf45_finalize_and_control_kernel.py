@@ -116,9 +116,9 @@ def rkf45_finalize_and_control_kernel(
     ...         _ = os.environ.pop("XDG_CACHE_HOME", None)
     ...     else:
     ...         _ = os.environ.__setitem__("XDG_CACHE_HOME", old_cache_home)
-    >>> "rkf45_checked_floor_to_long" in generated
+    >>> "double slot_idx = 0.0;" in generated and "*out = floor(value);" in generated
     True
-    >>> "rkf45_checked_floor_to_long(slot_position, &slot_idx)" in generated
+    >>> "rkf45_slot_floor(slot_position, &slot_idx)" in generated
     True
     >>> "const bool error_is_zero = (err_norm == 0.0);" in generated
     True
@@ -136,7 +136,7 @@ def rkf45_finalize_and_control_kernel(
     ...         _ = os.environ.pop("XDG_CACHE_HOME", None)
     ...     else:
     ...         _ = os.environ.__setitem__("XDG_CACHE_HOME", old_cache_home)
-    >>> "rkf45_checked_floor_to_long" not in generated
+    >>> "rkf45_slot_floor" not in generated
     True
     >>> "FAILURE_SPATIAL_INTERPOLATION" in generated
     True
@@ -170,9 +170,8 @@ def rkf45_finalize_and_control_kernel(
     True
     >>> "const double allowed_delta_t" in generated
     True
-    >>> import re
     >>> accepted_step = generated.split("ACCEPTED STEP MEMORY COMMIT", 1)[1].split("REJECTED STEP HANDLING", 1)[0]
-    >>> emitted = re.sub(r"\s+", "", accepted_step)
+    >>> emitted = "".join(accepted_step.split())
     >>> "WriteCUDA(&d_status[i],ACTIVE);" in emitted
     True
     >>> "commondata,h_new,f_5th_cache[4],&next_step_status" in emitted
@@ -664,16 +663,17 @@ def rkf45_finalize_and_control_kernel(
 
     prefunc = (
         r"""
-static inline int rkf45_checked_floor_to_long(
+static inline int rkf45_slot_floor(
     const double value,
-    long int *out) {
+    double *out) {
   if (out == NULL || !isfinite(value) ||
       value < (double)LONG_MIN || value > (double)LONG_MAX) {
     return 1;
   } // END IF: floor() source invalid
-  *out = (long int)floor(value);
+  // Only the floating-point slot boundary is needed. LONG_MAX can round up in binary64.
+  *out = floor(value);
   return 0;
-} // END FUNCTION: rkf45_checked_floor_to_long
+} // END FUNCTION: rkf45_slot_floor
 """
         if enable_numerical_time_window_step_cap
         else ""
@@ -690,16 +690,16 @@ static inline int rkf45_checked_floor_to_long(
             const double slot_position =
                 (t_accepted - {cd_access}slot_manager_t_min) /
                 {cd_access}slot_manager_delta_t;
-            long int slot_idx = 0L;
+            double slot_idx = 0.0;
 
-            if (rkf45_checked_floor_to_long(slot_position, &slot_idx) != 0) {{
+            if (rkf45_slot_floor(slot_position, &slot_idx) != 0) {{
                 h_new_abs = {cd_access}rkf45_h_min;
                 h_new = h_sign * h_new_abs;
                 next_step_status = FAILURE_GENERIC;
             }} else {{
                 const double slot_lower =
                     {cd_access}slot_manager_t_min +
-                    (double)slot_idx * {cd_access}slot_manager_delta_t;
+                    slot_idx * {cd_access}slot_manager_delta_t;
                 const double delta_to_lower_slot_edge =
                     fmax(0.0, t_accepted - slot_lower);
                 const double allowed_delta_t =
@@ -708,7 +708,7 @@ static inline int rkf45_checked_floor_to_long(
                 if (allowed_delta_t > 0.0 && h_new_abs > allowed_delta_t) {{
                     h_new_abs = allowed_delta_t;
                     h_new = h_sign * h_new_abs;
-                }} // END IF: next coordinate-time step exceeded mapped-window
+                }} // END IF: step exceeds mapped time window
             }} // END ELSE: slot position representable
         }} // END BLOCK: normalized accepted-step time-window cap
 """
@@ -737,15 +737,15 @@ static inline int rkf45_checked_floor_to_long(
             const double slot_position =
                 (t_accepted - {cd_access}slot_manager_t_min) /
                 {cd_access}slot_manager_delta_t;
-            long int slot_idx = 0L;
+            double slot_idx = 0.0;
 
-            if (rkf45_checked_floor_to_long(slot_position, &slot_idx) != 0) {{
+            if (rkf45_slot_floor(slot_position, &slot_idx) != 0) {{
                 h_new = {cd_access}rkf45_h_min;
                 next_step_status = FAILURE_GENERIC;
             }} else {{
                 const double slot_lower =
                     {cd_access}slot_manager_t_min +
-                    (double)slot_idx * {cd_access}slot_manager_delta_t;
+                    slot_idx * {cd_access}slot_manager_delta_t;
                 const double delta_to_lower_slot_edge =
                     fmax(0.0, t_accepted - slot_lower);
                 const double allowed_delta_t =
@@ -974,7 +974,7 @@ static inline int rkf45_checked_floor_to_long(
         // ERROR NORMALIZATION & L-INFINITY NORM
         //==========================================
 {error_normalization}
-    }} // END LOOP: for comp over 9 tensor
+    }} // END LOOP: nine photon state components
 
     //==========================================
     // UNIFIED ADAPTIVE CONTROL LOGIC
@@ -995,7 +995,7 @@ static inline int rkf45_checked_floor_to_long(
         {pragma_unroll}
         for (int comp = 0; comp < 9; ++comp) {{
             WriteCUDA(&d_f_persistent[IDX_F(comp, i)], f_5th_cache[comp]); // Commits the cached state component to persistent memory.
-        }} // END LOOP: for comp over 9 tensor
+        }} // END LOOP: nine photon state components
 
         // Advance the affine-parameter or coordinate-time tracker.
 {integration_parameter_update}

@@ -574,7 +574,7 @@ class GeodesicEquations:
             rhs -= sp.Rational(1, 2) * alpha * inverse_metric_derivative_contract
             Pi_rhs[i] = rhs
 
-        # Step 6: Preserve the existing signed normal-observer-distance diagnostic.
+        # Step 7: Preserve the existing signed normal-observer-distance diagnostic.
         path_len_rhs = [alpha]
         return lambda_rhs + pos_rhs + u_rhs + list(Pi_rhs) + path_len_rhs
 

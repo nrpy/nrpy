@@ -28,12 +28,14 @@ def register_azimuthal_symmetry_spatial_hermite_interpolation(
         "time_window_manager_numerical_spatial_hermite",
         r"""
 #define HERMITE_ADM_COMPONENTS 10
+#define HERMITE_PACKED_COMPONENTS (HERMITE_ADM_COMPONENTS + HERMITE_EXTRA_COMPONENTS)
 #define HERMITE_EXTRA_COMPONENTS (TIME_WINDOW_MANAGER_NUMERICAL_RT_POINT_RECORD_REAL_COUNT - 13)
 
 typedef struct {
   NumericalHermiteWeights rho, z;
   uint64_t first_point, z_stride;
   REAL native[3];
+  double u[HERMITE_MAX_AXIS_SAMPLES];
 } NumericalHermiteSpatialStencil;
 
 typedef struct {
@@ -103,9 +105,16 @@ static inline NUMERICAL_GEOMETRY_HD bool spatial_hermite_stencil(
 
   // Use the first stored phi plane for every query, then rotate the tensors
   // to the query's azimuth. The reference plane stays fixed across RKF45 stages.
+#if defined(__CUDA_ARCH__)
+  stencil->z_stride = (uint64_t)params->Nxx_plus_2NGHOSTS0;
+  stencil->first_point = (uint64_t)first_z * stencil->z_stride + (uint64_t)first_rho;
+#else
+  for (int j = 0; j < stencil->rho.count; ++j)
+    stencil->u[j] = params->xxmin0 + (first_rho+j-ghosts+0.5)*params->dxx0;
   stencil->z_stride = (uint64_t)params->Nxx_plus_2NGHOSTS0 * (uint64_t)params->Nxx_plus_2NGHOSTS1;
   stencil->first_point = (uint64_t)first_z * stencil->z_stride +
       (uint64_t)ghosts * (uint64_t)params->Nxx_plus_2NGHOSTS0 + (uint64_t)first_rho;
+#endif
   return true;
 } // END FUNCTION: spatial_hermite_stencil
 
@@ -115,10 +124,11 @@ static inline NUMERICAL_GEOMETRY_HD bool spatial_hermite_stencil(
  * Factor the spatial metric and encode the lapse and shift.
  *
  * @param[in] g Independent covariant metric components.
+ * @param u Native radial coordinate of this cell center.
  * @param[out] adm Log lapse, orthonormal shift, and Cholesky factors.
  * @return Whether all ADM factors are finite.
  */
-static inline NUMERICAL_GEOMETRY_HD bool hermite_encode_adm(const double g[10], double adm[10]) {
+static inline bool hermite_encode_adm(const double g[10], double u, double adm[10]) {
   const double l00 = sqrt(g[4]);
   const double l10 = g[5]/l00, l20 = g[6]/l00;
   const double l11 = sqrt(g[7] - l10*l10);
@@ -127,8 +137,10 @@ static inline NUMERICAL_GEOMETRY_HD bool hermite_encode_adm(const double g[10], 
   const double s0 = g[1]/l00, s1 = (g[2] - l10*s0)/l11;
   const double s2 = (g[3] - l20*s0 - l21*s1)/l22;
   const double lapse_squared = s0*s0 + s1*s1 + s2*s2 - g[0];
-  const double factors[10] = {
+  double factors[10] = {
       0.5*log(lapse_squared), s0, s1, s2, log(l00), l10, l20, log(l11), l21, log(l22)};
+  if (HERMITE_EXTRA_COMPONENTS != 40)
+    factor_axisymmetric_sample(u, factors);
   for (int n = 0; n < HERMITE_ADM_COMPONENTS; ++n) {
     if (!isfinite(factors[n]))
       return false;
@@ -159,12 +171,19 @@ static inline NUMERICAL_GEOMETRY_HD bool spatial_hermite_interpolate_slice(
       const double d_z = need_derivatives ? stencil->rho.value[j] * stencil->z.derivative[k] : 0.0;
       if (value == 0.0 && d_rho == 0.0 && d_z == 0.0)
         continue;
+#if defined(__CUDA_ARCH__)
+      const double *record = grid + (row + (uint64_t)j)*HERMITE_PACKED_COMPONENTS;
+      const double *adm = record;
+      if (!isfinite(adm[0]))
+        return false;
+#else
       const double *record = grid + (row + (uint64_t)j) *
           TIME_WINDOW_MANAGER_NUMERICAL_RT_POINT_RECORD_REAL_COUNT +
           TIME_WINDOW_MANAGER_NUMERICAL_RT_COORDINATE_COMPONENT_COUNT;
       double adm[HERMITE_ADM_COMPONENTS];
-      if (!hermite_encode_adm(record, adm))
+      if (!hermite_encode_adm(record, stencil->u[j], adm))
         return false;
+#endif
       for (int n = 0; n < HERMITE_ADM_COMPONENTS; ++n) {
         result->adm[n] += value * adm[n];
         result->d_rho[n] += d_rho * adm[n];

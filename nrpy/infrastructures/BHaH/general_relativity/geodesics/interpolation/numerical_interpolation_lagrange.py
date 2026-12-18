@@ -458,7 +458,7 @@ independently ray-by-ray.
     fprintf(stderr,
             "ERROR: numerical_interpolation_lagrange received inconsistent temporal bounds or stencil metadata.\n");
     exit(1);
-  } // END IF: temporal bounds or mapped stencil
+  } // END IF: unavailable temporal stencil
   if (fabs((double)(t_numerical_end - t_final_numerical_slice)) >
       (double)t_numerical_end_tolerance) {
     fprintf(stderr,
@@ -703,13 +703,13 @@ independently ray-by-ray.
                 for (int comp = 0;
                      comp < TEMPORAL_LAGRANGE_INTERP_G4_COMPONENT_COUNT; comp++) {
                   G4_SLICE(g4dd_slices, s, comp) = g4dd_missing_local[comp];
-                } // END LOOP: for comp over missing first-slice
+                } // END LOOP: first-slice metric components
                 for (int comp = 0;
                      comp < TEMPORAL_LAGRANGE_INTERP_GEOMETRY_COMPONENT_COUNT; comp++) {
                   GEOMETRY_SLICE(geometry_slices, s, comp) =
                       geometry_missing_local[comp];
-                } // END LOOP: for comp over missing first-slice
-              } // END LOOP: for s over lower missing
+                } // END LOOP: first-slice geometry components
+              } // END LOOP: synthetic early slices
               for (int s = 0; s < num_available_slices; s++) {
                 const int full_slot = num_missing_slices + s;
                 full_slice_times[full_slot] = available_slice_times[s];
@@ -717,13 +717,13 @@ independently ray-by-ray.
                      comp < TEMPORAL_LAGRANGE_INTERP_G4_COMPONENT_COUNT; comp++) {
                   G4_SLICE(g4dd_slices, full_slot, comp) =
                       G4_SLICE(g4dd_available, s, comp);
-                } // END LOOP: for comp over mapped numerical
+                } // END LOOP: stored metric components
                 for (int comp = 0;
                      comp < TEMPORAL_LAGRANGE_INTERP_GEOMETRY_COMPONENT_COUNT; comp++) {
                   GEOMETRY_SLICE(geometry_slices, full_slot, comp) =
                       GEOMETRY_SLICE(geometry_available, s, comp);
-                } // END LOOP: for comp over mapped numerical
-              } // END LOOP: for s over available numerical
+                } // END LOOP: stored geometry components
+              } // END LOOP: available numerical slices
             } else {
               for (int s = 0; s < num_available_slices; s++) {
                 full_slice_times[s] = available_slice_times[s];
@@ -731,26 +731,26 @@ independently ray-by-ray.
                      comp < TEMPORAL_LAGRANGE_INTERP_G4_COMPONENT_COUNT; comp++) {
                   G4_SLICE(g4dd_slices, s, comp) =
                       G4_SLICE(g4dd_available, s, comp);
-                } // END LOOP: for comp over mapped numerical
+                } // END LOOP: stored metric components
                 for (int comp = 0;
                      comp < TEMPORAL_LAGRANGE_INTERP_GEOMETRY_COMPONENT_COUNT; comp++) {
                   GEOMETRY_SLICE(geometry_slices, s, comp) =
                       GEOMETRY_SLICE(geometry_available, s, comp);
-                } // END LOOP: for comp over mapped numerical
-              } // END LOOP: for s over available numerical
+                } // END LOOP: stored geometry components
+              } // END LOOP: available numerical slices
               for (int s = 0; s < num_missing_slices; s++) {
                 const int full_slot = num_available_slices + s;
                 full_slice_times[full_slot] = missing_slice_times[s];
                 for (int comp = 0;
                      comp < TEMPORAL_LAGRANGE_INTERP_G4_COMPONENT_COUNT; comp++) {
                   G4_SLICE(g4dd_slices, full_slot, comp) = g4dd_missing_local[comp];
-                } // END LOOP: for comp over upper missing
+                } // END LOOP: last-slice metric components
                 for (int comp = 0;
                      comp < TEMPORAL_LAGRANGE_INTERP_GEOMETRY_COMPONENT_COUNT; comp++) {
                   GEOMETRY_SLICE(geometry_slices, full_slot, comp) =
                       geometry_missing_local[comp];
-                } // END LOOP: for comp over upper missing
-              } // END LOOP: for s over upper missing
+                } // END LOOP: last-slice geometry components
+              } // END LOOP: synthetic late slices
           } // END ELSE: upper or full stencil
         } // END IF: spatial interpolation succeeded
 
@@ -775,7 +775,7 @@ independently ray-by-ray.
           } // END ELSE: temporal helper returned output
         } // END IF: temporal stencil ready
       } // END ELSE: adaptive stencil query succeeded
-    } // END ELSE: photon required numerical or mixed
+    } // END ELSE: interpolate numerical spacetime slices
 
     if (interpolation_failure != ACTIVE) {
       d_status[i] = interpolation_failure;

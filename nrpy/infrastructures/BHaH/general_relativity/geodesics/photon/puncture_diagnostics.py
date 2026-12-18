@@ -10,7 +10,6 @@ Author: Dalton J. Moone
 """
 
 import nrpy.params as par
-from nrpy.helpers.generic import copy_files
 from nrpy.infrastructures.BHaH import BHaH_defines_h as Bdefines_h
 
 
@@ -61,18 +60,8 @@ def puncture_diagnostics() -> str:
     """
 
 
-def register_apparent_horizons(project_dir: str) -> None:
-    """
-    Register the numerical horizon reader and shared containment calculation.
-
-    :param project_dir: Generated project directory for the angular interpolator.
-    """
-    copy_files(
-        package="nrpy.infrastructures.BHaH.interpolation",
-        filenames_list=["interpolation_lagrange_uniform_scalar.h"],
-        project_dir=project_dir,
-        subdirectory="interpolation",
-    )
+def register_apparent_horizons() -> None:
+    """Register the numerical horizon reader and shared containment calculation."""
     par.register_CodeParameter(
         "char[4096]",
         __name__,
@@ -86,7 +75,6 @@ def register_apparent_horizons(project_dir: str) -> None:
     Bdefines_h.register_BHaH_defines(
         "time_window_manager_numerical_horizons",
         r"""
-    #include "interpolation/interpolation_lagrange_uniform_scalar.h"
     #include <sys/stat.h>
 
     enum {
@@ -156,14 +144,10 @@ def register_apparent_horizons(project_dir: str) -> None:
             const double phi_index = (atan2(dy, dx)+M_PI) * surface->nphi/(2.0*M_PI) - 0.5;
             const int i = (int)floor(theta_index + 0.5) - 1;
             const int j = (int)floor(phi_index + 0.5) - 1;
-            const REAL nodes[3] = {0.0, 1.0, 2.0};
-            REAL inv_denom[3], theta_diffs[3], phi_diffs[3];
-            REAL theta_weights[3], phi_weights[3];
-            compute_inv_denom(3, inv_denom);
-            compute_diffs_xi(3, theta_index-i, nodes, theta_diffs);
-            compute_diffs_xi(3, phi_index-j, nodes, phi_diffs);
-            compute_lagrange_basis_coeffs_xi(3, inv_denom, theta_diffs, theta_weights);
-            compute_lagrange_basis_coeffs_xi(3, inv_denom, phi_diffs, phi_weights);
+            // Quadratic Lagrange weights at offsets -1, 0, 1 from each central node.
+            const double u = theta_index - (i + 1), v = phi_index - (j + 1);
+            const double theta_weights[3] = {0.5*u*(u-1), 1-u*u, 0.5*u*(u+1)};
+            const double phi_weights[3] = {0.5*v*(v-1), 1-v*v, 0.5*v*(v+1)};
             radius = 0.0;
             for (int a = 0; a < 3; ++a) {
                 for (int b = 0; b < 3; ++b) {
@@ -340,7 +324,7 @@ def register_apparent_horizons(project_dir: str) -> None:
                 const unsigned char *entry = horizons->bytes + AH_HEADER_BYTES + index * AH_SLICE_BYTES;
                 lower_offset = upper_offset = time_window_manager_numerical_load_u64(entry + 16 + 8*h);
                 surface_time = window->slice_times[index];
-            } // END IF: use last saved surface for
+            } // END IF: freeze last saved surface
             if (!lower_offset || !upper_offset || surface_time < horizons->first_time[h] || surface_time > horizons->last_time[h]) {
                 missing = true;
                 continue;

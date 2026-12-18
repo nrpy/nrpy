@@ -1,6 +1,5 @@
 #include "BHaH_defines.h"
 #include <float.h>
-#include <limits.h>
 
 /**
  * Given Cartesian point (x,y,z), this function unshifts the grid back to the origin to output the corresponding
@@ -61,7 +60,7 @@ __host__ __device__ void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__SinhSp
           fprime_of_xx0 = cosh_ratio0 * tmp1 * ((xx0) * (xx0)) / params->SINHW + params->r_slope + 2 * sinh_ratio0 * tmp1 * xx0;
 
         } // END BLOCK: coordinate map and derivative
-        if (isnan(f_of_xx0) || !isfinite(target0))
+        if (isnan(f_of_xx0))
           break;
         if (fabs(f_of_xx0) <= relative_tolerance * fabs(target0)) {
           tolerance_has_been_met = 1;
@@ -88,8 +87,6 @@ __host__ __device__ void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__SinhSp
               xx0_hi += expansion_step;
               xx0 = xx0_hi;
             } // END ELSE: extend upper endpoint
-            if (!isfinite(xx0))
-              break;
             --iter;
             continue;
           } // END IF: extend monotone bracket
@@ -138,14 +135,26 @@ __host__ __device__ void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__SinhSp
       xx[0] = xx0;
     } // END BLOCK: inverse coordinate xx0
 
+    // A NULL index output requests logical coordinates only. In particular,
+    // recoverable callers use this path to validate logical coordinates before
+    // performing any floating-to-integer conversion.
     if (Cart_to_i0i1i2 == NULL)
       return;
-    for (int dirn = 0; dirn < 3; ++dirn) {
-      const REAL bounds[3] = {params->xxmin0, params->xxmin1, params->xxmin2};
-      const REAL spacing[3] = {params->dxx0, params->dxx1, params->dxx2};
-      const double index = ((double)xx[dirn] - bounds[dirn]) / spacing[dirn] + NGHOSTS;
-      // Saturate before converting an out-of-domain index to int.
-      Cart_to_i0i1i2[dirn] = index <= INT_MIN ? INT_MIN : index >= INT_MAX ? INT_MAX : (int)index;
-    } // END LOOP: nearest grid indices
+
+    // Find the nearest grid indices (i0, i1, i2) for the given Cartesian coordinates (x, y, z).
+    // Assuming a cell-centered grid, which follows the pattern:
+    //   xx0[i0] = params->xxmin0 + ((REAL)(i0 - NGHOSTS) + 0.5) * params->dxx0
+    // The index i0 can be derived as:
+    //   i0 = (xx0[i0] - params->xxmin0) / params->dxx0 - 0.5 + NGHOSTS
+    // Now, including typecasts:
+    //   i0 = (int)((xx[0] - params->xxmin0) / params->dxx0 - 0.5 + (REAL)NGHOSTS)
+    // C integer conversion truncates toward zero. For valid in-domain cell-centered
+    // coordinates, adding 0.5 converts the center-based quantity to the nearest index:
+    //   i0 = (int)((xx[0] - params->xxmin0) / params->dxx0 - 0.5 + (REAL)NGHOSTS + 0.5)
+    // The 0.5 values cancel out:
+    //   i0 =           (int)( ( xx[0] - params->xxmin0 ) / params->dxx0 + (REAL)NGHOSTS )
+    Cart_to_i0i1i2[0] = (int)((xx[0] - params->xxmin0) / params->dxx0 + (REAL)NGHOSTS);
+    Cart_to_i0i1i2[1] = (int)((xx[1] - params->xxmin1) / params->dxx1 + (REAL)NGHOSTS);
+    Cart_to_i0i1i2[2] = (int)((xx[2] - params->xxmin2) / params->dxx2 + (REAL)NGHOSTS);
   } // END BLOCK: Cartesian-to-grid conversion
 } // END FUNCTION: Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__SinhSphericalv2n2

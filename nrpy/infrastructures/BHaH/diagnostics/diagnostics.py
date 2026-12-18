@@ -154,13 +154,14 @@ def _register_CFunction_diagnostics(  # pylint: disable=unused-argument
     ]
     parallelization = par.parval_from_str("parallelization")
     cuda_desc = ""
+    device_param = ""
     if parallelization == "cuda":
         cuda_desc = """
 If this file is generated with parallelization="cuda", the signature includes
 griddata_device and the emitted body performs device-to-host transfers before
 host-side diagnostics I/O.
-
-@param[in,out] griddata_device Device-side per-grid state used only in CUDA builds.
+"""
+        device_param = """@param[in,out] griddata_device Device-side per-grid state used only in CUDA builds.
 """
     cce_desc = (
         """
@@ -191,7 +192,9 @@ fabs(round(time / diagnostics_output_every) * diagnostics_output_every - time)
         + """
 
 @param[in,out] commondata Global simulation metadata and run-time parameters.
-@param[in,out] griddata Host-side per-grid data, parameters, and workspace.
+"""
+        + device_param
+        + """@param[in,out] griddata Host-side per-grid data, parameters, and workspace.
 
 @pre commondata and griddata must be valid and initialized.
 @pre diagnostics_output_every must be positive.

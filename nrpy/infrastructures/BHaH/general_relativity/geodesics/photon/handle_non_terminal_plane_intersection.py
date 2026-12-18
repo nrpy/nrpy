@@ -43,8 +43,13 @@ def register_non_terminal_plane_crossing_result() -> None:
     )
 
 
-def register_non_terminal_plane_parameters() -> None:
-    """Register the independent nonterminal-plane geometry parameters."""
+def handle_non_terminal_plane_intersection(normalized_eom: bool = False) -> None:
+    """
+    Register the nonterminal plane projection on the host.
+
+    :param normalized_eom: Whether coordinate time is the integration parameter.
+    """
+    register_non_terminal_plane_crossing_result()
     par.register_CodeParameters(
         "REAL",
         __name__,
@@ -63,16 +68,6 @@ def register_non_terminal_plane_parameters() -> None:
         commondata=True,
         add_to_parfile=True,
     )
-
-
-def handle_non_terminal_plane_intersection(normalized_eom: bool = False) -> None:
-    """
-    Register the nonterminal plane projection on the host.
-
-    :param normalized_eom: Whether coordinate time is the integration parameter.
-    """
-    register_non_terminal_plane_crossing_result()
-    register_non_terminal_plane_parameters()
     register_photon_plane_projection(normalized_eom)
 
     body = r"""

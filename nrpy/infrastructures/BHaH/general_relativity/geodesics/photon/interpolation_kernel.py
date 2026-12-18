@@ -76,7 +76,7 @@ def interpolation_kernel(spacetime_name: str) -> None:
     // OPENMP PARALLEL LOOP
     //==========================================
     // Distribute photon rays across available CPU threads for parallel evaluation.
-    #pragma omp parallel for
+    #pragma omp parallel for if(chunk_size > 1)
     for(long int i = 0; i < chunk_size; i++) {
     """
         cd_ptr = "commondata"

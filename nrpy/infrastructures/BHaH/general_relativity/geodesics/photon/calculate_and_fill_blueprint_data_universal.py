@@ -32,6 +32,19 @@ def calculate_and_fill_blueprint_data_universal(
 
     :param normalized_eom: Whether coordinate time is stored in the
         integration-parameter tracker instead of state slot ``f[0]``.
+
+    Doctests:
+    >>> from unittest.mock import patch
+    >>> with patch.dict(cfc.CFunction_dict, clear=True), patch.object(par.glb_params_dict["parallelization"], "value"):
+    ...     for backend, suffix in (("openmp", ""), ("cuda", "_DEVICE")):
+    ...         cfc.CFunction_dict.clear()
+    ...         par.set_parval_from_str("parallelization", backend)
+    ...         calculate_and_fill_blueprint_data_universal()
+    ...         source = cfc.CFunction_dict["calculate_and_fill_blueprint_data_universal"].full_function
+    ...         for field in ("f", "integration_param", "status", "result"):
+    ...             assert f"BHAH_MALLOC{suffix}(d_{field}_bundle," in source
+    ...             assert f"BHAH_FREE{suffix}(d_{field}_bundle)" in source
+    ...         assert ("cudaMemcpyHostToDevice" in source) == (backend == "cuda")
     """
     kernel_name = "calculate_and_fill_blueprint_data_universal_kernel"
     parallelization = par.parval_from_str("parallelization")
@@ -112,7 +125,7 @@ def calculate_and_fill_blueprint_data_universal(
     // All other termination modes record the final evolved state.
     if (d_status_bundle[c] != STOP_CONDITION_TERMINAL_PLANE) {
 {terminal_state_assignment}
-    } // END IF: termination did not already store
+    } // END IF: record final photon state
 
     //==========================================
     // EVENT DETECTION & TERMINATION CHECKS
@@ -169,14 +182,18 @@ def calculate_and_fill_blueprint_data_universal(
 
     # Determine correct memory transfer semantics based on the target architecture.
     if parallelization == "cuda":
+        allocate = "BHAH_MALLOC_DEVICE"
+        release = "BHAH_FREE_DEVICE"
         memcpy_status = "cudaMemcpy(d_status_bundle, all_photons->status + start_idx, sizeof(termination_type_t) * current_chunk_size, cudaMemcpyHostToDevice);"
         memcpy_f = "cudaMemcpy(d_f_bundle + (m * BUNDLE_CAPACITY), all_photons->f + (m * num_rays) + start_idx, sizeof(double) * current_chunk_size, cudaMemcpyHostToDevice);"
         memcpy_integration_param = "cudaMemcpy(d_integration_param_bundle, all_photons->integration_param + start_idx, sizeof(double) * current_chunk_size, cudaMemcpyHostToDevice);"
         memcpy_result_in = "cudaMemcpy(d_result_bundle, result + start_idx, sizeof(blueprint_data_t) * current_chunk_size, cudaMemcpyHostToDevice);"
         memcpy_result_out = "cudaMemcpy(result + start_idx, d_result_bundle, sizeof(blueprint_data_t) * current_chunk_size, cudaMemcpyDeviceToHost);"
-        transfer_comment_in = "//==========================================\n        // ASYNC MEMORY TRANSFER (HOST TO DEVICE)\n        //=========================================="
-        transfer_comment_out = "//==========================================\n        // ASYNC MEMORY TRANSFER (DEVICE TO HOST)\n        //=========================================="
+        transfer_comment_in = "//==========================================\n        // MEMORY TRANSFER (HOST TO DEVICE)\n        //=========================================="
+        transfer_comment_out = "//==========================================\n        // MEMORY TRANSFER (DEVICE TO HOST)\n        //=========================================="
     else:
+        allocate = "BHAH_MALLOC"
+        release = "BHAH_FREE"
         memcpy_status = "memcpy(d_status_bundle, all_photons->status + start_idx, sizeof(termination_type_t) * current_chunk_size);"
         memcpy_f = "memcpy(d_f_bundle + (m * BUNDLE_CAPACITY), all_photons->f + (m * num_rays) + start_idx, sizeof(double) * current_chunk_size);"
         memcpy_integration_param = "memcpy(d_integration_param_bundle, all_photons->integration_param + start_idx, sizeof(double) * current_chunk_size);"
@@ -229,16 +246,6 @@ def calculate_and_fill_blueprint_data_universal(
         includes.append("cuda_intrinsics.h")
 
     desc = r""" Evaluates the blueprint data for a batch of photon trajectories.
-    @param[in] all_photons The master Structure of Arrays containing state and status inputs.
-    @param num_rays The total number of photon trajectories.
-    @param[out] result The array of blueprint data structures to be populated.
-    @param[in] normalization_abs_by_ray Optional per-ray normalization magnitudes.
-    @param[in] norm_abs_bin_path Optional separate normalization-sidecar filename.
-    @param[in] normalization_abs_non_terminal_by_ray Optional sparse-event norm values.
-    @param[in] non_terminal_norm_recorded Per-ray flags for measured plane norms.
-    @param[in] norm_abs_non_terminal_bin_path Optional sparse sidecar filename.
-    @param stream_idx The stream index identifier for asynchronous scheduling.
-
     Detailed algorithm:
     1. Allocates staging buffers for state vectors, status, and results.
     2. Iterates over the global dataset in chunks of BUNDLE_CAPACITY.
@@ -247,7 +254,17 @@ def calculate_and_fill_blueprint_data_universal(
     5. Optionally writes one raw double per photon to the final normalization
        sidecar and sparse photon-index/norm-error records for nonterminal
        plane-crossing diagnostics; normalization values are never embedded in
-       blueprint records."""
+       blueprint records.
+
+    @param[in] all_photons The master Structure of Arrays containing state and status inputs.
+    @param num_rays The total number of photon trajectories.
+    @param[in,out] result The array of blueprint data structures to be populated.
+    @param[in] normalization_abs_by_ray Optional per-ray normalization magnitudes.
+    @param[in] norm_abs_bin_path Optional separate normalization-sidecar filename.
+    @param[in] normalization_abs_non_terminal_by_ray Optional sparse-event norm values.
+    @param[in] non_terminal_norm_recorded Per-ray flags for measured plane norms.
+    @param[in] norm_abs_non_terminal_bin_path Optional sparse sidecar filename.
+    @param stream_idx The stream index identifier for asynchronous scheduling."""
     cfunc_type = "void"
     name = "calculate_and_fill_blueprint_data_universal"
     params = (
@@ -272,10 +289,10 @@ def calculate_and_fill_blueprint_data_universal(
     termination_type_t *d_status_bundle; // Buffer for photon termination status.
     blueprint_data_t *d_result_bundle; // Buffer for calculated blueprint data.
 
-    BHAH_MALLOC(d_f_bundle, sizeof(double) * 9 * BUNDLE_CAPACITY); // Allocate $f^mu$ buffer.
-    BHAH_MALLOC(d_integration_param_bundle, sizeof(double) * BUNDLE_CAPACITY); // Allocate integration-parameter buffer.
-    BHAH_MALLOC(d_status_bundle, sizeof(termination_type_t) * BUNDLE_CAPACITY); // Allocate status buffer.
-    BHAH_MALLOC(d_result_bundle, sizeof(blueprint_data_t) * BUNDLE_CAPACITY); // Allocate results buffer.
+    {allocate}(d_f_bundle, sizeof(double) * 9 * BUNDLE_CAPACITY); // Allocate $f^mu$ buffer.
+    {allocate}(d_integration_param_bundle, sizeof(double) * BUNDLE_CAPACITY); // Allocate integration-parameter buffer.
+    {allocate}(d_status_bundle, sizeof(termination_type_t) * BUNDLE_CAPACITY); // Allocate status buffer.
+    {allocate}(d_result_bundle, sizeof(blueprint_data_t) * BUNDLE_CAPACITY); // Allocate results buffer.
 
     //==========================================
     // HOST-SIDE PAGINATION LOOP
@@ -285,11 +302,11 @@ def calculate_and_fill_blueprint_data_universal(
     //==========================================
     // BUFFER CLEANUP
     //==========================================
-    BHAH_FREE(d_f_bundle); // Free $f^mu$ buffer.
-    BHAH_FREE(d_integration_param_bundle); // Free integration-parameter buffer.
-    BHAH_FREE(d_status_bundle); // Free status buffer.
-    BHAH_FREE(d_result_bundle); // Free results buffer.
-    
+    {release}(d_f_bundle); // Free $f^mu$ buffer.
+    {release}(d_integration_param_bundle); // Free integration-parameter buffer.
+    {release}(d_status_bundle); // Free status buffer.
+    {release}(d_result_bundle); // Free results buffer.
+
     if (normalization_abs_by_ray != NULL && norm_abs_bin_path != NULL &&
         norm_abs_bin_path[0] != '\\0') {{
         FILE *restrict norm_abs_file = fopen(norm_abs_bin_path, "wb");

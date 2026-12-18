@@ -167,7 +167,7 @@ def conserved_quantities(spacetime_name: str, particle_type: str = "photon") -> 
     // OPENMP LOOP ARCHITECTURE
     //==========================================
     // Distribute photon rays across available CPU threads for parallel evaluation.
-    #pragma omp parallel for
+    #pragma omp parallel for if(current_chunk_size > 1)
     for(long int c = 0; c < current_chunk_size; c++) {
 """
         loop_postamble = "    } // END LOOP: for c over photon rays"

@@ -41,30 +41,6 @@ def register_terminal_plane_crossing_result() -> None:
     )
 
 
-def register_terminal_plane_parameters() -> None:
-    """Register the independent terminal-plane geometry parameters."""
-    par.register_CodeParameters(
-        "REAL",
-        __name__,
-        [
-            "terminal_plane_normal_x",
-            "terminal_plane_normal_y",
-            "terminal_plane_normal_z",
-            "terminal_plane_center_x",
-            "terminal_plane_center_y",
-            "terminal_plane_center_z",
-            "terminal_plane_up_x",
-            "terminal_plane_up_y",
-            "terminal_plane_up_z",
-            "terminal_plane_min_coord_radius",
-            "terminal_plane_max_coord_radius",
-        ],
-        [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 6.0, 25.0],
-        commondata=True,
-        add_to_parfile=True,
-    )
-
-
 def register_photon_plane_validation() -> None:
     """Register the parameter-file check for enabled photon event planes."""
     if "validate_photon_event_planes" in cfc.CFunction_dict:
@@ -219,7 +195,26 @@ def handle_terminal_plane_intersection(normalized_eom: bool = False) -> None:
     :param normalized_eom: Whether coordinate time is the integration parameter.
     """
     register_terminal_plane_crossing_result()
-    register_terminal_plane_parameters()
+    par.register_CodeParameters(
+        "REAL",
+        __name__,
+        [
+            "terminal_plane_normal_x",
+            "terminal_plane_normal_y",
+            "terminal_plane_normal_z",
+            "terminal_plane_center_x",
+            "terminal_plane_center_y",
+            "terminal_plane_center_z",
+            "terminal_plane_up_x",
+            "terminal_plane_up_y",
+            "terminal_plane_up_z",
+            "terminal_plane_min_coord_radius",
+            "terminal_plane_max_coord_radius",
+        ],
+        [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 6.0, 25.0],
+        commondata=True,
+        add_to_parfile=True,
+    )
     register_photon_plane_projection(normalized_eom)
 
     body = r"""

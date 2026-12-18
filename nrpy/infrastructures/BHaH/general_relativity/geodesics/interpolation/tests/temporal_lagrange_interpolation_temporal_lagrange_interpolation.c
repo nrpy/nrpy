@@ -166,8 +166,8 @@ int temporal_lagrange_interpolation(const commondata_struct *restrict commondata
         component_series[s] = geometry_slices[s * TEMPORAL_LAGRANGE_INTERP_GEOMETRY_COMPONENT_COUNT + derivative_slot];
       } // END LOOP: for s over trusted spatial-derivative
       rhs_geometry_out[derivative_slot] = sum_lagrange_x0_simd(interp_order, component_series, coeff_t);
-    } // END LOOP: for derivative_direction over Cartesian spatial
-  } // END LOOP: for metric_comp over serialized metric
+    } // END LOOP: Cartesian spatial derivatives
+  } // END LOOP: stored metric components
 
   return TEMPORAL_LAGRANGE_INTERP_SUCCESS;
 } // END FUNCTION: temporal_lagrange_interpolation

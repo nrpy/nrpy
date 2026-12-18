@@ -427,7 +427,7 @@ def set_initial_conditions_kernel(
     //==========================================
     // OPENMP LOOP ARCHITECTURE
     //==========================================
-    #pragma omp parallel for
+    #pragma omp parallel for if(chunk_size > 1)
     for (long int c = 0; c < chunk_size; ++c) {
 """
         loop_postamble = "    } // END LOOP: initialize current ray bundle"

@@ -432,6 +432,56 @@ def time_window_manager_numerical(
     #define NUMERICAL_LAGRANGE_ARGUMENTS(...) __VA_ARGS__,
 #endif
 
+// On the reference plane, u = xx0 is odd in signed cylindrical radius.
+// For both g and the log-Cholesky ADM variables, entries 1,2,6,8 are
+// O(u), while entry 5 and the difference between entries 7 and 4 are
+// O(u^2). Cell centers never lie at u = 0, including in the ghost zones.
+/**
+ * Remove the known radial powers before interpolating a cell-centered sample.
+ *
+ * @param u Signed native radial coordinate at the node.
+ * @param[in,out] a Metric components or log-Cholesky ADM variables.
+ */
+static inline NUMERICAL_GEOMETRY_HD void factor_axisymmetric_sample(double u, double a[10]) {
+  const double inv = 1.0/u;
+  a[1] *= inv;
+  a[2] *= inv;
+  a[6] *= inv;
+  a[8] *= inv;
+  a[5] *= inv*inv;
+  a[7] = (a[7]-a[4])*inv*inv;
+} // END FUNCTION: factor_axisymmetric_sample
+
+/**
+ * Restore the radial powers and differentiate them by the product rule.
+ *
+ * @param u Signed native radial coordinate at the query.
+ * @param[in,out] a Interpolated metric components or ADM variables.
+ * @param[in,out] du Native radial derivatives.
+ * @param[in,out] dv Native vertical derivatives.
+ * @param[in,out] dt Optional time derivatives of the same variables.
+ * @param[out] angular Rotation-dependent terms divided by u, with the transverse trace removed.
+ */
+static inline NUMERICAL_GEOMETRY_HD void restore_axisymmetric_sample(
+    double u, double a[10], double du[10], double dv[10], double *dt, double angular[10]) {
+  for (int n = 0; n < 10; ++n) {
+    const bool odd = n == 1 || n == 2 || n == 6 || n == 8;
+    const bool quadratic = n == 5 || n == 7;
+    angular[n] = odd ? a[n] : quadratic ? u*a[n] : 0.0;
+    const double scale = odd ? u : quadratic ? u*u : 1.0;
+    du[n] = scale*du[n] + (odd ? a[n] : quadratic ? 2.0*angular[n] : 0.0);
+    dv[n] *= scale;
+    if (dt != NULL)
+      dt[n] *= scale;
+    a[n] *= scale;
+  } // END LOOP: restore radial powers
+  a[7] += a[4];
+  du[7] += du[4];
+  dv[7] += dv[4];
+  if (dt != NULL)
+    dt[7] += dt[4];
+} // END FUNCTION: restore_axisymmetric_sample
+
 // Numerical startup checks use the existing coordinate converter directly.
 NUMERICAL_GEOMETRY_HD void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__SinhCylindricalv2n2(
     const params_struct *restrict params,
@@ -1166,7 +1216,7 @@ NUMERICAL_GEOMETRY_HD void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__Sinh
         ntwm->xxmin[dirn] = 0.0;
         ntwm->xxmax[dirn] = 0.0;
         ntwm->cart_origin[dirn] = 0.0;
-      } // END LOOP: for dirn over stored grid
+      } // END LOOP: stored grid dimensions
       ntwm->slice_times = NULL;
       ntwm->slice_payload_offsets = NULL;
       ntwm->slice_payload_bytes = NULL;
@@ -1254,7 +1304,7 @@ NUMERICAL_GEOMETRY_HD void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__Sinh
         if (ntwm->Nxx[dirn] > (uint64_t)INT_MAX ||
             ntwm->Nxx_plus_2NGHOSTS[dirn] > (uint64_t)INT_MAX)
           return TIME_WINDOW_MANAGER_NUMERICAL_ERROR;
-      } // END LOOP: for dirn over integer-valued grid
+      } // END LOOP: integer grid dimensions
 
       params->Nxx0 = (int)ntwm->Nxx[0];
       params->Nxx1 = (int)ntwm->Nxx[1];

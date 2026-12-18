@@ -459,7 +459,7 @@ static bool plane_crossing_rk5_trial(
         if (iteration == 0) {
             c = d = a;
             f_c = f_a;
-        } // END IF: initialize Brent's step history after
+        } // END IF: initialize Brent step history
         const double width = fabs(b - a);
         const double parameter_tolerance = fmax(commondata->plane_crossing_parameter_tolerance,
             4.0 * DBL_EPSILON * fmax(1.0, fmax(fabs(a), fabs(b))));
@@ -873,7 +873,7 @@ def find_plane_crossings_brent(
             const long int chunk_size = NRPYMIN(
                 chunk_capacity, crossing_slots.slot_counts[slot]);
             slot_remove_chunk(&crossing_slots, slot, chunk_indices, chunk_size);
-            #pragma omp parallel for
+            #pragma omp parallel for if(chunk_size > 1)
             for (long int lane = 0; lane < chunk_size; ++lane) {
                 const long int candidate_index = chunk_indices[lane];
                 const long int photon = candidate_index / 4;
@@ -984,7 +984,7 @@ def find_plane_crossings_brent_analytical(
     long int failures[5] = {0};
     long int plane_geometry_failures = 0;
     long int terminal_overflow_count = 0;
-    #pragma omp parallel for reduction(+:plane_geometry_failures,terminal_overflow_count)
+    #pragma omp parallel for if(num_rays > 1) reduction(+:plane_geometry_failures,terminal_overflow_count)
     for (long int photon = 0; photon < num_rays; ++photon) {
         if (candidates[photon].additional_terminal_crossing_detected)
             ++terminal_overflow_count;

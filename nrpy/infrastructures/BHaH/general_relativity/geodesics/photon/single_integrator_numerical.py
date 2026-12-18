@@ -34,6 +34,7 @@ import nrpy.c_function as cfc
 from nrpy.infrastructures.BHaH import BHaH_defines_h
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.geodesic_codegen import (
     register_geodesic_escape_radius,
+    rkf45_trial_debug,
 )
 from nrpy.infrastructures.BHaH.general_relativity.geodesics.interpolation.time_window_manager_numerical import (
     register_numerical_photon_parameters,
@@ -622,42 +623,33 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
         )
 
     if enable_rkf45_trial_debug:
-        trial_component_names = (
-            r"""
-    "lambda",
-    "x",
-    "y",
-    "z",
-    "u",
-    "Pi_1",
-    "Pi_2",
-    "Pi_3",
-    "L_normal"
-"""
-            if normalized_eom
-            else r"""
-    "t",
-    "x",
-    "y",
-    "z",
-    "p^0",
-    "p^1",
-    "p^2",
-    "p^3",
-    "L_normal"
-"""
+        trial_debug_declarations, trial_debug_open, trial_debug_record = (
+            rkf45_trial_debug(
+                normalized_eom,
+                extra_columns=gradient_trial_header
+                + " temporal_center_slice temporal_center_time temporal_stencil_first_time temporal_stencil_last_time temporal_max_delta_t h_trial_before_temporal_cap h_trial_after_temporal_cap spatial_mask_used spatial_mask_excluded_nodes spatial_mask_phi_plane spatial_mask_center_i0 spatial_mask_center_i2",
+                extra_format=gradient_trial_format
+                + " %llu %.17g %.17g %.17g %.17g %.17g %.17g %d %d %d %d %d",
+                extra_arguments=gradient_trial_arguments + """,
+          (unsigned long long)trial_temporal_center,
+          numerical_window.slice_times[trial_temporal_center],
+#if NUMERICAL_INTERPOLATION_HERMITE
+          trial_first_time, trial_last_time,
+#else
+          time_window_manager_numerical_temporal_node_time(
+              &numerical_window, trial_temporal_center,
+              -commondata.numerical_spacetime_temporal_interp_half_width),
+          time_window_manager_numerical_temporal_node_time(
+              &numerical_window, trial_temporal_center,
+              commondata.numerical_spacetime_temporal_interp_half_width),
+#endif
+          (double)commondata.numerical_spacetime_temporal_max_delta_t,
+          h_trial_before_temporal_cap, h_trial,
+          (int)trial_has_excluded_nodes, trial_excluded_nodes,
+          trial_mask_phi_plane, trial_spatial_center.i0, trial_spatial_center.i2""",
+            )
         )
-        trial_debug_declarations = r"""
-  FILE *trial_debug_file = NULL;
-  double next_h_before_temporal_cap = NAN;
-  rkf45_trial_diagnostic_t trial_debug;
-  const char *trial_component_names[] = {
-{trial_component_names}
-  };
-"""
-        trial_debug_declarations = trial_debug_declarations.replace(
-            "{trial_component_names}", trial_component_names
-        )
+        trial_debug_declarations += "  double next_h_before_temporal_cap = NAN;\n"
         if normalized_eom:
             stage_debug_header = """# accepted_step trial_number retry_number stage h_trial t_start stage_time lambda x y z r_stage xx0 xx1 xx2 i0 i1 i2 stencil_i0_low stencil_i0_high stencil_i2_low stencil_i2_high stage_norm_error u Pi_1 Pi_1_derivative
 """
@@ -815,21 +807,6 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
       fflush(stage_debug_file);
       }} // END IF: stage interpolation valid
 """
-        trial_debug_open = r"""
-  trial_debug_file = fopen("rkf45_trials.txt", "w");
-  if (trial_debug_file == NULL) {
-    fprintf(stderr, "ERROR: could not open rkf45_trials.txt for writing.\n");
-    exit_status = EXIT_FAILURE;
-    goto cleanup;
-  } // END IF: RKF45 trial diagnostics unavailable
-  fprintf(
-      trial_debug_file,
-      "# accepted_step trial_number retry_number_before retry_number_after "
-      "status_name status_value t_start h_trial h_error_controller h_proposed "
-      "err_norm limiting_component limiting_component_name "
-      "limiting_delta_5_minus_4 limiting_error_absolute limiting_scale "
-      "limiting_error_normalized trial_result x_start y_start z_start r_start@GRADIENT_HEADER@ temporal_center_slice temporal_center_time temporal_stencil_first_time temporal_stencil_last_time temporal_max_delta_t h_trial_before_temporal_cap h_trial_after_temporal_cap spatial_mask_used spatial_mask_excluded_nodes spatial_mask_phi_plane spatial_mask_center_i0 spatial_mask_center_i2\n");
-""".replace("@GRADIENT_HEADER@", gradient_trial_header)
         if enable_metric_gradient_tolerances:
             trial_debug_open += r"""
   fprintf(trial_debug_file,
@@ -851,76 +828,6 @@ def single_integrator_numerical(  # pylint: disable=invalid-name,too-many-locals
         x_start * x_start + y_start * y_start + z_start * z_start);
 """
         trial_debug_call_argument = "&trial_debug,\n        "
-        trial_debug_record = r"""
-    const int trial_status_value = (int)*status;
-    const char *trial_status_name =
-        (trial_status_value >= 0 && (size_t)trial_status_value < sizeof(status_names) / sizeof(*status_names))
-            ? status_names[trial_status_value]
-            : "UNKNOWN_STATUS";
-    const int trial_component_value = trial_debug.limiting_component;
-    const char *trial_component_name =
-        (trial_component_value >= 0 && trial_component_value < 9)
-            ? trial_component_names[trial_component_value]
-            : "UNKNOWN_COMPONENT";
-    const int retry_number_after = *rejection_retries;
-    const char *trial_result = "FAILED_OTHER";
-    if (*status == ACTIVE) {
-      trial_result = "ACCEPTED";
-    } else if (*status == REJECTED) {
-      trial_result = "REJECTED";
-    } else if (*status == FAILURE_RKF45_REJECTION_LIMIT) {
-      trial_result = "FAILED_REJECTION_LIMIT";
-    } else if (*status == FAILURE_SPATIAL_INTERPOLATION) {
-      trial_result = "FAILED_SPATIAL_INTERPOLATION";
-    } else if (*status == FAILURE_TEMPORAL_INTERPOLATION) {
-      trial_result = "FAILED_TEMPORAL_INTERPOLATION";
-    } // END ELSE IF: classify RKF45 trial result
-    fprintf(
-        trial_debug_file,
-        "%ld %ld %d %d %s %d %.17g %.17g %.17g %.17g %.17g %d %s "
-        "%.17g %.17g %.17g %.17g %s %.17g %.17g %.17g %.17g@GRADIENT_FORMAT@ %llu %.17g %.17g %.17g %.17g %.17g %.17g %d %d %d %d %d\n",
-        accepted_step_before_trial,
-        trial_number,
-        retry_number_before,
-        retry_number_after,
-        trial_status_name,
-        trial_status_value,
-        t_start,
-        h_trial,
-        trial_debug.h_error_controller,
-        *h,
-        trial_debug.err_norm,
-        trial_component_value,
-        trial_component_name,
-        trial_debug.limiting_delta_5_minus_4,
-        trial_debug.limiting_error_absolute,
-        trial_debug.limiting_scale,
-        trial_debug.limiting_error_normalized,
-        trial_result,
-        x_start,
-        y_start,
-        z_start,
-        r_start@GRADIENT_ARGUMENTS@,
-          (unsigned long long)trial_temporal_center,
-          numerical_window.slice_times[trial_temporal_center],
-#if NUMERICAL_INTERPOLATION_HERMITE
-          trial_first_time, trial_last_time,
-#else
-          time_window_manager_numerical_temporal_node_time(
-              &numerical_window, trial_temporal_center,
-              -commondata.numerical_spacetime_temporal_interp_half_width),
-          time_window_manager_numerical_temporal_node_time(
-              &numerical_window, trial_temporal_center,
-              commondata.numerical_spacetime_temporal_interp_half_width),
-#endif
-          (double)commondata.numerical_spacetime_temporal_max_delta_t,
-          h_trial_before_temporal_cap, h_trial,
-          (int)trial_has_excluded_nodes, trial_excluded_nodes,
-          trial_mask_phi_plane, trial_spatial_center.i0, trial_spatial_center.i2);
-    fflush(trial_debug_file);
-""".replace("@GRADIENT_FORMAT@", gradient_trial_format).replace(
-            "@GRADIENT_ARGUMENTS@", gradient_trial_arguments
-        )
         trial_debug_cleanup = r"""
   if (trial_debug_file != NULL)
     fclose(trial_debug_file);
@@ -1224,7 +1131,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
   f[3] = commondata.observer_z;
   for (int component = 4; component < 9; ++component) {{
     f[component] = 0.0;
-  }} // END LOOP: for component over temporary momentum
+  }} // END LOOP: temporary momentum components
 
   *integration_param = {initial_integration_value};
   *h = commondata.initial_h;
@@ -1234,8 +1141,8 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
       fprintf(stderr, "ERROR: initial photon state was not finite.\n");
       exit_status = EXIT_FAILURE;
       goto cleanup;
-    }} // END IF: one initial photon state component
-  }} // END LOOP: for component over initial photon
+    }} // END IF: nonfinite initial photon component
+  }} // END LOOP: initial photon state components
   // The temporary observer state intentionally has zero momentum. The shared
   // tetrad initializer supplies and validates the complete momentum after the
   // one observer-metric interpolation below.
@@ -1350,8 +1257,8 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
           component);
       exit_status = EXIT_FAILURE;
       goto cleanup;
-    }} // END IF: one initial constrained state component
-  }} // END LOOP: for component over initial state
+    }} // END IF: nonfinite constrained state component
+  }} // END LOOP: constrained initial state components
 {initial_Lz_evaluation}
 
   *rejection_retries = 0;
@@ -1688,7 +1595,7 @@ the RKF45 integration parameter is lambda and ``f[0]`` is coordinate time.
              rkf45_attempts >= max_rkf45_attempts) {{
     *status = FAILURE_GENERIC;
     printf("Integration stopped at the RKF45-attempt safety limit.\n");
-  }} // END ELSE IF: integration reached the RKF45-attempt safety
+  }} // END ELSE IF: RKF45 attempt limit reached
 
   if (horizons.bytes != NULL) {{
     const double photon_time = {coordinate_time_expression};

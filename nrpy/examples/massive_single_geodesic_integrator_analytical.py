@@ -26,7 +26,6 @@ import argparse
 import os
 import shutil
 
-import nrpy.helpers.parallel_codegen as pcg
 import nrpy.infrastructures.BHaH.BHaH_defines_h as Bdefines_h
 import nrpy.infrastructures.BHaH.CodeParameters as CPs
 import nrpy.infrastructures.BHaH.Makefile_helpers as Makefile
@@ -106,10 +105,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     # Step P1: Set code-generation parameters and register the geodesic kernels.
-    enable_parallel_codegen = True
-    if enable_parallel_codegen:
-        pcg.do_parallel_codegen()
-
     par.set_parval_from_str("Infrastructure", "BHaH")
     par.set_parval_from_str("parallelization", "openmp")
 
@@ -200,7 +195,7 @@ if __name__ == "__main__":
         src_code_file_ext="c",
     )
 
-    # Step P2: Copy the trajectory visualizer into the generated project.
+    # Step P3: Copy the trajectory visualizer into the generated project.
     vis_dir = os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "geodesic_visualizations"
     )

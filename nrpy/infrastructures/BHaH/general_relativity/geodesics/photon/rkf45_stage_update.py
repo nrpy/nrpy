@@ -161,7 +161,7 @@ def rkf45_stage_update(host_trial: bool = False, numerical_cuda: bool = False) -
 
             // Write the intermediate state $f_{temp}$ to the destination bundle in memory.
             WriteCUDA(&d_f_temp[IDX_F(comp, i)], f_result); // Writes $f_{temp}$ to global memory.
-        } // END LOOP: for comp over 9 tensor
+        } // END LOOP: nine photon state components
     } // END IF: stage != 6
 
     //==========================================

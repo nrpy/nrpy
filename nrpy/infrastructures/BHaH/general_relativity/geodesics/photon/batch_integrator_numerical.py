@@ -451,7 +451,7 @@ void numerical_cuda_free(NumericalCudaWorkspace *cuda);
         for (long int init_i = 0; init_i < chunk_size; ++init_i) {
             d_integration_param_bundle[init_i] = commondata->t_start;
             d_h[init_i] = commondata->initial_h;
-        } // END LOOP: for init_i over initial numerical
+        } // END LOOP: initialize numerical photon states
         """
         if normalized_eom
         else ""
@@ -712,7 +712,7 @@ void numerical_cuda_free(NumericalCudaWorkspace *cuda);
                     time_window_manager_numerical_free(&numerical_window);
                     slot_manager_free(&tsm);
                     exit(1);
-                }}
+                }} // END IF: nonfinite initial angular momentum
                 initial_angular_momentum[master_idx].Lz = initial_Lz;
             }} // END LOOP: record initial photon L_z
         }} // END IF: evaluate initial L_z
@@ -813,7 +813,7 @@ void numerical_cuda_free(NumericalCudaWorkspace *cuda);
                                     non_terminal_crossing_results[master_idx].coordinate_time;
                             } else {
                                 non_terminal_skipped_count++;
-                            }
+                            } // END ELSE: skip nonfinite plane angular momentum
                         } // END IF: record L_z at nonterminal plane
 """
 
@@ -934,8 +934,8 @@ void numerical_cuda_free(NumericalCudaWorkspace *cuda);
                                 normalization_abs_non_terminal_by_ray[master_idx] =
                                     current_norm_err;
                                 non_terminal_plane_norm_recorded_by_ray[master_idx] = true;
-                            }
-                        }
+                            } // END ELSE: save finite null residual
+                        } // END IF: record nonterminal null residual
 {NON_TERMINAL_LZ_STORE}
                     } // END LOOP: evaluate nonterminal plane diagnostics
                 } // END WHILE: evaluate nonterminal normalization slot
@@ -1045,8 +1045,8 @@ void numerical_cuda_free(NumericalCudaWorkspace *cuda);
                                     worst_ray_Lz = master_idx;
                                     worst_initial_Lz = initial_Lz;
                                     worst_final_Lz = final_Lz;
-                                }
-                            }
+                                } // END IF: largest angular momentum change
+                            } // END ELSE: record terminal angular momentum
                         } // END IF: evaluate terminal L_z
 """
         terminal_angular_momentum_report = r"""
@@ -1063,7 +1063,7 @@ void numerical_cuda_free(NumericalCudaWorkspace *cuda);
                 printf(
                     "  Skipped terminal L_z diagnostics: %ld\n",
                     angular_momentum_skipped_count);
-            }
+            } // END IF: report angular momentum errors
 """
 
     terminal_diagnostics_block = r"""
@@ -1985,7 +1985,7 @@ void numerical_cuda_free(NumericalCudaWorkspace *cuda);
                 exit(1);
             }} // END IF: slot time window mapping failed
 #if NUMERICAL_CUDA_HERMITE
-            numerical_cuda_map_window(*cuda_workspace, &numerical_window);
+            numerical_cuda_map_window(*cuda_workspace, &numerical_window, &numerical_params);
 #endif
         }} // END IF: slot_idx still contained active photons
 
@@ -2020,7 +2020,7 @@ void numerical_cuda_free(NumericalCudaWorkspace *cuda);
 #if !NUMERICAL_CUDA_HERMITE
                 memcpy(d_f_temp_bundle + offset, d_f_bundle + offset, sizeof(double) * chunk_size);
 #endif
-            }} // END LOOP: save RKF45 anchor and first
+            }} // END LOOP: save anchor and first stage
 #if !NUMERICAL_INTERPOLATION_HERMITE
 {trial_spatial_center_setup}
 #endif

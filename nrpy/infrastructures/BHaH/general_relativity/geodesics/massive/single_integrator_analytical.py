@@ -20,8 +20,18 @@ from nrpy.infrastructures.BHaH.general_relativity.geodesics.geodesic_codegen imp
 )
 
 
-def register_struct_definitions() -> None:
-    """Register the termination enum and shared particle-state SoA definition."""
+def single_integrator_analytical(spacetime: str, particle: str) -> None:
+    """
+    Register the single-particle analytical geodesic integrator C function.
+
+    The generated C function initializes one massive-particle trajectory, computes
+    its normalized temporal four-velocity, advances the state with the GSL RKF45
+    integrator, writes trajectory samples, and reports final normalization and
+    conserved-quantity diagnostics.
+
+    :param spacetime: The background spacetime descriptor.
+    :param particle: The test-particle type.
+    """
     termination_enum_def = r"""
     // Defines the specific exit condition for a particle's integration loop.
     typedef enum {
@@ -43,21 +53,6 @@ def register_struct_definitions() -> None:
     } PhotonStateSoA;
     """
     Bdefines_h.register_BHaH_defines("PhotonStateSoA", particle_soa_def)
-
-
-def single_integrator_analytical(spacetime: str, particle: str) -> None:
-    """
-    Register the single-particle analytical geodesic integrator C function.
-
-    The generated C function initializes one massive-particle trajectory, computes
-    its normalized temporal four-velocity, advances the state with the GSL RKF45
-    integrator, writes trajectory samples, and reports final normalization and
-    conserved-quantity diagnostics.
-
-    :param spacetime: The background spacetime descriptor.
-    :param particle: The test-particle type.
-    """
-    register_struct_definitions()
 
     register_geodesic_escape_radius()
     par.register_CodeParameters(
