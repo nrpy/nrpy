@@ -458,17 +458,24 @@ def register_CFunctions_rfm_precompute(set_of_CoordSystems: Set[str]) -> None:
         # --- malloc/free bodies from single member-spec list (host/device macro swap) ---
         parallelization = par.parval_from_str("parallelization")
         if parallelization == "hybrid":
-            malloc_lines = "#ifdef __CUDACC__\nrfm_struct* tmp_rfmstruct = (rfm_struct *)malloc(sizeof(rfm_struct));\n#endif\n"
+            malloc_lines = """
+#ifdef __CUDACC__
+rfm_struct tmp_rfmstruct;
+rfm_struct* h_rfmstruct = &tmp_rfmstruct;
+BHAH_MEMCPY_DEVICE_TO_HOST(h_rfmstruct, rfmstruct, sizeof(rfm_struct));
+#endif"""
             malloc_lines += "\n".join(f"""
 #ifdef __CUDACC__
-  REAL* {m} = NULL;
-  BHAH_MALLOC_DEVICE({m}, sizeof(REAL) * ({sz}));
-  tmp_rfmstruct->{m} = {m};
+BHAH_MALLOC_DEVICE__PtrMember(h_rfmstruct, {m}, sizeof(REAL) * ({sz}));
 #else
 BHAH_MALLOC__PtrMember(rfmstruct, {m}, sizeof(REAL) * ({sz}));
 #endif
 """ for m, sz in rfm_precompute.member_specs)
-            malloc_lines += "#ifdef __CUDACC__\nBHAH_MEMCPY_HOST_TO_DEVICE(rfmstruct, tmp_rfmstruct, sizeof(rfm_struct));\nfree(tmp_rfmstruct);\n#endif\n"
+            malloc_lines += """
+#ifdef __CUDACC__
+BHAH_MEMCPY_HOST_TO_DEVICE(rfmstruct, h_rfmstruct, sizeof(rfm_struct));
+#endif
+"""
             malloc_body = f"""
 {malloc_lines}"""
         else:
@@ -495,14 +502,15 @@ IFCUDARUN({{
             free_lines = """
 #ifdef __CUDACC__
   rfm_struct tmp_rfmstruct;
-  BHAH_MEMCPY_DEVICE_TO_HOST(&tmp_rfmstruct, rfmstruct, sizeof(rfm_struct));
+  rfm_struct *h_rfmstruct = &tmp_rfmstruct;
+  BHAH_MEMCPY_DEVICE_TO_HOST(h_rfmstruct, rfmstruct, sizeof(rfm_struct));
 #endif
 """
             free_lines += "\n".join(f"""
 #ifdef __CUDACC__
-  BHAH_FREE_DEVICE(tmp_rfmstruct.{m});
+  BHAH_FREE_DEVICE__PtrMember(h_rfmstruct, {m});
 #else
-BHAH_FREE__PtrMember(rfmstruct, {m});
+  BHAH_FREE__PtrMember(rfmstruct, {m});
 #endif
 """ for m, _ in rfm_precompute.member_specs)
             free_body = f"""
@@ -563,47 +571,81 @@ __device__
             "free": free_decorators,
         }
 
-        desc_dict = {
-            "malloc": """
- * @file rfm_precompute_malloc.c
- * Allocates memory for precomputed reference metric quantities.
- *
- * - When params->is_host==true, perform HOST allocation.
- * - When params->is_host==false, perform DEVICE allocation.
- *
- * @param[in]  commondata  Global simulation metadata (unused).
- * @param[in]  params      Grid parameters (is_host, dims).
- * @param[out] rfmstruct   Destination struct for allocated pointers.
- """,
-            "defines": """
- * @file rfm_precompute_defines.c
- * Computes and populates arrays with precomputed reference metric quantities.
- *
- * - params->is_host==true: rfmstruct & xx[] are HOST; run CPU loops.
- * - params->is_host==false: rfmstruct & xx[] are DEVICE/UVM; launch CUDA kernels.
- *
- * @param[in]  commondata  Global simulation metadata (unused).
- * @param[in]  params      Grid parameters and dimensions.
- * @param[out] rfmstruct   Struct containing arrays to populate.
- * @param[in]  xx          Pointers to 1D coordinate arrays.
- """,
-            "free": """
- * @file rfm_precompute_free.c
- * Frees memory for precomputed reference metric quantities.
- *
- * - params->is_host==true: free HOST memory.
- * - params->is_host==false: free DEVICE memory.
- *
- * @param[in]  commondata  Global simulation metadata (unused).
- * @param[in]  params      Grid parameters.
- * @param[out] rfmstruct   Struct whose members will be freed.
- """,
-        }
+        if parallelization == "hybrid":
+            desc_dict = {
+                "malloc": """
+     * @file rfm_precompute_malloc.c
+     * Allocates memory for precomputed reference metric quantities.
+     *
+     * @param[in]  commondata  Global simulation metadata (unused).
+     * @param[in]  params      Grid parameters (is_host, dims).
+     * @param[out] rfmstruct   Destination struct for allocated pointers.
+     """,
+                "defines": """
+     * @file rfm_precompute_defines.c
+     * Computes and populates arrays with precomputed reference metric quantities.
+     *
+     * @param[in]  commondata  Global simulation metadata (unused).
+     * @param[in]  params      Grid parameters and dimensions.
+     * @param[out] rfmstruct   Struct containing arrays to populate.
+     * @param[in]  xx          Pointers to 1D coordinate arrays.
+     """,
+                "free": """
+     * @file rfm_precompute_free.c
+     * Frees memory for precomputed reference metric quantities.
+     *
+     * @param[in]  commondata  Global simulation metadata (unused).
+     * @param[in]  params      Grid parameters.
+     * @param[out] rfmstruct   Struct whose members will be freed.
+     """,
+            }
 
-        if_is_host_comment = """
-// If params->is_host==true: rfmstruct, xx[] are HOST pointers; CPU path executes.
-// If params->is_host==false: rfmstruct, xx[] are DEVICE or UVM pointers; GPU path executes.
-"""
+            if_is_host_comment = """
+    // If params->is_host==true: rfmstruct, xx[] are HOST pointers; CPU path executes.
+    // If params->is_host==false: rfmstruct, xx[] are DEVICE or UVM pointers; GPU path executes.
+    """
+        else:
+            desc_dict = {
+                "malloc": """
+     * @file rfm_precompute_malloc.c
+     * Allocates memory for precomputed reference metric quantities.
+     *
+     * - When params->is_host==true, perform HOST allocation.
+     * - When params->is_host==false, perform DEVICE allocation.
+     *
+     * @param[in]  commondata  Global simulation metadata (unused).
+     * @param[in]  params      Grid parameters (is_host, dims).
+     * @param[out] rfmstruct   Destination struct for allocated pointers.
+     """,
+                "defines": """
+     * @file rfm_precompute_defines.c
+     * Computes and populates arrays with precomputed reference metric quantities.
+     *
+     * - params->is_host==true: rfmstruct & xx[] are HOST; run CPU loops.
+     * - params->is_host==false: rfmstruct & xx[] are DEVICE/UVM; launch CUDA kernels.
+     *
+     * @param[in]  commondata  Global simulation metadata (unused).
+     * @param[in]  params      Grid parameters and dimensions.
+     * @param[out] rfmstruct   Struct containing arrays to populate.
+     * @param[in]  xx          Pointers to 1D coordinate arrays.
+     """,
+                "free": """
+     * @file rfm_precompute_free.c
+     * Frees memory for precomputed reference metric quantities.
+     *
+     * - params->is_host==true: free HOST memory.
+     * - params->is_host==false: free DEVICE memory.
+     *
+     * @param[in]  commondata  Global simulation metadata (unused).
+     * @param[in]  params      Grid parameters.
+     * @param[out] rfmstruct   Struct whose members will be freed.
+     """,
+            }
+
+            if_is_host_comment = """
+    // If params->is_host==true: rfmstruct, xx[] are HOST pointers; CPU path executes.
+    // If params->is_host==false: rfmstruct, xx[] are DEVICE or UVM pointers; GPU path executes.
+    """
 
         for func_name, func_body in c_functions_to_register.items():
             function_desc = desc_dict[func_name]

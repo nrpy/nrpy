@@ -354,7 +354,6 @@ def simple_loop(
     header = ""
     footer = ""
     if parallelization == "hybrid":
-        final_loop_body = "#endif\n" + final_loop_body + "\n#ifndef __CUDACC__"
         header = "#ifdef __CUDACC__\n"
         header += "LOOP("
         bounds_list = []  # type: List[str]
@@ -366,11 +365,13 @@ def simple_loop(
         header += (
             ") {\n" + prefix_loop_with[1] + "\n" + prefix_loop_with[2] + "\n#else\n"
         )
-        footer = (
-            "#else\n} // END LOOP: "
-            + f"for {idx_var[0]}/{idx_var[1]}/{idx_var[2]} over [{i2i1i0_mins[0]},{i2i1i0_maxs[0]})/[{i2i1i0_mins[1]},{i2i1i0_maxs[1]})/[{i2i1i0_mins[2]},{i2i1i0_maxs[2]})"
-            + "\n END_LOOP;\n#endif\n"
-        )
+        final_loop_body = "#endif\n" + final_loop_body + f"""
+#ifdef __CUDACC__
+  }} // END LOOP: for {idx_var[0]}/{idx_var[1]}/{idx_var[2]} over [{i2i1i0_mins[0]},{i2i1i0_maxs[0]})/[{i2i1i0_mins[1]},{i2i1i0_maxs[1]})/[{i2i1i0_mins[2]},{i2i1i0_maxs[2]})
+  END_LOOP;
+#else
+"""
+        footer += "#endif\n"
 
     return (
         header

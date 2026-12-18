@@ -123,7 +123,7 @@ def register_CFunction_bhahaha_find_horizons(
         "bah_enable_general_proper_circumferences": (
             "Use general proper circumferences diagnostic? Enable 1 ; Disable 0",
             0,
-         ),
+        ),
         "bah_max_iterations": (
             "Maximum iterations before giving up. 10000 recommended",
             5000,

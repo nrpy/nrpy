@@ -173,12 +173,6 @@ def generate_kernel_and_launch_code(
             .replace("__device__", "")
             .replace("__host__", "")
         )
-        if parallelization == "hybrid":
-            host_cfunc_decorators = r"""
-#ifdef __CUDACC__
-__device__
-#endif
-""" + host_cfunc_decorators
         device_kernel = GPUKernel(
             kernel_body,
             arg_dict_host,
@@ -190,6 +184,8 @@ __device__
             cfunc_type=cfunc_type,
             decorators=host_cfunc_decorators,
         )
+        if parallelization == "hybrid":
+            body = kernel_body
         # Build the function definition:
         prefunc += device_kernel.CFunction.full_function
 

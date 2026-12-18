@@ -189,31 +189,37 @@ class RKFunction:
         if self.enable_intrinsics and parallelization == "openmp":
             kernel_body = kernel_body.replace("dt", "DT")
             kernel_body = "const REAL_SIMD_ARRAY DT = ConstSIMD(dt);\n" + kernel_body
-        prefunc, new_body = utilities.generate_kernel_and_launch_code(
-            self.name,
-            kernel_body,
-            arg_dict_cuda,
-            self.kernel_params,
-            parallelization=parallelization,
-            comments=comments,
-            launch_dict={
-                "blocks_per_grid": ["(Ntot + threads_in_x_dir - 1) / threads_in_x_dir"],
-                "stream": "params->grid_idx % NUM_STREAMS",
-            },
-            launchblock_with_braces=False,
-            thread_tiling_macro_suffix="MOL_SUBSTEP",
-        )
-        self.body += new_body
-
-        self.name += "__launcher"
+        prefunc = ""
+        new_body = ""
         if parallelization == "hybrid":
+            prefunct = ""
+            self.body += kernel_body 
+            self.name += "__hybrid_kernel"
             self.cfunc_decorators = r"""
 #ifdef __CUDACC__
-__device__
+__host__ __device__
 #endif
 """
         else:
+            prefunc, new_body = utilities.generate_kernel_and_launch_code(
+                self.name,
+                kernel_body,
+                arg_dict_cuda,
+                self.kernel_params,
+                parallelization=parallelization,
+                comments=comments,
+                launch_dict={
+                    "blocks_per_grid": ["(Ntot + threads_in_x_dir - 1) / threads_in_x_dir"],
+                    "stream": "params->grid_idx % NUM_STREAMS",
+                },
+                launchblock_with_braces=False,
+                thread_tiling_macro_suffix="MOL_SUBSTEP",
+            )
+            self.body += new_body
+
+            self.name += "__launcher"
             self.cfunc_decorators = ""
+
         self.CFunction = cfc.CFunction(
             prefunc=prefunc,
             includes=self.includes,

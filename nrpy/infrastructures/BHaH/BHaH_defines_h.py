@@ -619,7 +619,6 @@ do {{ \
         cudaMemcpy((void**)&a->b, &tmp_ptr_##b, sizeof(void *), cudaMemcpyHostToDevice); \
     }} \
 }} while(0); \
-/* In some common header, e.g. cuda_wrap.h */
 """
 
         if parallelization == "hybrid":
