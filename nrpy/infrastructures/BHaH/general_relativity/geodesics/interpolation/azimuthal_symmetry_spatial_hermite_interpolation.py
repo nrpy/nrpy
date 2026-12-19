@@ -5,6 +5,8 @@ Author: Dalton J. Moone
         daltonmoone **at** gmail **dot** com
 """
 
+import sympy as sp
+
 from nrpy.infrastructures.BHaH import BHaH_defines_h as Bdefines_h
 from nrpy.infrastructures.BHaH.xx_tofrom_Cart import (
     register_CFunction_Cart_to_xx_and_nearest_i0i1i2_assume_valid,
@@ -24,10 +26,52 @@ def register_azimuthal_symmetry_spatial_hermite_interpolation(
         use_numerical_spacetime_nghosts=True,
         device_callable=cuda_hermite,
     )
+    # Step 1: Match centered finite differences at both ends of a unit interval.
+    # The two stencils overlap on all but their outermost samples.
+    u = sp.Symbol("u")
+    centered = ""
+    for degree in (3, 5, 7):
+        radius = (degree + 1) // 2
+        powers = sp.Matrix([[u**k for k in range(degree + 1)]])
+        constraints = sp.zeros(degree + 1)
+        samples = sp.zeros(degree + 1, degree + 3)
+        # Each endpoint supplies the value and successive centered derivatives.
+        for order, stencil in enumerate(
+            sp.finite_diff_weights(radius - 1, list(range(-radius, radius + 1)), 0)
+        ):
+            for side in (0, 1):
+                row = 2 * order + side
+                constraints[row, :] = powers.diff(u, order).subs(u, side)
+                samples[row, side : side + degree + 2] = sp.Matrix([stencil[-1]])
+        weights = powers * constraints.inv() * samples
+
+        # Step 2: Evaluate both polynomials about the closer endpoint.
+        centered += rf"""
+    if (degree == {degree}) {{
+      weights->count = {degree + 3};
+"""
+        for index, weight in enumerate(weights):
+            dest = f"reflect ? {degree + 2 - index} : {index}"
+            value = sp.ccode(sp.horner(weight, u))
+            slope = sp.ccode(sp.horner(weight.diff(u), u))
+            centered += rf"""
+      weights->value[{dest}] = {value};
+      weights->derivative[{dest}] = ({slope}) * orientation;
+"""
+        centered += r"""
+      return true;
+    } // END IF: centered spatial weights
+"""
+    # Step 3: Register the spatial weights and ADM interpolation routines.
     Bdefines_h.register_BHaH_defines(
         "time_window_manager_numerical_spatial_hermite",
         r"""
 #define HERMITE_ADM_COMPONENTS 10
+#if !NUMERICAL_CUDA_HERMITE && defined(__AVX2__) && defined(__GNUC__)
+#define HERMITE_AVX2 1
+#else
+#define HERMITE_AVX2 0
+#endif
 #define HERMITE_PACKED_COMPONENTS (HERMITE_ADM_COMPONENTS + HERMITE_EXTRA_COMPONENTS)
 #define HERMITE_EXTRA_COMPONENTS (TIME_WINDOW_MANAGER_NUMERICAL_RT_POINT_RECORD_REAL_COUNT - 13)
 
@@ -36,6 +80,9 @@ typedef struct {
   uint64_t first_point, z_stride;
   REAL native[3];
   double u[HERMITE_MAX_AXIS_SAMPLES];
+#if !NUMERICAL_CUDA_HERMITE
+  uint64_t plane_first, plane_stride;
+#endif
 } NumericalHermiteSpatialStencil;
 
 typedef struct {
@@ -67,10 +114,19 @@ static inline NUMERICAL_GEOMETRY_HD bool spatial_hermite_weights(
   const int width = degree + 2;
   *first_node = (int)hermite_stencil_first(left, count, width);
   const int right_first = (int)hermite_stencil_first(left+1, count, width) - *first_node;
+#if !NUMERICAL_CUDA_HERMITE
+  if (right_first == 1 && isfinite(spacing) && spacing > 0.0 && isfinite(1.0/spacing)) {
+    const double offset = sample_index - left;
+    const bool reflect = offset > 0.5;
+    const double u = reflect ? 1.0 - offset : offset;
+    const double orientation = (reflect ? -1.0 : 1.0) / spacing;
+@CENTERED_WEIGHTS@
+  } // END IF: both stencils centered
+#endif
   double nodes[HERMITE_MAX_AXIS_SAMPLES];
   for (int j = 0; j < right_first + width; ++j)
     nodes[j] = j;
-  if (!hermite_interval_weights(nodes, left - *first_node, 0, right_first, width,
+  if (!hermite_interval_weights(nodes, left - *first_node, NULL, right_first, width,
                                 degree, false, false, sample_index - *first_node, weights))
     return false;
   for (int j = 0; j < weights->count; ++j)
@@ -90,9 +146,9 @@ static inline NUMERICAL_GEOMETRY_HD bool spatial_hermite_weights(
 static inline NUMERICAL_GEOMETRY_HD bool spatial_hermite_stencil(
     const params_struct *params, const REAL cart[3], int degree,
     NumericalHermiteSpatialStencil *stencil) {
-  int nearest[3], selected[3];
-  if (time_window_manager_numerical_resolve_spatial_target_and_stencil(
-          params, cart, NULL, stencil->native, nearest, selected) != TIME_WINDOW_MANAGER_NUMERICAL_SUCCESS)
+  // Hermite selects the bracketing knots directly from the native coordinates.
+  if (time_window_manager_numerical_resolve_spatial_target(
+          params, cart, stencil->native, NULL) != TIME_WINDOW_MANAGER_NUMERICAL_SUCCESS)
     return false;
 
   const int ghosts = params->numerical_spacetime_nghosts;
@@ -109,6 +165,10 @@ static inline NUMERICAL_GEOMETRY_HD bool spatial_hermite_stencil(
   stencil->z_stride = (uint64_t)params->Nxx_plus_2NGHOSTS0;
   stencil->first_point = (uint64_t)first_z * stencil->z_stride + (uint64_t)first_rho;
 #else
+#if !NUMERICAL_CUDA_HERMITE
+  stencil->plane_stride = (uint64_t)params->Nxx_plus_2NGHOSTS0;
+  stencil->plane_first = (uint64_t)first_z * stencil->plane_stride + (uint64_t)first_rho;
+#endif
   for (int j = 0; j < stencil->rho.count; ++j)
     stencil->u[j] = params->xxmin0 + (first_rho+j-ghosts+0.5)*params->dxx0;
   stencil->z_stride = (uint64_t)params->Nxx_plus_2NGHOSTS0 * (uint64_t)params->Nxx_plus_2NGHOSTS1;
@@ -149,11 +209,64 @@ static inline bool hermite_encode_adm(const double g[10], double u, double adm[1
   return true;
 } // END FUNCTION: hermite_encode_adm
 
+#if !NUMERICAL_CUDA_HERMITE
+/**
+ * Encode the first physical azimuthal plane for dense OpenMP metric queries.
+ * Missing planes retain the original per-node calculation.
+ *
+ * @param[in,out] window Mapped slices and their ADM factors.
+ * @param[in] params Stored grid dimensions and native coordinate spacing.
+ * @param photons Active photons in the time slot.
+ * @param degree Spatial Hermite polynomial degree.
+ */
+static inline void hermite_prepare_adm_planes(NumericalTimeWindowManager *window,
+    const params_struct *params, long int photons, int degree) {
+  const size_t nr = params->Nxx_plus_2NGHOSTS0, nz = params->Nxx_plus_2NGHOSTS2;
+  const size_t nphi = params->Nxx_plus_2NGHOSTS1;
+  const int ghosts = params->numerical_spacetime_nghosts;
+  const size_t width = (size_t)degree + 3;
+  // Cache only g4DD. For sparse slots, a direct pass touches fewer points
+  // than encoding the entire reference plane.
+  if (HERMITE_EXTRA_COMPONENTS != 0 || nr == 0 || nz > SIZE_MAX/nr/HERMITE_ADM_COMPONENTS/sizeof(double) ||
+      photons <= 0 || (size_t)photons <= nr*nz/(width*width))
+    return;
+  if (window->adm_planes == NULL) {
+    window->adm_planes = (double **)calloc(window->num_time_slices, sizeof(double *));
+    if (window->adm_planes == NULL)
+      return;
+  } // END IF: allocate slice pointers
+  for (uint64_t i = window->mapped_first_slice; i < window->mapped_last_slice_exclusive; ++i) {
+    if (i % window->time_slice_stride != 0 || window->adm_planes[i] != NULL)
+      continue;
+    const double *grid = time_window_manager_numerical_grid_ptr(window, i);
+    if (grid == NULL)
+      continue;
+    double *plane = (double *)malloc(nr*nz*HERMITE_ADM_COMPONENTS*sizeof(double));
+    if (plane == NULL)
+      return;
+    #pragma omp parallel for schedule(static)
+    for (size_t z = 0; z < nz; ++z) {
+      const size_t row = nr*(ghosts + nphi*z);
+      for (size_t r = 0; r < nr; ++r) {
+        const double *record = grid + (row+r)*TIME_WINDOW_MANAGER_NUMERICAL_RT_POINT_RECORD_REAL_COUNT +
+            TIME_WINDOW_MANAGER_NUMERICAL_RT_COORDINATE_COMPONENT_COUNT;
+        double *point = plane + (z*nr+r)*HERMITE_ADM_COMPONENTS;
+        const double u = params->xxmin0 + ((double)r-ghosts+0.5)*params->dxx0;
+        if (!hermite_encode_adm(record, u, point))
+          point[0] = NAN;
+      } // END LOOP: encode radial ADM samples
+    } // END LOOP: encode reference plane rows
+    window->adm_planes[i] = plane;
+  } // END LOOP: prepare entering slices
+} // END FUNCTION: hermite_prepare_adm_planes
+#endif
+
 /**
  * Evaluate ADM factors and requested derivatives on one stored slice.
  *
  * @param[in] stencil Spatial weights and offsets.
  * @param[in] grid Stored slice records.
+ * @param[in] plane Cached ADM factors or NULL for direct evaluation.
  * @param need_derivatives Whether to differentiate in rho and z.
  * @param need_extra Whether to interpolate saved time derivatives or Christoffels.
  * @param[out] result Interpolated ADM factors, derivatives, and saved fields.
@@ -161,8 +274,58 @@ static inline bool hermite_encode_adm(const double g[10], double u, double adm[1
  */
 static inline NUMERICAL_GEOMETRY_HD bool spatial_hermite_interpolate_slice(
     const NumericalHermiteSpatialStencil *stencil, const double *grid,
-    bool need_derivatives, bool need_extra, NumericalHermiteSlice *result) {
+    const double *plane, bool need_derivatives, bool need_extra, NumericalHermiteSlice *result) {
   *result = (NumericalHermiteSlice){0};
+#if HERMITE_AVX2
+  // Pack ten ADM factors as 4 + 4 + 2 doubles. The rows can start at
+  // unaligned addresses, so copy each group without casting the pointer.
+  typedef double FourDoubles __attribute__((vector_size(32)));
+  typedef double TwoDoubles __attribute__((vector_size(16)));
+  FourDoubles v0 = {0}, v1 = {0}, r0 = {0}, r1 = {0}, z0 = {0}, z1 = {0};
+  TwoDoubles v2 = {0}, r2 = {0}, z2 = {0};
+  // Reuse each radially interpolated row for the value and z derivative.
+  if (plane != NULL && !need_extra) {
+    for (int k = 0; k < stencil->z.count; ++k) {
+      const double wz = stencil->z.value[k];
+      const double dz = need_derivatives ? stencil->z.derivative[k] : 0.0;
+      if (wz == 0.0 && dz == 0.0)
+        continue;
+      const double *row = plane + (stencil->plane_first + (uint64_t)k * stencil->plane_stride) * HERMITE_ADM_COMPONENTS;
+      FourDoubles f0 = {0}, f1 = {0}, dr0 = {0}, dr1 = {0};
+      TwoDoubles f2 = {0}, dr2 = {0};
+      for (int j = 0; j < stencil->rho.count; ++j) {
+        const double wr = stencil->rho.value[j];
+        const double dr = need_derivatives ? stencil->rho.derivative[j] : 0.0;
+        const double *adm = row + j * HERMITE_ADM_COMPONENTS;
+        if (!isfinite(adm[0])) {
+          if (wr * wz == 0.0 && dr * wz == 0.0 && wr * dz == 0.0)
+            continue;
+          return false;
+        } // END IF: invalid contributing sample
+        FourDoubles a, b;
+        TwoDoubles c;
+        __builtin_memcpy(&a, adm, sizeof(a));
+        __builtin_memcpy(&b, adm + 4, sizeof(b));
+        __builtin_memcpy(&c, adm + 8, sizeof(c));
+        f0 += wr * a;
+        f1 += wr * b;
+        f2 += wr * c;
+        dr0 += dr * a;
+        dr1 += dr * b;
+        dr2 += dr * c;
+      } // END LOOP: radial interpolation and derivative
+      v0 += wz * f0;
+      v1 += wz * f1;
+      v2 += wz * f2;
+      r0 += wz * dr0;
+      r1 += wz * dr1;
+      r2 += wz * dr2;
+      z0 += dz * f0;
+      z1 += dz * f1;
+      z2 += dz * f2;
+    } // END LOOP: vertical interpolation and derivative
+  } else {
+#endif
   for (int k = 0; k < stencil->z.count; ++k) {
     const uint64_t row = stencil->first_point + (uint64_t)k * stencil->z_stride;
     for (int j = 0; j < stencil->rho.count; ++j) {
@@ -180,15 +343,43 @@ static inline NUMERICAL_GEOMETRY_HD bool spatial_hermite_interpolate_slice(
       const double *record = grid + (row + (uint64_t)j) *
           TIME_WINDOW_MANAGER_NUMERICAL_RT_POINT_RECORD_REAL_COUNT +
           TIME_WINDOW_MANAGER_NUMERICAL_RT_COORDINATE_COMPONENT_COUNT;
-      double adm[HERMITE_ADM_COMPONENTS];
-      if (!hermite_encode_adm(record, stencil->u[j], adm))
-        return false;
+      double direct[HERMITE_ADM_COMPONENTS];
+      const double *adm = direct;
+#if !NUMERICAL_CUDA_HERMITE
+      if (plane != NULL) {
+        adm = plane + (stencil->plane_first + (uint64_t)k * stencil->plane_stride + (uint64_t)j)*HERMITE_ADM_COMPONENTS;
+        if (!isfinite(adm[0]))
+          return false;
+      } else {
 #endif
+        if (!hermite_encode_adm(record, stencil->u[j], direct))
+          return false;
+#if !NUMERICAL_CUDA_HERMITE
+      } // END ELSE: encode uncached ADM factors
+#endif
+#endif
+#if HERMITE_AVX2
+      FourDoubles a, b;
+      TwoDoubles c;
+      __builtin_memcpy(&a, adm, sizeof(a));
+      __builtin_memcpy(&b, adm + 4, sizeof(b));
+      __builtin_memcpy(&c, adm + 8, sizeof(c));
+      v0 += value * a;
+      v1 += value * b;
+      v2 += value * c;
+      r0 += d_rho * a;
+      r1 += d_rho * b;
+      r2 += d_rho * c;
+      z0 += d_z * a;
+      z1 += d_z * b;
+      z2 += d_z * c;
+#else
       for (int n = 0; n < HERMITE_ADM_COMPONENTS; ++n) {
         result->adm[n] += value * adm[n];
         result->d_rho[n] += d_rho * adm[n];
         result->d_z[n] += d_z * adm[n];
       } // END LOOP: interpolate ADM factors and derivatives
+#endif
       if (need_extra && value != 0.0) {
         for (int n = 0; n < HERMITE_EXTRA_COMPONENTS; ++n) {
           if (!isfinite(record[HERMITE_ADM_COMPONENTS+n]))
@@ -198,7 +389,19 @@ static inline NUMERICAL_GEOMETRY_HD bool spatial_hermite_interpolate_slice(
       } // END IF: separate stored fields contribute
     } // END LOOP: rho stencil
   } // END LOOP: z stencil
+#if HERMITE_AVX2
+  } // END ELSE: direct tensor product
+  __builtin_memcpy(result->adm, &v0, sizeof(v0));
+  __builtin_memcpy(result->adm + 4, &v1, sizeof(v1));
+  __builtin_memcpy(result->adm + 8, &v2, sizeof(v2));
+  __builtin_memcpy(result->d_rho, &r0, sizeof(r0));
+  __builtin_memcpy(result->d_rho + 4, &r1, sizeof(r1));
+  __builtin_memcpy(result->d_rho + 8, &r2, sizeof(r2));
+  __builtin_memcpy(result->d_z, &z0, sizeof(z0));
+  __builtin_memcpy(result->d_z + 4, &z1, sizeof(z1));
+  __builtin_memcpy(result->d_z + 8, &z2, sizeof(z2));
+#endif
   return true;
 } // END FUNCTION: spatial_hermite_interpolate_slice
-""",
+""".replace("@CENTERED_WEIGHTS@", centered),
     )

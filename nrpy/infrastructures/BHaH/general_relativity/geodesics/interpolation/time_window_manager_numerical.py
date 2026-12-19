@@ -516,6 +516,30 @@ NUMERICAL_GEOMETRY_HD void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__Sinh
     } // END FUNCTION: time_window_manager_numerical_contains_cartesian_point
 
     /**
+     * Convert an in-domain Cartesian target to finite native coordinates.
+     *
+     * @param[in] params Runtime coordinate-map and grid parameters.
+     * @param[in] xCart Cartesian target coordinates.
+     * @param[out] xx_target Native target coordinates.
+     * @param[out] automatic_center_idx Nearest native indices, or NULL for coordinates only.
+     * @return TIME_WINDOW_MANAGER_NUMERICAL_SUCCESS or TIME_WINDOW_MANAGER_NUMERICAL_ERROR.
+     */
+    static inline NUMERICAL_GEOMETRY_HD int time_window_manager_numerical_resolve_spatial_target(
+        const params_struct *restrict params, const REAL xCart[3],
+        REAL xx_target[3], int automatic_center_idx[3]) {
+      if (params == NULL || xCart == NULL || xx_target == NULL ||
+          !time_window_manager_numerical_contains_cartesian_point(params, xCart))
+        return TIME_WINDOW_MANAGER_NUMERICAL_ERROR;
+
+      Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__SinhCylindricalv2n2(
+          params, xCart, xx_target, automatic_center_idx);
+      for (int dirn = 0; dirn < 3; dirn++)
+        if (!isfinite((double)xx_target[dirn]))
+          return TIME_WINDOW_MANAGER_NUMERICAL_ERROR;
+      return TIME_WINDOW_MANAGER_NUMERICAL_SUCCESS;
+    } // END FUNCTION: resolve spatial target
+
+    /**
      * Resolve one Cartesian target and its spatial interpolation centers.
      *
      * @param[in] params Runtime coordinate-map and grid parameters.
@@ -533,20 +557,15 @@ NUMERICAL_GEOMETRY_HD void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__Sinh
         REAL xx_target[3],
         int automatic_center_idx[3],
         int selected_center_idx[3]) {
-      if (params == NULL || xCart == NULL || xx_target == NULL ||
-          automatic_center_idx == NULL || selected_center_idx == NULL)
+      if (automatic_center_idx == NULL || selected_center_idx == NULL)
         return TIME_WINDOW_MANAGER_NUMERICAL_ERROR;
 
-      if (!time_window_manager_numerical_contains_cartesian_point(params, xCart))
+      if (time_window_manager_numerical_resolve_spatial_target(
+              params, xCart, xx_target, automatic_center_idx) != TIME_WINDOW_MANAGER_NUMERICAL_SUCCESS)
         return TIME_WINDOW_MANAGER_NUMERICAL_ERROR;
 
-      Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__SinhCylindricalv2n2(
-          params, xCart, xx_target, automatic_center_idx);
-      for (int dirn = 0; dirn < 3; dirn++) {
-        if (!isfinite((double)xx_target[dirn]))
-          return TIME_WINDOW_MANAGER_NUMERICAL_ERROR;
+      for (int dirn = 0; dirn < 3; dirn++)
         selected_center_idx[dirn] = automatic_center_idx[dirn];
-      } // END LOOP: for dirn over native target
 
       if (fixed_center != NULL) {
         selected_center_idx[0] = fixed_center->i0;
@@ -592,6 +611,9 @@ NUMERICAL_GEOMETRY_HD void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__Sinh
       bool prepare_spatial_outlier_flags; // Prepare both stored planes before batch interpolation.
       uint16_t **spatial_outlier_flags; // Outlier flag arrays indexed by stored slice index.
 
+#if NUMERICAL_INTERPOLATION_HERMITE && !NUMERICAL_CUDA_HERMITE
+      double **adm_planes; // Encoded reference planes indexed by stored slice.
+#endif
       uint64_t mapped_first_slice; // First mapped slice, inclusive.
       uint64_t mapped_last_slice_exclusive; // One past the final mapped slice.
       uint64_t mapped_file_offset; // Page-aligned file offset passed to mmap().
@@ -1226,6 +1248,9 @@ NUMERICAL_GEOMETRY_HD void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__Sinh
       ntwm->max_backward_dt_lookahead = 0.0;
       ntwm->dt_numerical_spacetime_data = 0.0;
       ntwm->spatial_mask_threshold = 0.0;
+#if NUMERICAL_INTERPOLATION_HERMITE && !NUMERICAL_CUDA_HERMITE
+      ntwm->adm_planes = NULL;
+#endif
       ntwm->prepare_spatial_outlier_flags = false;
       ntwm->spatial_outlier_flags = NULL;
       ntwm->mapped_first_slice = 0ULL;
@@ -1270,6 +1295,13 @@ NUMERICAL_GEOMETRY_HD void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__Sinh
     static inline void time_window_manager_numerical_free(NumericalTimeWindowManager *ntwm) {
       time_window_manager_numerical_close_mmap(ntwm);
       time_window_manager_numerical_free_outlier_flags(ntwm);
+#if NUMERICAL_INTERPOLATION_HERMITE && !NUMERICAL_CUDA_HERMITE
+      if (ntwm->adm_planes != NULL) {
+        for (uint64_t i = 0; i < ntwm->num_time_slices; ++i)
+          free(ntwm->adm_planes[i]);
+        free(ntwm->adm_planes);
+      } // END IF: release cached reference planes
+#endif
       if (ntwm->slice_times != NULL)
         free(ntwm->slice_times);
       if (ntwm->slice_payload_offsets != NULL)
@@ -1914,7 +1946,16 @@ NUMERICAL_GEOMETRY_HD void Cart_to_xx_and_nearest_i0i1i2_assume_valid__rfm__Sinh
         return TIME_WINDOW_MANAGER_NUMERICAL_ERROR;
       const size_t map_length = (size_t)map_length_u64;
 
-    #if !NUMERICAL_INTERPOLATION_HERMITE
+    #if NUMERICAL_INTERPOLATION_HERMITE && !NUMERICAL_CUDA_HERMITE
+      if (ntwm->adm_planes != NULL) {
+        for (uint64_t i = ntwm->mapped_first_slice; i < ntwm->mapped_last_slice_exclusive; ++i) {
+          if (i < first_slice || i >= last_slice_exclusive) {
+            free(ntwm->adm_planes[i]);
+            ntwm->adm_planes[i] = NULL;
+          } // END IF: slice leaves mapped window
+        } // END LOOP: retain overlapping ADM planes
+      } // END IF: cached reference planes
+    #elif !NUMERICAL_INTERPOLATION_HERMITE
       const uint64_t previous_first = ntwm->mapped_first_slice;
       const uint64_t previous_end = ntwm->mapped_last_slice_exclusive;
     #endif

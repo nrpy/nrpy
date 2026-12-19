@@ -31,16 +31,14 @@ _RECONSTRUCT_METRIC = r"""
  *
  * @param[in] a Interpolated log lapse, shift, and Cholesky factors.
  * @param[in] d ADM derivatives with rows for time, native rho, and native z.
+ * @param[in] l Lower triangular Cholesky factor of the spatial metric.
  * @param[out] g Cartesian metric on the stored azimuthal plane.
  * @param[out] dg Metric derivatives with rows for time, native rho, and native z.
  * @return Whether the lapse and Cholesky diagonal are positive.
  */
 static inline NUMERICAL_GEOMETRY_HD bool hermite_decode_adm(const double a[10], const double d[3][10],
-                               double g[4][4], double dg[3][4][4]) {
+                               const double l[3][3], double g[4][4], double dg[3][4][4]) {
   const double lapse_squared = exp(2.0*a[0]);
-  const double l[3][3] = {
-    {exp(a[4]),0,0}, {a[5],exp(a[7]),0}, {a[6],a[8],exp(a[9])}
-  };
   if (!(lapse_squared > 0.0 && l[0][0] > 0.0 && l[1][1] > 0.0 && l[2][2] > 0.0))
     return false;
   g[0][0] = -lapse_squared;
@@ -137,8 +135,11 @@ static inline NUMERICAL_GEOMETRY_HD bool hermite_cartesian_geometry(
   double angular[10] = {0};
   if (HERMITE_EXTRA_COMPONENTS != 40)
     restore_axisymmetric_sample(native[0], adm, d_adm[1], d_adm[2], d_adm[0], angular);
+  const double l[3][3] = {
+    {exp(adm[4]),0,0}, {adm[5],exp(adm[7]),0}, {adm[6],adm[8],exp(adm[9])}
+  };
   double g[4][4], dg[3][4][4];
-  if (!hermite_decode_adm(adm, d_adm, g, dg))
+  if (!hermite_decode_adm(adm, d_adm, l, g, dg))
     return false;
   if (use_stored_d0) {
     int n = 0;
@@ -159,7 +160,7 @@ static inline NUMERICAL_GEOMETRY_HD bool hermite_cartesian_geometry(
     // Form the rotation-dependent part of g/xx0 before rotating. The
     // transverse trace has zero angular derivative. Use expm1 to retain
     // (L_yy^2-L_xx^2)/xx0 even when L_yy rounds to L_xx.
-    const double l00 = exp(adm[4]), l11 = exp(adm[7]);
+    const double l00 = l[0][0], l11 = l[1][1];
     const double delta = 2.0*xx0*angular[7];
     const double exprel = delta == 0.0 ? 1.0 : expm1(delta)/delta;
     angular_metric[0][1] = angular_metric[1][0] = l00*angular[1];
@@ -249,7 +250,12 @@ static inline NUMERICAL_GEOMETRY_HD termination_type_t hermite_geometry_at_point
     const bool need_extra = geometry != NULL && weight != 0.0 &&
         (HERMITE_EXTRA_COMPONENTS == 40 || use_stored_d0);
     NumericalHermiteSlice result;
-    if (!spatial_hermite_interpolate_slice(&spatial, grid, need_metric_derivatives && weight != 0.0,
+    const double *plane = NULL;
+#if !NUMERICAL_CUDA_HERMITE
+    if (window->adm_planes != NULL)
+      plane = window->adm_planes[slice];
+#endif
+    if (!spatial_hermite_interpolate_slice(&spatial, grid, plane, need_metric_derivatives && weight != 0.0,
                                            need_extra, &result))
       return FAILURE_SPATIAL_INTERPOLATION;
     for (int n = 0; n < 10; ++n) {

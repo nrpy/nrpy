@@ -21,6 +21,15 @@ typedef struct {
   int count;
 } NumericalHermiteWeights;
 
+// The same interval can occur at different query times in many RKF45 stages.
+// Cache the Taylor coefficients, which depend only on the stencil and degree.
+typedef struct {
+  int degree, left, right_first, width;
+  bool freeze_left, freeze_right;
+  double nodes[HERMITE_MAX_AXIS_SAMPLES];
+  double coeff[2][HERMITE_MAX_AXIS_SAMPLES][4];
+} NumericalHermiteInterval;
+
 // Hold the polynomial interval fixed while shifting each knot's derivative
 // stencil inward at the ends of the stored grid.
 static inline NUMERICAL_GEOMETRY_HD long hermite_stencil_first(long knot, long count, int width) {
@@ -63,7 +72,7 @@ static inline NUMERICAL_GEOMETRY_HD void hermite_endpoint_basis(double u, int m,
 // Expand the nodal Lagrange basis about one knot to obtain its finite-difference
 // Taylor coefficients. Use offsets in units of this Hermite interval's width.
 /**
- * Accumulate nodal finite-difference weights for one Hermite endpoint.
+ * Store endpoint coefficients or apply them directly to the Hermite basis.
  *
  * @param[in] times Stencil node coordinates.
  * @param start Index of the first finite-difference node.
@@ -71,15 +80,16 @@ static inline NUMERICAL_GEOMETRY_HD void hermite_endpoint_basis(double u, int m,
  * @param knot Index of the endpoint knot.
  * @param order Highest matched derivative order.
  * @param interval Width of the Hermite interval.
- * @param[in] basis Hermite endpoint weights.
- * @param[in] derivative Hermite endpoint derivative weights.
- * @param[in,out] weights Accumulated nodal weights.
+ * @param[in] basis Hermite endpoint weights for direct evaluation.
+ * @param[in] derivative Hermite endpoint derivatives for direct evaluation.
+ * @param[out] saved Optional Taylor coefficients for later queries of this interval.
+ * @param[in,out] weights Nodal weights for direct evaluation, unused when saving coefficients.
  * @return Whether the finite-difference nodes are distinct and finite.
  */
 static inline NUMERICAL_GEOMETRY_HD bool hermite_add_endpoint_weights(
     const double times[], int start, int width, int knot, int order,
     double interval, const double basis[4], const double derivative[4],
-    NumericalHermiteWeights *weights) {
+    double (*saved)[4], NumericalHermiteWeights *weights) {
   double offset[HERMITE_MAX_AXIS_SAMPLES];
   for (int j = start; j < start + width; ++j)
     offset[j] = (times[j] - times[knot]) / interval;
@@ -96,9 +106,13 @@ static inline NUMERICAL_GEOMETRY_HD bool hermite_add_endpoint_weights(
       coeff[0] *= -offset[i] / difference;
     } // END LOOP: nodal polynomial factors
     for (int k = 1; k <= order; ++k) {
-      weights->value[j] += basis[k] * coeff[k];
-      weights->derivative[j] += derivative[k] * coeff[k];
-    } // END LOOP: add the endpoint derivative contributions
+      if (saved != NULL) {
+        saved[j][k] = coeff[k];
+      } else {
+        weights->value[j] += basis[k] * coeff[k];
+        weights->derivative[j] += derivative[k] * coeff[k];
+      } // END ELSE: direct endpoint evaluation
+    } // END LOOP: endpoint derivative contributions
   } // END LOOP: nodal polynomials
   return true;
 } // END FUNCTION: hermite_add_endpoint_weights
@@ -108,7 +122,7 @@ static inline NUMERICAL_GEOMETRY_HD bool hermite_add_endpoint_weights(
  *
  * @param[in] nodes Stencil node coordinates.
  * @param left Index of the interval's left knot.
- * @param left_first First stencil index for the left knot.
+ * @param[in,out] cache Per-thread time interval, or NULL for direct evaluation.
  * @param right_first First stencil index for the right knot.
  * @param width Samples in a knot stencil.
  * @param degree Hermite polynomial degree.
@@ -119,7 +133,7 @@ static inline NUMERICAL_GEOMETRY_HD bool hermite_add_endpoint_weights(
  * @return Whether the interval and weights are valid.
  */
 static inline NUMERICAL_GEOMETRY_HD bool hermite_interval_weights(
-    const double nodes[], int left, int left_first, int right_first, int width,
+    const double nodes[], int left, NumericalHermiteInterval *cache, int right_first, int width,
     int degree, bool freeze_left, bool freeze_right, double query,
     NumericalHermiteWeights *weights) {
   *weights = (NumericalHermiteWeights){.count = right_first + width};
@@ -128,6 +142,32 @@ static inline NUMERICAL_GEOMETRY_HD bool hermite_interval_weights(
   if (!(interval > 0.0) || !(u >= 0.0 && u <= 1.0))
     return false;
   const int m = (degree+1)/2;
+#if !NUMERICAL_CUDA_HERMITE
+  // Compare the actual knots across time strides and spacetime files.
+  // Finish filling the table before summing, so a repeated query uses
+  // the same floating-point operations on every OpenMP thread.
+  const size_t bytes = weights->count * sizeof(double);
+  if (cache != NULL && (cache->degree != degree || cache->left != left ||
+      cache->right_first != right_first || cache->width != width ||
+      cache->freeze_left != freeze_left || cache->freeze_right != freeze_right ||
+      memcmp(cache->nodes, nodes, bytes) != 0)) {
+    cache->degree = 0;
+    for (int side = 0; side < 2; ++side) {
+      if (side == 0 ? freeze_left : freeze_right)
+        continue;
+      if (!hermite_add_endpoint_weights(nodes, side == 0 ? 0 : right_first, width, left+side,
+                                        m-1, interval, NULL, NULL, cache->coeff[side], NULL))
+        return false;
+    } // END LOOP: compute endpoint coefficients
+    memcpy(cache->nodes, nodes, bytes);
+    cache->left = left;
+    cache->right_first = right_first;
+    cache->width = width;
+    cache->freeze_left = freeze_left;
+    cache->freeze_right = freeze_right;
+    cache->degree = degree;
+  } // END IF: retain interval coefficients
+#endif
   for (int side = 0; side < 2; ++side) {
     double basis[4] = {0}, derivative[4] = {0};
     hermite_endpoint_basis(side == 0 ? u : 1.0-u, m, basis, derivative);
@@ -139,10 +179,21 @@ static inline NUMERICAL_GEOMETRY_HD bool hermite_interval_weights(
     } // END IF: right endpoint
     weights->value[left+side] += basis[0];
     weights->derivative[left+side] += derivative[0];
-    if (!(side == 0 ? freeze_left : freeze_right) &&
-        !hermite_add_endpoint_weights(nodes, side == 0 ? left_first : right_first,
-                                     width, left+side, m-1, interval, basis, derivative, weights))
+    const int start = side == 0 ? 0 : right_first;
+    const bool frozen = side == 0 ? freeze_left : freeze_right;
+    if (frozen)
+      continue;
+    if (cache != NULL) {
+      for (int j = start; j < start + width; ++j) {
+        for (int k = 1; k < m; ++k) {
+          weights->value[j] += basis[k] * cache->coeff[side][j][k];
+          weights->derivative[j] += derivative[k] * cache->coeff[side][j][k];
+        } // END LOOP: matched endpoint derivatives
+      } // END LOOP: cached nodal contributions
+    } else if (!hermite_add_endpoint_weights(nodes, start, width, left+side, m-1, interval,
+                                             basis, derivative, NULL, weights)) {
       return false;
+    } // END ELSE IF: invalid endpoint stencil
   } // END LOOP: interval endpoints
   for (int j = 0; j < weights->count; ++j) {
     weights->derivative[j] /= interval;
@@ -186,7 +237,14 @@ static inline NUMERICAL_GEOMETRY_HD bool temporal_hermite_interpolation_weights(
   double nodes[HERMITE_MAX_AXIS_SAMPLES];
   for (int j = 0; j < right_first + width; ++j)
     nodes[j] = times[*first_slice + (uint64_t)j * stride];
-  return hermite_interval_weights(nodes, (int)(left-first), 0, right_first, width,
+  NumericalHermiteInterval *cache = NULL;
+#if !NUMERICAL_CUDA_HERMITE && defined(__GNUC__)
+  // A collision only replaces an interval on this thread.
+  enum { interval_count = 32 };
+  static __thread NumericalHermiteInterval intervals[interval_count];
+  cache = &intervals[left % interval_count];
+#endif
+  return hermite_interval_weights(nodes, (int)(left-first), cache, right_first, width,
                                   degree, left == 0, left+1 == count-1, query, weights);
 } // END FUNCTION: temporal_hermite_interpolation_weights
 """,

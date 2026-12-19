@@ -1986,6 +1986,9 @@ void numerical_cuda_free(NumericalCudaWorkspace *cuda);
             }} // END IF: slot time window mapping failed
 #if NUMERICAL_CUDA_HERMITE
             numerical_cuda_map_window(*cuda_workspace, &numerical_window, &numerical_params);
+#elif NUMERICAL_INTERPOLATION_HERMITE
+            hermite_prepare_adm_planes(&numerical_window, &numerical_params, tsm.slot_counts[slot_idx],
+                                       commondata->hermite_spatial_degree);
 #endif
         }} // END IF: slot_idx still contained active photons
 
