@@ -193,7 +193,7 @@ class RKFunction:
         new_body = ""
         if parallelization == "hybrid":
             prefunct = ""
-            self.body += kernel_body 
+            self.body += kernel_body
             self.name += "__hybrid_kernel"
             self.cfunc_decorators = r"""
 #ifdef __CUDACC__
@@ -209,7 +209,9 @@ __host__ __device__
                 parallelization=parallelization,
                 comments=comments,
                 launch_dict={
-                    "blocks_per_grid": ["(Ntot + threads_in_x_dir - 1) / threads_in_x_dir"],
+                    "blocks_per_grid": [
+                        "(Ntot + threads_in_x_dir - 1) / threads_in_x_dir"
+                    ],
                     "stream": "params->grid_idx % NUM_STREAMS",
                 },
                 launchblock_with_braces=False,

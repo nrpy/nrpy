@@ -223,7 +223,10 @@ __device__
   } // End LOOP: (itheta, iphi) over (theta, phi)
   END_LOOP; 
 """
-    postfunc = r"""#pragma GCC reset_options // Reset compiler optimizations after the function
+    postfunc = r"""
+#ifdef __CUDACC__
+#pragma GCC reset_options // Reset compiler optimizations after the function
+#endif
 
 #ifdef STANDALONE
 
@@ -439,26 +442,15 @@ int main() {
     cudaGetDeviceProperties(&deviceProp, dev);
     int gridDim = deviceProp.multiProcessorCount;
     void *Args[] = {&d_params, &d_commondata, &d_dst_radii, &d_dst_interp_gfs};
-    int sharesize;
-    int threadsperblock = THREADSPERBLOCK << 1;
-    do {
-      threadsperblock = threadsperblock >> 1;
-      sharesize = sizeof(REAL) * INTERP_ORDER;
-    } while (sharesize > 48000);
+    int sharesize = sizeof(REAL) * INTERP_ORDER;
 #endif
 
     for (int n = 0; n < NUM_TIMES; n++) {
 #ifdef __CUDACC__
       cudaLaunchCooperativeKernel((void *)bah_interpolation_1d_radial_spokes_on_3d_src_grid_kernel, gridDim, THREADSPERBLOCK, Args, sharesize);
-#ifdef DEBUG
-    cudaError_t __err = cudaGetLastError();
-    if (__err != cudaSuccess) {
-      fprint(stderr, "FATAL error: %s %s (%s at %s:%d)\n", "cudaKernel", "bah_interpolation_1d_radial_spokes_on_3d_src_grid_kernel", cudaGetErrorString(__err), __FILE__, __LINE__);
-      fprintf(stderr, "*** FAILED - ABORTING\n");
-      exit(1);
-    }
-#endif
+      cudaCheckErrors(cudaKernel, "bah_interpolation_1d_radial_spokes_on_3d_src_grid_kernel");
       cudaDeviceSynchronize();
+      cudaCheckErrors(cudaKernel, "bah_interpolation_1d_radial_spokes_on_3d_src_grid_kernel");
       BHAH_MEMCPY_DEVICE_TO_HOST(&commondata, d_commondata, sizeof(commondata_struct));
 #else
       bah_interpolation_1d_radial_spokes_on_3d_src_grid_kernel(&params, &commondata, dst_radii, dst_interp_gfs);

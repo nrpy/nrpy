@@ -294,7 +294,9 @@ __device__
 #endif
 """
     postfunc = r"""
+#ifdef __CUDACC__
 #pragma GCC reset_options // Reset compiler optimizations after the function.
+#endif
 
 #ifdef STANDALONE
 
@@ -536,12 +538,21 @@ int main() {
 #ifdef DEBUG
     cudaError_t __err = cudaGetLastError();
     if (__err != cudaSuccess) {
-      fprint(stderr, "FATAL error: %s %s (%s at %s:%d)\n", "cudaKernel", "bah_interpolation_2d_general__uniform_src_grid_kernel", cudaGetErrorString(__err), __FILE__, __LINE__);
+      fprintf(stderr, "FATAL error: %s %s (%s at %s:%d)\n", "cudaKernel", "bah_interpolation_2d_general__uniform_src_grid_kernel", cudaGetErrorString(__err), __FILE__, __LINE__);
       fprintf(stderr, "*** FAILED - ABORTING\n");
       exit(1);
     }
 #endif
       cudaDeviceSynchronize();
+#ifdef DEBUG
+    cudaError_t __err = cudaGetLastError();
+    if (__err != cudaSuccess) {
+      fprintf(stderr, "FATAL error: %s %s (%s at %s:%d)\n", "cudaKernel", "bah_interpolation_2d_general__uniform_src_grid_kernel", cudaGetErrorString(__err), __FILE__, __LINE__);
+      fprintf(stderr, "*** FAILED - ABORTING\n");
+      exit(1);
+    }
+#endif
+
       cudaMemcpy(dst_data[gf], d_dst_data[gf], sizeof(REAL) * NUM_DST_PTS, cudaMemcpyDeviceToHost);
       cudaMemcpy(&error_code, d_error_code, sizeof(int), cudaMemcpyDeviceToHost);
       cudaFree(d_error_code);
