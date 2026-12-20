@@ -45,7 +45,7 @@ Do not file one-off answers. File durable syntheses only when they resolve recur
 
 Classify external URLs in [raw/SOURCES.md](../raw/SOURCES.md) as `background` unless a durable KB claim depends on a version-pinned paper, tag, or frozen excerpt (`external-spec`). Repository code, tests, generated evidence, and repository docs still take precedence per [SCHEMA.md](SCHEMA.md#citation-rules).
 
-When sources conflict or living-source drift cannot be reconciled in the same change, add a 4-column row (`<= 220` B) and `### CONTR-XXXX` subsection in [contradictions.md](contradictions.md) and place `Claim status: contested; contradiction: CONTR-0001.` (or `stale`) with a `#contr-0001` link on every affected leaf. When resolved and verified by its resolution check, reconcile affected leaves, remove all `#contr-*` links, delete the row and subsection, and append the ID to `Retired IDs:`.
+When sources conflict or living-source drift cannot be reconciled in the same change, add a 4-column row (`<= 220` B) and `### CONTR-XXXX` subsection in [contradictions.md](contradictions.md) and place `Claim status: contested; contradiction: CONTR-0001.` (or `stale`) with a `#contr-0001` link on every affected leaf. When resolved and verified by its resolution check, reconcile affected leaves, remove all `#contr-*` links, delete the row and subsection, and append the ID on its own line in [retired-contradiction-ids.txt](retired-contradiction-ids.txt).
 
 ## Safe Reproduction
 

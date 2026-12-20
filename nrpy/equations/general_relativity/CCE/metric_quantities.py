@@ -269,7 +269,7 @@ if __name__ == "__main__":
 
             # Check 2: dt_gammaDD_Cart, with h_rhsDD and cf_rhs replaced by the BSSN_RHSs
             #          expressions, equals BSSN_to_g4Christoffel.gammaDDd0 transformed to
-            #          the Cartesian basis.
+            #          the Cartesian basis, accounting for the trace-free projection.
             brhs = BSSN_RHSs.BSSN_RHSs[coord]
             b2g4c = BSSN_to_g4C.BSSN_to_g4Christoffel(
                 CoordSystem=coord, enable_rfm_precompute=False
@@ -288,12 +288,13 @@ if __name__ == "__main__":
             for expr_src in rhs_map.values():
                 for sym in expr_src.free_symbols:
                     if "_dupD" in str(sym):
-                        upwind_map[sym] = sp.Symbol(
-                            str(sym).replace("_dupD", "_dD"), real=True
-                        )
+                        upwind_map[sym] = sp.Symbol(str(sym).replace("_dupD", "_dD"))
             gammaDDd0_Cart = btrans.basis_transform_tensorDD_from_rfmbasis_to_Cartesian(
                 b2g4c.gammaDDd0
             )
+            # The ADM reconstruction projects AbarDD to zero trace before forming KDD.
+            # Independent samples of aDD carry a trace, so account for that projection.
+            trace_correction = sp.Rational(2, 3) * b2g4c.alpha * b2g4c.trAbar
             for ii in range(3):
                 for jj in range(ii, 3):
                     dt_gamma_chk = (
@@ -302,7 +303,9 @@ if __name__ == "__main__":
                         .xreplace(upwind_map)
                     )
                     assert ve.check_zero(
-                        dt_gamma_chk - gammaDDd0_Cart[ii][jj],
+                        dt_gamma_chk
+                        + trace_correction * gammaDD_Cart_ref[ii][jj]
+                        - gammaDDd0_Cart[ii][jj],
                         fixed_mpfs_for_free_symbols=True,
                     ), f"dt_gammaDD_Cart[{ii}][{jj}] mismatch for cf={cf_choice}"
 

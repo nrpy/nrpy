@@ -1,0 +1,391 @@
+# nrpy/examples/photon_single_geodesic_integrator_analytical.py
+r"""
+Generate a standalone C project for integrating a single photon geodesic.
+
+The generated project evolves one massless test particle in a symbolic
+spacetime recipe using the split RKF45 photon pipeline. Its one-ray initialization
+uses the observer metric tetrad and the shared one-tile angular sample mapping. It
+writes trajectory samples and reports normalization and conserved-quantity
+diagnostics while preserving the Structure of Arrays layout expected by the
+shared geodesic kernels. RKF45 trial and stage diagnostics are enabled by
+default and written to ``rkf45_trials.txt`` and ``rkf45_stages.txt``;
+diagnostic code can be disabled from the command line.
+
+Author: Dalton J. Moone
+        daltonmoone **at** gmail **dot** com
+"""
+
+import argparse
+import math
+import os
+import shutil
+
+import nrpy.params as par
+from nrpy.equations.general_relativity.geodesics.analytic_spacetimes import (
+    Analytic_Spacetimes,
+)
+from nrpy.equations.general_relativity.geodesics.geodesics import Geodesic_Equations
+from nrpy.infrastructures.BHaH import (
+    BHaH_defines_h,
+)
+from nrpy.infrastructures.BHaH import CodeParameters as CPs
+from nrpy.infrastructures.BHaH import Makefile_helpers as Makefile
+from nrpy.infrastructures.BHaH import cmdline_input_and_parfiles as cmdline_parfiles
+from nrpy.infrastructures.BHaH.general_relativity.geodesics import (
+    connections,
+    conserved_quantities,
+    g4DD_metric,
+    main_single,
+    normalization_constraint,
+)
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.geodesic_codegen import (
+    geodesic_openmp_defines,
+)
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.photon import (
+    calculate_ode_rhs_kernel,
+    event_detection_manager_kernel,
+    find_plane_crossings_brent,
+    handle_non_terminal_plane_intersection,
+    handle_terminal_plane_intersection,
+    interpolation_kernel,
+    normal_observer_log_energy,
+    photon_momentum_to_normalized_kernel,
+    rkf45_finalize_and_control_kernel,
+    rkf45_stage_update,
+    set_initial_conditions_kernel,
+    single_integrator_analytical,
+)
+from nrpy.infrastructures.BHaH.general_relativity.geodesics.raytracing_example_helper import (
+    add_photon_cli,
+    adjust_photon_observer_defaults,
+    adjust_photon_plane_defaults,
+    validate_photon_plane_cli,
+)
+
+SUPPORTED_ANALYTICAL_SPACETIMES = (
+    "KerrSchild_Cartesian",
+    "BrillLindquist_InitialData_Static_Cartesian",
+)
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    """
+    Build the analytical photon single-geodesic generator argument parser.
+
+    :return: Configured command-line argument parser.
+    """
+    parser = argparse.ArgumentParser(
+        description=(
+            "Generate a standalone analytical photon geodesic project using "
+            "the shared observer-tetrad initializer."
+        )
+    )
+    parser.add_argument(
+        "--outdir",
+        type=str,
+        default="project",
+        help="Parent directory for the generated C project.",
+    )
+    parser.add_argument(
+        "--spacetime",
+        choices=SUPPORTED_ANALYTICAL_SPACETIMES,
+        default="KerrSchild_Cartesian",
+        help="Symbolic spacetime recipe used for photon evolution.",
+    )
+    parser.add_argument(
+        "--eom",
+        choices=("geodesic", "normalized"),
+        default="geodesic",
+        help="Photon equations of motion; default: geodesic.",
+    )
+    add_photon_cli(parser, require_fov=False)
+    parser.add_argument(
+        "--t-start",
+        type=float,
+        default=0.0,
+        help="Initial observer-event coordinate time; default: 0.0.",
+    )
+    parser.add_argument(
+        "--rkf45-log-energy-tolerance",
+        type=float,
+        metavar="VALUE",
+        help="Normalized-EOM tolerance for the u=ln(abs(alpha*p^0)) state.",
+    )
+    trial_debug_group = parser.add_mutually_exclusive_group()
+    trial_debug_group.add_argument(
+        "--enable-rkf45-trial-debug",
+        dest="enable_rkf45_trial_debug",
+        action="store_true",
+        help="Enable per-trial and per-stage RKF45 diagnostics (default).",
+    )
+    trial_debug_group.add_argument(
+        "--disable-rkf45-trial-debug",
+        dest="enable_rkf45_trial_debug",
+        action="store_false",
+        help="Disable per-trial and per-stage RKF45 diagnostics.",
+    )
+    parser.set_defaults(enable_rkf45_trial_debug=True)
+    return parser
+
+
+if __name__ == "__main__":
+    import sys
+
+    if len(sys.argv) == 1:
+        _build_parser().print_help()
+        sys.exit(0)
+    arg_parser = _build_parser()
+    args = arg_parser.parse_args()
+    if args.rkf45_max_consecutive_min_steps is not None and not (
+        0 <= args.rkf45_max_consecutive_min_steps <= 2147483647
+    ):
+        arg_parser.error(
+            "--rkf45-max-consecutive-min-steps must be between 0 and 2147483647."
+        )
+
+    a_range = args.a_range if args.a_range is not None else [0.0, 1.0]
+    b_range = args.b_range if args.b_range is not None else [0.0, 1.0]
+    for option, bounds in (("--a-range", a_range), ("--b-range", b_range)):
+        if not all(math.isfinite(value) for value in bounds) or not (
+            0.0 <= bounds[0] < bounds[1] <= 1.0
+        ):
+            arg_parser.error(
+                f"{option} requires finite bounds with 0 <= MIN < MAX <= 1."
+            )
+
+    if any(value <= 0.0 for value in args.observer_fov):
+        raise ValueError("--observer-fov values must be positive.")
+    if args.escape_radius <= 0.0:
+        raise ValueError("--escape-radius must be positive.")
+    validate_photon_plane_cli(args)
+    normalized_eom = args.eom == "normalized"
+
+    # Step 1: Select the BHaH OpenMP backend for this example.
+    par.set_parval_from_str("Infrastructure", "BHaH")
+    par.set_parval_from_str("parallelization", "openmp")
+
+    # Step 2: Define project-level constants and output paths.
+    project_name = "photon_single_geodesic_integrator_analytical"
+    project_dir = os.path.abspath(os.path.join(args.outdir, project_name))
+    parfile_path = os.path.join(project_dir, f"{project_name}.par")
+
+    SPACETIME = args.spacetime
+    PARTICLE = "photon"
+    GEO_KEY = f"{SPACETIME}_{PARTICLE}"
+
+    # Step 3: Recreate the generated project directory.
+    shutil.rmtree(project_dir, ignore_errors=True)
+    os.makedirs(project_dir, exist_ok=True)
+
+    # Step 4: Acquire symbolic data for the selected spacetime.
+    print(f"Acquiring symbolic data for {GEO_KEY}...")
+    metric_data = Analytic_Spacetimes[SPACETIME]
+    geodesic_data = Geodesic_Equations[GEO_KEY]
+
+    # Step 5: Register the shared physics and diagnostics kernels.
+    print("Registering Split-Pipeline Physics Kernels...")
+    g4DD_metric.g4DD_metric(metric_data.g4DD, SPACETIME, PARTICLE)
+    connections.connections(geodesic_data.Gamma4UDD, SPACETIME, PARTICLE)
+    u_expr, PiD_exprs = geodesic_data.photon_momentum_to_normalized_quantities()
+    if normalized_eom:
+        normalization_constraint.normalization_constraint(
+            geodesic_data.normalization_constraint_photon_normalized(),
+            PARTICLE,
+            normalized_eom=True,
+        )
+        photon_momentum_to_normalized_kernel.photon_momentum_to_normalized_kernel(
+            u_expr, PiD_exprs
+        )
+    else:
+        conserved_quantities.conserved_quantities(SPACETIME, PARTICLE)
+        normalization_constraint.normalization_constraint(
+            geodesic_data.norm_constraint_expr, PARTICLE, scale_photon_momentum=True
+        )
+        normal_observer_log_energy.normal_observer_log_energy(u_expr)
+
+    set_initial_conditions_kernel.register_photon_batch_structs()
+    set_initial_conditions_kernel.set_initial_conditions_kernel(
+        normalized_eom=normalized_eom, initialize_plane_sides=True
+    )
+    interpolation_kernel.interpolation_kernel(SPACETIME)
+    geodesic_rhs = (
+        geodesic_data.geodesic_eom_rhs_photon_normalized_christoffel()
+        if normalized_eom
+        else geodesic_data.geodesic_eom_rhs_photon_christoffel()
+    )
+    calculate_ode_rhs_kernel.calculate_ode_rhs_kernel(
+        geodesic_rhs,
+        geodesic_data.xx,
+        rhs_uses_metric_derivatives=False,
+        normalized_eom=normalized_eom,
+    )
+    rkf45_stage_update.rkf45_stage_update()
+    rkf45_finalize_and_control_kernel.rkf45_finalize_and_control_kernel(
+        normalized_eom=normalized_eom,
+        enable_rkf45_trial_debug=args.enable_rkf45_trial_debug,
+    )
+
+    # Step 5.a: Register accepted-step crossing records and plane projections.
+    find_plane_crossings_brent.register_plane_crossing_candidates()
+    find_plane_crossings_brent.register_plane_crossing_root()
+    handle_terminal_plane_intersection.register_terminal_plane_crossing_result()
+    handle_non_terminal_plane_intersection.register_non_terminal_plane_crossing_result()
+    handle_terminal_plane_intersection.handle_terminal_plane_intersection(
+        normalized_eom=normalized_eom
+    )
+    handle_non_terminal_plane_intersection.handle_non_terminal_plane_intersection(
+        normalized_eom=normalized_eom
+    )
+    event_detection_manager_kernel.event_detection_manager_kernel(
+        normalized_eom=normalized_eom, analytical=True
+    )
+    find_plane_crossings_brent.find_plane_crossings_brent_analytical(
+        spacetime_name=SPACETIME, normalized_eom=normalized_eom
+    )
+
+    # Step 5.b: Register the single-ray C main function.
+    single_integrator_analytical.single_integrator_analytical(
+        SPACETIME,
+        PARTICLE,
+        normalized_eom=normalized_eom,
+        enable_rkf45_trial_debug=args.enable_rkf45_trial_debug,
+    )
+    main_single.main_single("single_integrator_analytical")
+
+    # Step 6: Set relevant CodeParameter defaults.
+    par.adjust_CodeParam_default("rkf45_absolute_error_tolerance", 1e-17)
+    par.adjust_CodeParam_default("rkf45_error_tolerance", 1e-17)
+    par.adjust_CodeParam_default("rkf45_h_max", 10.0)
+    par.adjust_CodeParam_default("rkf45_h_min", 1e-20)
+    par.adjust_CodeParam_default("rkf45_max_retries", 15)
+    par.adjust_CodeParam_default(
+        "plane_crossing_residual_tolerance", args.plane_crossing_residual_tolerance
+    )
+    par.adjust_CodeParam_default(
+        "plane_crossing_parameter_tolerance", args.plane_crossing_parameter_tolerance
+    )
+    adjust_photon_observer_defaults(args, a_range, b_range)
+    par.adjust_CodeParam_default("t_start", args.t_start)
+    par.adjust_CodeParam_default("initial_h", -0.1 if normalized_eom else 0.1)
+    par.adjust_CodeParam_default("r_escape", args.escape_radius)
+    par.adjust_CodeParam_default("evolution_measure_max", 3.0)
+
+    adjust_photon_plane_defaults(args)
+
+    if args.initial_step is not None:
+        if args.initial_step <= 0.0:
+            raise ValueError("--initial-step must be positive.")
+        par.adjust_CodeParam_default(
+            "initial_h", -args.initial_step if normalized_eom else args.initial_step
+        )
+    if args.rkf45_tolerances is not None:
+        absolute_tolerance, relative_tolerance = args.rkf45_tolerances
+        if absolute_tolerance <= 0.0 or relative_tolerance <= 0.0:
+            raise ValueError("RKF45 tolerances must be positive.")
+        par.adjust_CodeParam_default(
+            "rkf45_absolute_error_tolerance", absolute_tolerance
+        )
+        par.adjust_CodeParam_default("rkf45_error_tolerance", relative_tolerance)
+    if args.rkf45_step_range is not None:
+        h_min, h_max = args.rkf45_step_range
+        if h_min <= 0.0 or h_max < h_min:
+            raise ValueError("Invalid RKF45 step range.")
+        par.adjust_CodeParam_default("rkf45_h_min", h_min)
+        par.adjust_CodeParam_default("rkf45_h_max", h_max)
+    if args.rkf45_max_retries is not None:
+        if args.rkf45_max_retries < 0:
+            raise ValueError("--rkf45-max-retries must be nonnegative.")
+        par.adjust_CodeParam_default("rkf45_max_retries", args.rkf45_max_retries)
+    if args.rkf45_max_consecutive_min_steps is not None:
+        par.adjust_CodeParam_default(
+            "rkf45_max_consecutive_min_steps", args.rkf45_max_consecutive_min_steps
+        )
+    if args.evolution_measure_max is not None:
+        if args.evolution_measure_max <= 0.0:
+            raise ValueError("--evolution-measure-max must be positive.")
+        par.adjust_CodeParam_default(
+            "evolution_measure_max", args.evolution_measure_max
+        )
+    if args.rkf45_log_energy_tolerance is not None:
+        if not normalized_eom:
+            raise ValueError("--rkf45-log-energy-tolerance requires --eom normalized.")
+        if args.rkf45_log_energy_tolerance <= 0.0:
+            raise ValueError("--rkf45-log-energy-tolerance must be positive.")
+        par.adjust_CodeParam_default(
+            "rkf45_log_energy_tolerance", args.rkf45_log_energy_tolerance
+        )
+
+    print(
+        " -> RKF45 trial/stage debugging: "
+        f"{'enabled' if args.enable_rkf45_trial_debug else 'disabled'}"
+    )
+
+    # Step 7: Generate headers, default parameters, and the Makefile.
+    print("Generating header files and Makefile...")
+    CPs.write_CodeParameters_h_files(set_commondata_only=True, project_dir=project_dir)
+    CPs.register_CFunctions_params_commondata_struct_set_to_default()
+
+    cmdline_parfiles.generate_default_parfile(
+        project_dir=project_dir, project_name=project_name
+    )
+    cmdline_parfiles.register_CFunction_cmdline_input_and_parfile_parser(
+        project_name=project_name
+    )
+
+    # BHAH_MALLOC expects an assignable lvalue, so keep direct forwarding in
+    # these CPU-only macro definitions.
+    cpu_macros = geodesic_openmp_defines()
+
+    BHaH_defines_h.output_BHaH_defines_h(
+        project_dir=project_dir,
+        enable_rfm_precompute=False,
+        supplemental_defines_dict=cpu_macros,
+    )
+
+    addl_cflags = [
+        "-fopenmp",
+        "-O3",
+        "-DDEBUG",
+        "-Wno-stringop-truncation",
+    ]
+    addl_libs = ["-lm"]
+    Makefile.output_CFunctions_function_prototypes_and_construct_Makefile(
+        project_dir=project_dir,
+        project_name=project_name,
+        exec_or_library_name=project_name,
+        compiler_opt_option="fast",
+        addl_CFLAGS=addl_cflags,
+        addl_libraries=addl_libs,
+        CC="gcc",
+        src_code_file_ext="c",
+    )
+
+    # Step 8: Copy the trajectory-visualization helper and print usage.
+    vis_dir = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "geodesic_visualizations"
+    )
+    vis_script_src = os.path.join(vis_dir, "visualize_trajectory.py")
+
+    if os.path.exists(vis_script_src):
+        shutil.copy(vis_script_src, project_dir)
+    else:
+        print(
+            f"Warning: Visualization script not found at {vis_script_src}. "
+            "Please ensure it exists."
+        )
+
+    print(
+        f"Finished! Now go into {project_dir} and type `make` to build, "
+        f"then ./{project_name} to run."
+    )
+    print(f"    Parameter file can be found at {parfile_path}\n")
+    print(
+        "    To generate the trajectory plot after running the C executable, "
+        "ensure you have the required Python packages:"
+    )
+    print("    pip install matplotlib numpy\n")
+    print(
+        "    Then, execute the visualization script directly from the "
+        "project directory:"
+    )
+    print("    python3 visualize_trajectory.py --particle_type Photon\n")

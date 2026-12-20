@@ -22,6 +22,7 @@ import sympy as sp
 # Import NRPy core modules
 import nrpy.c_codegen as ccg
 import nrpy.c_function as cfc
+import nrpy.params as par
 from nrpy.equations.general_relativity.geodesics.analytic_spacetimes import (
     Analytic_Spacetimes,
 )
@@ -96,6 +97,12 @@ def connections(
     @param f_local Thread-local array containing the 1D flattened state vector.
     @param Gamma_local Thread-local array where the connection components are stored."""
     cfunc_type = "BHAH_HD_INLINE void"
+    if PARTICLE == "photon":
+        cfunc_type = (
+            "__host__ __device__ void"
+            if par.parval_from_str("parallelization") == "cuda"
+            else "void"
+        )
     name = f"connections_{spacetime_name}"
     params = (
         "const commondata_struct *restrict commondata, "
