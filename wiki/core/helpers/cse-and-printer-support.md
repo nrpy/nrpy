@@ -11,7 +11,10 @@
 
 ### CSE Preprocessing, Deterministic Sorting, And Register-Pressure Ordering
 
-`cse_preprocess()` accepts either one SymPy expression or a list of expressions and returns a list plus a symbol-to-rational dictionary. It walks each expression through `ExprTree`, replaces non-power integer and rational constants with generated symbols, can declare `_NegativeOne_`, can factor on the generated rational symbols, and can optionally factor negative-one symbols.
+`cse_preprocess()` accepts either one SymPy expression or a list of expressions and returns a list plus a symbol-to-rational dictionary. It replaces integer and rational coefficients with generated symbols. Within each input expression, it reuses rewritten subexpressions by object identity. Only the constant mappings carry over to the next expression in the list. The initial pass checks rational leaves at each occurrence. It leaves rational bases and exponents unchanged except for −1 when `declare_neg1_as_symbol` is enabled. After factoring, the function can still replace a remaining literal 1, including an exponent, with the generated symbol for 1. The function builds an `ExprTree` only for factoring, folding powers of `_NegativeOne_`, or debugging.
+
+Evidence (descriptive behavior): `cse_preprocess_postprocess.py::cse_preprocess`.
+
 Before any replacement it raises `ValueError` when an input symbol is spelled like a constant it generates: `<prefix>_Integer_N`, `<prefix>_Rational_N_M`, or `<prefix>_NegativeOne_`, or one of these with the leading `dbl` of a SIMD backing value. With `enable_cse_preprocess` or `enable_simd`, `c_codegen()` applies the same test, `is_generated_constant_name()`, to the identifiers of its output strings. The factoring passes over function arguments skip a function that has no arguments or whose first argument is not a SymPy expression.
 With `declare_neg1_as_symbol`, a power of `<prefix>_NegativeOne_` folds to `<prefix>_NegativeOne_` or `<prefix>_Integer_1`, by parity, only when its exponent is an integer; an even power registers `<prefix>_Integer_1` among the generated constants. With `debug=True`, it builds a separate `debug_tree` from the processed expression, replaces the generated symbols by their rational values, reconstructs that tree, and raises `ValueError` when `sp.simplify()` of its difference from the input expression is nonzero.
 
