@@ -167,7 +167,7 @@ def cse_preprocess(
     >>> polys = [x**5 + y*x + k for k in (2, 3, 4)]
     >>> roots = [sp.RootSum(p, sp.Lambda(x, sp.exp(x)), x, auto=False) for p in polys]
     >>> out, constants = cse_preprocess(sp.Tuple(*roots), factor=False)
-    >>> [r.expr.xreplace(constants) for r in out[0]]
+    >>> [r.poly.as_expr(x).xreplace(constants) for r in out[0]]
     [x**5 + x*y + 2, x**5 + x*y + 3, x**5 + x*y + 4]
     >>> list(constants.values())
     [2, 3, 4]
@@ -211,7 +211,7 @@ def cse_preprocess(
     map_rat_to_sym: Dict[sp.Rational, sp.Expr] = {}
 
     # Step 3: Decide how to represent a rational number at its current position.
-    def _replace_rational(node: sp.Rational, in_power: bool) -> sp.Basic:
+    def _replace_rational(node: sp.Rational, in_power: bool) -> sp.Expr:
         """
         Register a coefficient's magnitude before its sign in traversal order.
 
@@ -280,6 +280,7 @@ def cse_preprocess(
         # as in ExprTree.reconstruct().
         is_power = node.func == sp.Pow
         args = [_replace_constants(arg, is_power) for arg in node.args]
+        result: sp.Basic
         try:
             result = node.func(*args, evaluate=False)
         except TypeError:
