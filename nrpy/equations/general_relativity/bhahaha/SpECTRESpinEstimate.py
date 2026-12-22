@@ -259,9 +259,9 @@ class SpECTRESpinEstimateClass:
 
         # Flux for div(R grad z): F^A = sqrt(q) * R * q^{AB} * z_,B
         self._SE_flux_densityU = ixp.declarerank1("SE_flux_densityU", dimension=2)
-        self._SE_flux_densityU_expr = [sp.sympify(0), sp.sympify(0)]
+        self._SE_flux_densityU_expr: List[sp.Expr] = [sp.sympify(0), sp.sympify(0)]
         for A in range(2):
-            tmp = sp.sympify(0)
+            tmp: sp.Expr = sp.sympify(0)
             for B in range(2):
                 tmp += self._sqrtq * self._R * self._SE_qUU[A][B] * self._SE_zeta_dD[B]
             self._SE_flux_densityU_expr[A] = tmp
@@ -658,7 +658,7 @@ class SpECTRESpinEstimateClass:
         for C in range(2):
             for A in range(2):
                 for B in range(2):
-                    val = sp.sympify(0)
+                    val: sp.Expr = sp.sympify(0)
                     for D in range(2):
                         val += (
                             sp.Rational(1, 2)
@@ -677,7 +677,7 @@ class SpECTRESpinEstimateClass:
             for C in range(2):
                 for A in range(2):
                     for B in range(2):
-                        term = sp.sympify(0)
+                        term: sp.Expr = sp.sympify(0)
                         for D in range(2):
                             bracket = (
                                 self._SE_qDD_dD[B][D][A]

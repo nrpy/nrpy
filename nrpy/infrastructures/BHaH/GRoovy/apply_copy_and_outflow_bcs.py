@@ -43,7 +43,8 @@ def _groovy_simplify(coord_system: str, expr: sp.Expr) -> sp.Expr:
     :return: Simplified expression.
     """
     if "Sinh" in coord_system:
-        return sp.together(expr)
+        result: sp.Expr = sp.together(expr)
+        return result
     return sp.simplify(expr)
 
 

@@ -51,7 +51,7 @@ class SEOBNRv5_Coprecessing_Rotations:
         :param m2: Second magnetic index.
         :return: Symbolic template expression d^l_{m1,m2}(_WIGNER_BETA).
         """
-        d_val = sp.sympify(0)
+        d_val: sp.Expr = sp.sympify(0)
         k_min = max(0, m2 - m1)
         k_max = min(l - m1, l + m2)
 
@@ -124,8 +124,8 @@ class SEOBNRv5_Coprecessing_Rotations:
         :param modes: List of ``(l, m)`` co-precessing modes with ``m >= 0``.
         :return: Tuple ``(h_plus_expr, h_cross_expr)`` of symbolic polarizations.
         """
-        h_plus_expr = sp.sympify(0)
-        h_cross_expr = sp.sympify(0)
+        h_plus_expr: sp.Expr = sp.sympify(0)
+        h_cross_expr: sp.Expr = sp.sympify(0)
 
         for l, m in modes:
             hR = sp.Symbol(f"hP_l{l}m{m}_Re", real=True)

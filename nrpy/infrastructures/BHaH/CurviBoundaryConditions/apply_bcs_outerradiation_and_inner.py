@@ -161,7 +161,7 @@ inverse_fisheye_geometry__N{n}(params, x, false, J, K, g, dg, ddg);
 #   for \partial_i f with arbitrary upwinding:
 def get_arb_offset_FD_coeffs_indices(
     FDORDER: int, offset: int, deriv: int
-) -> Tuple[List[sp.Number], List[int]]:
+) -> Tuple[List[sp.Rational], List[int]]:
     """
     Generate finite-difference coefficients for partial derivatives with arbitrary upwinding.
 
@@ -252,8 +252,7 @@ const REAL *restrict gf, const int i0,const int i1,const int i2, const int offse
                 continue
             # We store the absolute value in the dictionary to avoid
             # duplicate assignments
-            sign = -1 if coeff <= 0 else 1
-            decl_coeff = coeff * sign
+            decl_coeff = sp.Rational(abs(coeff.p), coeff.q)
             if decl_coeff in rational_dict:
                 continue
             v = f"Rational_decl__{decl_coeff.p}_{decl_coeff.q}"
@@ -272,8 +271,7 @@ const REAL *restrict gf, const int i0,const int i1,const int i2, const int offse
             offset_str: str = str(indices[i])
 
             # Build key since it's abs(coeff)
-            sign = -1 if coeff <= 0 else 1
-            decl_coeff = coeff * sign
+            decl_coeff = sp.Rational(abs(coeff.p), coeff.q)
 
             # ensure the correct sign is applied
             # in the upwind algorithm

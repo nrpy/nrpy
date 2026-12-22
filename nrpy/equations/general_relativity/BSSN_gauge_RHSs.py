@@ -126,7 +126,7 @@ def BSSN_gauge_RHSs(
 
     # Implement the 1+log lapse condition
     EvolvedConformalFactor_cf = par.parval_from_str("EvolvedConformalFactor_cf")
-    alpha_rhs = sp.sympify(0)
+    alpha_rhs: sp.Expr = sp.sympify(0)
     if LapseEvolutionOption == "OnePlusLog":
         alpha_rhs = -2 * alpha * trK
         alpha_dupD = ixp.declarerank1("alpha_dupD")

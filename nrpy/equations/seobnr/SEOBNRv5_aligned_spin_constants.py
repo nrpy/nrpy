@@ -180,8 +180,8 @@ class SEOBNR_aligned_spin_constants:
             self.a6, self.Delta_t_NS = sp.symbols("a6 Delta_t_NS", real=True)
             # In non-spinning calibration, spin-dependent calibration terms are disabled:
             # we set dSO and Delta_t_S to 0. The calibration workflow should supply chi1=chi2=0.
-            self.dSO = sp.sympify(0)
-            self.Delta_t_S = sp.sympify(0)
+            self.dSO: sp.Expr = sp.sympify(0)
+            self.Delta_t_S: sp.Expr = sp.sympify(0)
         elif calibration_spin:
             # In the second (spin-aligned) calibration stage,
             # the calibration algorithm injects values of a_6 and Delta_t
@@ -552,7 +552,7 @@ class SEOBNR_aligned_spin_constants:
         EISCOeff = sp.sqrt(1 - 2 / (3 * rISCOeff))
         aeff_j = [1, aeff, aeff**2, aeff**3, aeff**4]
         nu_i = [1, nu, nu**2, nu**3]
-        ksum = sp.sympify(0)
+        ksum: sp.Expr = sp.sympify(0)
         for i in range(nM + 1):
             for j in range(nJ + 1):
                 ksum += k[i, j] * nu_i[i] * aeff_j[j]

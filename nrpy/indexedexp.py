@@ -1325,9 +1325,7 @@ def LeviCivitaSymbol_dim3_rank3() -> List[List[List[int]]]:
         for j in range(3):
             for k in range(3):
                 # From https://codegolf.stackexchange.com/questions/160359/levi-civita-symbol :
-                LeviCivitaSymbol[i][j][k] = (
-                    (i - j) * (j - k) * (k - i) * sp.Rational(1, 2)
-                )
+                LeviCivitaSymbol[i][j][k] = ((i - j) * (j - k) * (k - i)) // 2
     return LeviCivitaSymbol
 
 

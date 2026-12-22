@@ -74,7 +74,7 @@ def T4UU_and_ADM_to_SDD_SD_S_rho(
             S += gammaUU[i][j] * SDD[i][j]
 
     # Step 3.d: rho = n_{mu} n_{nu} T^{mu nu}
-    rho = zero
+    rho: sp.Expr = zero
     for mu in range(4):
         for nu in range(4):
             rho += n4D[mu] * n4D[nu] * T4UU[mu][nu]

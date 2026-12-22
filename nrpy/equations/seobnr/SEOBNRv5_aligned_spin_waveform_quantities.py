@@ -1320,7 +1320,7 @@ class SEOBNRv5_aligned_spin_waveform_quantities:
 
         :return: The symbolic expression representing the flux.
         """
-        factorized_flux = sp.sympify(0)
+        factorized_flux: sp.Expr = sp.sympify(0)
         for l in range(2, 9):
             for m in range(1, l + 1):
                 if not (l + m) % 2:

@@ -314,7 +314,7 @@ class FishboneMoncriefID:
         for i in range(3):
             self.BmagU[i] = BtildeU[i] / sp.sqrt(gammaDET)
 
-        BU0_u = sp.sympify(0)
+        BU0_u: sp.Expr = sp.sympify(0)
         for i in range(3):
             BU0_u += uKS4D[i + 1] * self.BmagU[i] / alpha
 

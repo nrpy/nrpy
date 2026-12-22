@@ -130,7 +130,7 @@ class ReferenceMetric:
             == par.parval_from_str("CoordSystem_to_register_CodeParameters")
         ) or (par.parval_from_str("CoordSystem_to_register_CodeParameters") == "All")
         self.requires_NewtonRaphson_for_Cart_to_xx = False
-        self.NewtonRaphson_f_of_xx = [sp.sympify(0)] * 3
+        self.NewtonRaphson_f_of_xx: List[sp.Expr] = [sp.sympify(0)] * 3
 
         # START: RFM PRECOMPUTE STUFF
         # Must be set in terms of generic functions of xx[]s

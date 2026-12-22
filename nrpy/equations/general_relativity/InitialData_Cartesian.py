@@ -128,7 +128,7 @@ class InitialData_Cartesian:
         z = self.z
 
         # Step 2.b: Set psi, the conformal factor:
-        psi = sp.sympify(1)
+        psi: sp.Expr = sp.sympify(1)
         psi += BH1_mass / ( 2 * sp.sqrt((x-BH1_posn_x)**2 + (y-BH1_posn_y)**2 + (z-BH1_posn_z)**2) )
         psi += BH2_mass / ( 2 * sp.sqrt((x-BH2_posn_x)**2 + (y-BH2_posn_y)**2 + (z-BH2_posn_z)**2) )
 

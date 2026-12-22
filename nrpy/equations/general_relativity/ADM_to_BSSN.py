@@ -93,7 +93,7 @@ class ADM_to_BSSN:
                 ][j]
         _gammabarUU, gammabarDET = ixp.symm_matrix_inverter3x3(self.gammabarDD)
 
-        self.cf = sp.sympify(0)
+        self.cf: sp.Expr = sp.sympify(0)
 
         EvolvedConformalFactor_cf = par.parval_from_str("EvolvedConformalFactor_cf")
         if EvolvedConformalFactor_cf == "phi":

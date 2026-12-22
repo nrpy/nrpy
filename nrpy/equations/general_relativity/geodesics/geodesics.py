@@ -133,7 +133,7 @@ class GeodesicEquations:
             # Exploit symmetry by looping over the upper triangle of the lower indices
             for mu in range(4):
                 for nu in range(mu, 4):
-                    term = sp.sympify(0)
+                    term: sp.Expr = sp.sympify(0)
                     # Sum over the dummy index beta
                     for beta in range(4):
                         term += (
@@ -568,7 +568,7 @@ class GeodesicEquations:
         for alpha in range(4):
             for mu in range(4):
                 for nu in range(mu, 4):
-                    term = sp.sympify(0)
+                    term: sp.Expr = sp.sympify(0)
                     for beta in range(4):
                         term += (
                             sp.Rational(1, 2)
@@ -1007,7 +1007,7 @@ if __name__ == "__main__":
     sample_rho = sp.Rational(5, 4)
     sample_phi = sp.Rational(2, 5)
     sample_z = sp.Rational(7, 10)
-    cylindrical_sample_values: Dict[sp.Basic, sp.Basic] = {
+    cylindrical_sample_values: Dict[sp.Basic, sp.Expr] = {
         cylindrical_xx[0]: sample_rho,
         cylindrical_xx[1]: sample_phi,
         cylindrical_xx[2]: sample_z,
