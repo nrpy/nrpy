@@ -74,17 +74,26 @@ def register_CFunction_fCCZ4_constraints(
             )
         quantities = BSSN_quantities[CoordSystem]
         momentum_covariant = [
-            sum(quantities.gammabarDD[i][j] * bssn_constraints.MU[j] for j in range(3))
+            sum(
+                (
+                    quantities.gammabarDD[i][j] * bssn_constraints.MU[j]
+                    for j in range(3)
+                ),
+                sp.sympify(0),
+            )
             / quantities.exp_m4phi
             for i in range(3)
         ]
         connection_magnitude = sp.sqrt(
             sum(
-                quantities.gammabarDD[i][j]
-                * constraints.Z4constraintU[i]
-                * constraints.Z4constraintU[j]
-                for i in range(3)
-                for j in range(3)
+                (
+                    quantities.gammabarDD[i][j]
+                    * constraints.Z4constraintU[i]
+                    * constraints.Z4constraintU[j]
+                    for i in range(3)
+                    for j in range(3)
+                ),
+                sp.sympify(0),
             )
         )
         expressions_by_gridfunction: Dict[str, sp.Expr] = {

@@ -21,7 +21,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Optional
 
 import nrpy.helpers.parallel_codegen as pcg
 from nrpy import params as par
@@ -115,7 +115,7 @@ Nxx_dict = {
     "GeneralRFM_fisheyeN2": [200, 200, 200],
 }
 # Fisheye parameter defaults exposed via physical fisheye parameters in .par.
-fisheye_param_defaults: dict[str, float] = {}
+fisheye_param_defaults: Dict[str, float] = {}
 if num_fisheye_transitions == 1:
     fisheye_param_defaults = {
         "fisheye_phys_a0": 1.0,

@@ -522,9 +522,12 @@ def output_solver_context_cpp(
     determinant = conformal_metric.det()
     inverse_metric = conformal_metric.adjugate() / determinant
     trace_a = sum(
-        inverse_metric[i, j] * conformal_extrinsic_curvature[i, j]
-        for i in range(3)
-        for j in range(3)
+        (
+            inverse_metric[i, j] * conformal_extrinsic_curvature[i, j]
+            for i in range(3)
+            for j in range(3)
+        ),
+        sp.sympify(0),
     )
     algebraic_residual_expressions = c_codegen(
         [determinant, trace_a],

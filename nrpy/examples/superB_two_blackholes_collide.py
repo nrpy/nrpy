@@ -23,7 +23,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Optional
 
 import nrpy.helpers.parallel_codegen as pcg
 import nrpy.params as par
@@ -60,7 +60,7 @@ default_BH1_mass = default_BH2_mass = 0.5
 default_BH1_z_posn = +0.5
 default_BH2_z_posn = -0.5
 # Fisheye parameters
-fisheye_param_defaults: dict[str, float] = {}
+fisheye_param_defaults: Dict[str, float] = {}
 if num_fisheye_transitions == 1:
     fisheye_param_defaults = {
         "fisheye_phys_a0": 1.0,

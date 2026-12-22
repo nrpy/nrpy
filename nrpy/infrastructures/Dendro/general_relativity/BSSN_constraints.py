@@ -71,7 +71,13 @@ def register_CFunction_BSSN_constraints(
 
         bssn_quantities = BSSN_quantities[CoordSystem]
         momentum_covariant = [
-            sum(bssn_quantities.gammabarDD[i][j] * constraints.MU[j] for j in range(3))
+            sum(
+                (
+                    bssn_quantities.gammabarDD[i][j] * constraints.MU[j]
+                    for j in range(3)
+                ),
+                sp.sympify(0),
+            )
             / bssn_quantities.exp_m4phi
             for i in range(3)
         ]

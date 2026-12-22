@@ -261,7 +261,10 @@ if __name__ == "__main__":
                 fixed_mpfs_for_free_symbols=True,
             ), f"g4DD[0][0] mismatch for cf={cf_choice}"
             for ii in range(3):
-                g4_0i_ref = sum(J_chk[aa][ii] * g4DD_rfm[0][aa + 1] for aa in range(3))
+                g4_0i_ref = sum(
+                    (J_chk[aa][ii] * g4DD_rfm[0][aa + 1] for aa in range(3)),
+                    sp.sympify(0),
+                )
                 assert ve.check_zero(
                     g4DD_from_cce[0][ii + 1] - g4_0i_ref,
                     fixed_mpfs_for_free_symbols=True,

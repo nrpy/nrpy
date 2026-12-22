@@ -260,7 +260,7 @@ class ReferenceMetric:
             # xxSph = (r, theta, phi)(Cart(xx)) symbolically can reintroduce
             # unevaluated Derivative objects through acos/atan2. Build the
             # spherical Jacobian analytically from dCart/dxx instead.
-            provider_jac = None
+            provider_jac: Optional[List[List[sp.Expr]]] = None
             inverse_fisheye = (
                 getattr(self, "general_rfm_provider_name", "") == "inverse_fisheye"
             )
@@ -290,8 +290,11 @@ class ReferenceMetric:
                 for i in range(3):
                     for j in range(3):
                         Jac_dUSph_dDrfmUD[i][j] = sum(
-                            dUSph_dUCartUD[i][mu] * provider_jac[mu][j]
-                            for mu in range(3)
+                            (
+                                dUSph_dUCartUD[i][mu] * provider_jac[mu][j]
+                                for mu in range(3)
+                            ),
+                            sp.sympify(0),
                         )
                 if inverse_fisheye:
                     # q = lambda(x)*x preserves theta and phi. Differentiate
@@ -308,11 +311,15 @@ class ReferenceMetric:
                         [yCart / rSph, yCart * zCart / rho, xCart],
                         [zCart / rSph, -rho, sp.sympify(0)],
                     ]
-                    Jac_dUrfm_dDSphUD = [
+                    Jac_dUrfm_dDSphUD: List[List[sp.Expr]] = [
                         [
                             sum(
-                                self.Jac_dUrfm_dDCartUD[i][mu] * dUCart_dUSphUD[mu][j]
-                                for mu in range(3)
+                                (
+                                    self.Jac_dUrfm_dDCartUD[i][mu]
+                                    * dUCart_dUSphUD[mu][j]
+                                    for mu in range(3)
+                                ),
+                                sp.sympify(0),
                             )
                             for j in range(3)
                         ]

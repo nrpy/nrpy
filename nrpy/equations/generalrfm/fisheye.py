@@ -100,7 +100,7 @@ This produces coefficient combinations:
 scalar factors.
 """
 
-from typing import Dict, List, Optional, Tuple, cast
+from typing import Dict, List, Optional, Tuple
 
 import sympy as sp
 from sympy.codegen.cfunctions import expm1, log1p
@@ -306,7 +306,7 @@ class GeneralRFMFisheye:
         self.xx = list(ixp.declarerank1("xx", dimension=3))
 
         # r2 = xx[0]**2 + xx[1]**2 + xx[2]**2
-        r2 = sum(self.xx[i] ** 2 for i in range(3))
+        r2: sp.Expr = sum((self.xx[i] ** 2 for i in range(3)), sp.sympify(0))
 
         # r = sqrt(r2)
         self.r = sp.sqrt(r2)
@@ -338,7 +338,7 @@ class GeneralRFMFisheye:
         sub = _rpow_xreplace_dict(
             r_sym=r_sym,
             r=self.r,
-            r2=cast(sp.Expr, r2),
+            r2=r2,
         )
         self.rbar_unscaled = rbar_unscaled_sym.xreplace(sub)
         self.rbar = u.xreplace(sub)
@@ -508,7 +508,7 @@ class GeneralRFMSpheroidalFisheye:
 
         self.num_transitions = num_transitions
         self.xx = list(ixp.declarerank1("xx", dimension=3))
-        r2 = sum(self.xx[i] ** 2 for i in range(3))
+        r2: sp.Expr = sum((self.xx[i] ** 2 for i in range(3)), sp.sympify(0))
         self.r = sp.sqrt(r2)
         r_sym = sp.Symbol("r_fisheye", real=True, positive=True)
 
@@ -538,7 +538,7 @@ class GeneralRFMSpheroidalFisheye:
         z_rbar, z_drbar, z_d2rbar, z_d3rbar = (
             self.z_map.scaled_stable_value_and_derivs_closed_form(r_sym)
         )
-        sub = _rpow_xreplace_dict(r_sym=r_sym, r=self.r, r2=cast(sp.Expr, r2))
+        sub = _rpow_xreplace_dict(r_sym=r_sym, r=self.r, r2=r2)
         lam_xy = (xy_rbar / r_sym).xreplace(sub)
         lam_z = (z_rbar / r_sym).xreplace(sub)
         dlam_xy_over_r = ((xy_drbar * r_sym - xy_rbar) / (r_sym**3)).xreplace(sub)

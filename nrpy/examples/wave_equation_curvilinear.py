@@ -12,7 +12,7 @@ import os
 # STEP 1: Import needed Python modules, then set codegen
 #         and compile-time parameters.
 import shutil
-from typing import Optional
+from typing import Dict, Optional
 
 import nrpy.helpers.parallel_codegen as pcg
 import nrpy.params as par
@@ -97,7 +97,7 @@ Nxx_dict = {
     "GeneralRFM_fisheyeN1": [64, 64, 64],
     "GeneralRFM_fisheyeN2": [64, 64, 64],
 }
-fisheye_param_defaults: dict[str, float] = {}
+fisheye_param_defaults: Dict[str, float] = {}
 if num_fisheye_transitions == 1:
     fisheye_param_defaults = {
         "fisheye_phys_a0": 1.0,

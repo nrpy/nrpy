@@ -10,7 +10,7 @@ Author: Siddharth Mahesh; sm0193 **at** mix **dot* wvu **dot* edu
 
 import ast
 import sys
-from typing import Any, Dict, List, Optional, Sequence, Union
+from typing import Any, Dict, List, Optional, Sequence, Union, cast
 
 import sympy as sp
 from typing_extensions import Literal
@@ -190,10 +190,10 @@ def py_codegen(
         if isinstance(output_varname_str, list)
         else [output_varname_str]
     )
-    sympyexpr_list = sympyexpr if isinstance(sympyexpr, list) else [sympyexpr]
-    sympyexpr_list = sympyexpr_list[
-        :
-    ]  # Make a copy of sympyexpr_list to safeguard against the input expressions being changed.
+    # Make a copy of sympyexpr_list to safeguard against the input expressions being changed.
+    sympyexpr_list: List[sp.Basic] = (
+        sympyexpr[:] if isinstance(sympyexpr, list) else [cast(sp.Basic, sympyexpr)]
+    )
 
     # Step 2b: Check that output_varname_str and sympyexpr_list lists
     #          are the same length

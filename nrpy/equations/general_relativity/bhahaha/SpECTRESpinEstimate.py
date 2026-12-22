@@ -702,11 +702,13 @@ class SpECTRESpinEstimateClass:
         dB_GammaCAC = ixp.zerorank2(dimension=2)
         for A in range(2):
             for B in range(2):
-                dC_GammaCAB[A][B] = cast(
-                    sp.Expr, sum(self._GammaU2DD_dD[C][A][B][C] for C in range(2))
+                dC_GammaCAB[A][B] = sum(
+                    (self._GammaU2DD_dD[C][A][B][C] for C in range(2)),
+                    sp.sympify(0),
                 )
-                dB_GammaCAC[A][B] = cast(
-                    sp.Expr, sum(self._GammaU2DD_dD[C][A][C][B] for C in range(2))
+                dB_GammaCAC[A][B] = sum(
+                    (self._GammaU2DD_dD[C][A][C][B] for C in range(2)),
+                    sp.sympify(0),
                 )
 
         GammaCAB_GammaDCD = ixp.zerorank2(dimension=2)
