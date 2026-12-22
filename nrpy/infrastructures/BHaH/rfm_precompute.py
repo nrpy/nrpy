@@ -193,7 +193,11 @@ class ReferenceMetricPrecompute:
         return " * ".join(size_terms) if size_terms else "(size_t)1"
 
     # --------------------------- per-symbol processing (single-pass emit) ---------------------------
-    def _process_expression(self, symbol: sp.Expr, expr: sp.Expr) -> None:
+    def _process_expression(
+        self,
+        symbol: sp.Expr,
+        expr: sp.Expr,
+    ) -> None:
         # Dependency detection:
         dependencies = [expr.has(self.rfm.xx[i]) for i in range(self.N_DIMS)]
 
@@ -250,8 +254,22 @@ class ReferenceMetricPrecompute:
         kernel_param_vals: str,
         host_param_copies: str,
     ) -> None:
-        # CUDA kernel (1D)
-        self._kernels_parts.append(f"""
+        parallelization = par.parval_from_str("parallelization")
+        if parallelization == "hybrid":
+            self._defines_parts.append(f"""
+/* {symbol_name}: 1D precompute */
+  {{
+{host_param_copies}    const size_t N = (size_t)params->Nxx_plus_2NGHOSTS{ax};
+    LOOP(i{ax}, 0, N) {{
+      const REAL xx{ax} = x{ax}[i{ax}];
+      rfmstruct->{symbol_name}[i{ax}] = {expr_cc};
+    }} END_LOOP;
+  }}
+
+""")
+        else:
+            # CUDA kernel (1D)
+            self._kernels_parts.append(f"""
 #ifdef __CUDACC__
 __global__ static void rfm_precompute_defines__{symbol_name}(
     const size_t N,
@@ -267,10 +285,10 @@ __global__ static void rfm_precompute_defines__{symbol_name}(
 #endif // __CUDACC__
 """)
 
-        launch_setup = _emit_launch_setup_1d("N")
+            launch_setup = _emit_launch_setup_1d("N")
 
-        # Host loop + CUDA branch (1D)
-        self._defines_parts.append(f"""
+            # Host loop + CUDA branch (1D)
+            self._defines_parts.append(f"""
 /* {symbol_name}: 1D precompute */
 if (params->is_host) {{
   {{
@@ -300,8 +318,25 @@ if (params->is_host) {{
         kernel_param_vals: str,
         host_param_copies: str,
     ) -> None:
-        # CUDA kernel (2D)
-        self._kernels_parts.append(f"""
+        parallelization = par.parval_from_str("parallelization")
+        if parallelization == "hybrid":
+            self._defines_parts.append(f"""
+/* {symbol_name}: 2D (xx0,xx1) precompute */
+  {{
+{host_param_copies}    const size_t N0 = (size_t)params->Nxx_plus_2NGHOSTS0;
+    const size_t N1 = (size_t)params->Nxx_plus_2NGHOSTS1;
+    LOOP(i0, 0, N0, i1, 0, N1) {{
+      const REAL xx0 = x0[i0];
+      const REAL xx1 = x1[i1];
+      const size_t flat_idx = i0 + (size_t)N0 * i1;
+      rfmstruct->{symbol_name}[flat_idx] = {expr_cc};
+    }} END_LOOP;
+  }}
+
+""")
+        else:
+            # CUDA kernel (2D)
+            self._kernels_parts.append(f"""
 #ifdef __CUDACC__
 __global__ static void rfm_precompute_defines__{symbol_name}(
     const size_t N0,
@@ -326,10 +361,10 @@ __global__ static void rfm_precompute_defines__{symbol_name}(
 
 """)
 
-        launch_setup = _emit_launch_setup_2d("N0", "N1")
+            launch_setup = _emit_launch_setup_2d("N0", "N1")
 
-        # Host loop + CUDA branch (2D)
-        self._defines_parts.append(f"""
+            # Host loop + CUDA branch (2D)
+            self._defines_parts.append(f"""
 /* {symbol_name}: 2D (xx0,xx1) precompute */
 if (params->is_host) {{
   {{
@@ -421,15 +456,38 @@ def register_CFunctions_rfm_precompute(set_of_CoordSystems: Set[str]) -> None:
         )
 
         # --- malloc/free bodies from single member-spec list (host/device macro swap) ---
-        host_malloc_lines = "\n".join(
-            f"BHAH_MALLOC__PtrMember(rfmstruct, {m}, sizeof(REAL) * ({sz}));"
-            for m, sz in rfm_precompute.member_specs
-        )
-        device_malloc_lines = "\n".join(
-            f"BHAH_MALLOC_DEVICE__PtrMember(rfmstruct, {m}, sizeof(REAL) * ({sz}));"
-            for m, sz in rfm_precompute.member_specs
-        )
-        malloc_body = f"""
+        parallelization = par.parval_from_str("parallelization")
+        if parallelization == "hybrid":
+            malloc_lines = """
+#ifdef __CUDACC__
+rfm_struct tmp_rfmstruct;
+rfm_struct* h_rfmstruct = &tmp_rfmstruct;
+BHAH_MEMCPY_DEVICE_TO_HOST(h_rfmstruct, rfmstruct, sizeof(rfm_struct));
+#endif"""
+            malloc_lines += "\n".join(f"""
+#ifdef __CUDACC__
+BHAH_MALLOC_DEVICE__PtrMember(h_rfmstruct, {m}, sizeof(REAL) * ({sz}));
+#else
+BHAH_MALLOC__PtrMember(rfmstruct, {m}, sizeof(REAL) * ({sz}));
+#endif
+""" for m, sz in rfm_precompute.member_specs)
+            malloc_lines += """
+#ifdef __CUDACC__
+BHAH_MEMCPY_HOST_TO_DEVICE(rfmstruct, h_rfmstruct, sizeof(rfm_struct));
+#endif
+"""
+            malloc_body = f"""
+{malloc_lines}"""
+        else:
+            host_malloc_lines = "\n".join(
+                f"BHAH_MALLOC__PtrMember(rfmstruct, {m}, sizeof(REAL) * ({sz}));"
+                for m, sz in rfm_precompute.member_specs
+            )
+            device_malloc_lines = "\n".join(
+                f"BHAH_MALLOC_DEVICE__PtrMember(rfmstruct, {m}, sizeof(REAL) * ({sz}));"
+                for m, sz in rfm_precompute.member_specs
+            )
+            malloc_body = f"""
 // rfm_precompute_malloc: allocate rfmstruct arrays on host or device
 if (params->is_host) {{
 {host_malloc_lines}
@@ -439,15 +497,36 @@ IFCUDARUN({{
 }});
 }} // END IF params->is_host
 """
-        host_free_lines = "\n".join(
-            f"BHAH_FREE__PtrMember(rfmstruct, {m});"
-            for m, _ in rfm_precompute.member_specs
-        )
-        device_free_lines = "\n".join(
-            f"BHAH_FREE_DEVICE__PtrMember(rfmstruct, {m});"
-            for m, _ in rfm_precompute.member_specs
-        )
-        free_body = f"""
+
+        if parallelization == "hybrid":
+            free_lines = """
+#ifdef __CUDACC__
+  rfm_struct tmp_rfmstruct;
+  rfm_struct *h_rfmstruct = &tmp_rfmstruct;
+  BHAH_MEMCPY_DEVICE_TO_HOST(h_rfmstruct, rfmstruct, sizeof(rfm_struct));
+#endif
+"""
+            free_lines += "\n".join(f"""
+#ifdef __CUDACC__
+  BHAH_FREE_DEVICE__PtrMember(h_rfmstruct, {m});
+#else
+  BHAH_FREE__PtrMember(rfmstruct, {m});
+#endif
+""" for m, _ in rfm_precompute.member_specs)
+            free_body = f"""
+{free_lines}
+"""
+        else:
+            host_free_lines = "\n".join(
+                f"BHAH_FREE__PtrMember(rfmstruct, {m});"
+                for m, _ in rfm_precompute.member_specs
+            )
+
+            device_free_lines = "\n".join(
+                f"BHAH_FREE_DEVICE__PtrMember(rfmstruct, {m});"
+                for m, _ in rfm_precompute.member_specs
+            )
+            free_body = f"""
 // rfm_precompute_free: free rfmstruct arrays from host or device
 if (params->is_host) {{
 {host_free_lines}
@@ -474,47 +553,99 @@ IFCUDARUN({{
             "free": free_body,
         }
 
-        desc_dict = {
-            "malloc": """
- * @file rfm_precompute_malloc.c
- * Allocates memory for precomputed reference metric quantities.
- *
- * - When params->is_host==true, perform HOST allocation.
- * - When params->is_host==false, perform DEVICE allocation.
- *
- * @param[in]  commondata  Global simulation metadata (unused).
- * @param[in]  params      Grid parameters (is_host, dims).
- * @param[out] rfmstruct   Destination struct for allocated pointers.
- """,
-            "defines": """
- * @file rfm_precompute_defines.c
- * Computes and populates arrays with precomputed reference metric quantities.
- *
- * - params->is_host==true: rfmstruct & xx[] are HOST; run CPU loops.
- * - params->is_host==false: rfmstruct & xx[] are DEVICE/UVM; launch CUDA kernels.
- *
- * @param[in]  commondata  Global simulation metadata (unused).
- * @param[in]  params      Grid parameters and dimensions.
- * @param[out] rfmstruct   Struct containing arrays to populate.
- * @param[in]  xx          Pointers to 1D coordinate arrays.
- """,
-            "free": """
- * @file rfm_precompute_free.c
- * Frees memory for precomputed reference metric quantities.
- *
- * - params->is_host==true: free HOST memory.
- * - params->is_host==false: free DEVICE memory.
- *
- * @param[in]  commondata  Global simulation metadata (unused).
- * @param[in]  params      Grid parameters.
- * @param[out] rfmstruct   Struct whose members will be freed.
- """,
+        # --- decorators ---
+        malloc_decorators = ""
+        free_decorators = ""
+        if parallelization == "hybrid":
+            defines_decorators = r"""
+#ifdef __CUDACC__
+__device__
+#endif
+"""
+        else:
+            defines_decorators = ""
+
+        decorators_dict = {
+            "malloc": malloc_decorators,
+            "defines": defines_decorators,
+            "free": free_decorators,
         }
 
-        if_is_host_comment = """
-// If params->is_host==true: rfmstruct, xx[] are HOST pointers; CPU path executes.
-// If params->is_host==false: rfmstruct, xx[] are DEVICE or UVM pointers; GPU path executes.
-"""
+        if parallelization == "hybrid":
+            desc_dict = {
+                "malloc": """
+     * @file rfm_precompute_malloc.c
+     * Allocates memory for precomputed reference metric quantities.
+     *
+     * @param[in]  commondata  Global simulation metadata (unused).
+     * @param[in]  params      Grid parameters (is_host, dims).
+     * @param[out] rfmstruct   Destination struct for allocated pointers.
+     """,
+                "defines": """
+     * @file rfm_precompute_defines.c
+     * Computes and populates arrays with precomputed reference metric quantities.
+     *
+     * @param[in]  commondata  Global simulation metadata (unused).
+     * @param[in]  params      Grid parameters and dimensions.
+     * @param[out] rfmstruct   Struct containing arrays to populate.
+     * @param[in]  xx          Pointers to 1D coordinate arrays.
+     """,
+                "free": """
+     * @file rfm_precompute_free.c
+     * Frees memory for precomputed reference metric quantities.
+     *
+     * @param[in]  commondata  Global simulation metadata (unused).
+     * @param[in]  params      Grid parameters.
+     * @param[out] rfmstruct   Struct whose members will be freed.
+     """,
+            }
+
+            if_is_host_comment = """
+    // If params->is_host==true: rfmstruct, xx[] are HOST pointers; CPU path executes.
+    // If params->is_host==false: rfmstruct, xx[] are DEVICE or UVM pointers; GPU path executes.
+    """
+        else:
+            desc_dict = {
+                "malloc": """
+     * @file rfm_precompute_malloc.c
+     * Allocates memory for precomputed reference metric quantities.
+     *
+     * - When params->is_host==true, perform HOST allocation.
+     * - When params->is_host==false, perform DEVICE allocation.
+     *
+     * @param[in]  commondata  Global simulation metadata (unused).
+     * @param[in]  params      Grid parameters (is_host, dims).
+     * @param[out] rfmstruct   Destination struct for allocated pointers.
+     """,
+                "defines": """
+     * @file rfm_precompute_defines.c
+     * Computes and populates arrays with precomputed reference metric quantities.
+     *
+     * - params->is_host==true: rfmstruct & xx[] are HOST; run CPU loops.
+     * - params->is_host==false: rfmstruct & xx[] are DEVICE/UVM; launch CUDA kernels.
+     *
+     * @param[in]  commondata  Global simulation metadata (unused).
+     * @param[in]  params      Grid parameters and dimensions.
+     * @param[out] rfmstruct   Struct containing arrays to populate.
+     * @param[in]  xx          Pointers to 1D coordinate arrays.
+     """,
+                "free": """
+     * @file rfm_precompute_free.c
+     * Frees memory for precomputed reference metric quantities.
+     *
+     * - params->is_host==true: free HOST memory.
+     * - params->is_host==false: free DEVICE memory.
+     *
+     * @param[in]  commondata  Global simulation metadata (unused).
+     * @param[in]  params      Grid parameters.
+     * @param[out] rfmstruct   Struct whose members will be freed.
+     """,
+            }
+
+            if_is_host_comment = """
+    // If params->is_host==true: rfmstruct, xx[] are HOST pointers; CPU path executes.
+    // If params->is_host==false: rfmstruct, xx[] are DEVICE or UVM pointers; GPU path executes.
+    """
 
         for func_name, func_body in c_functions_to_register.items():
             function_desc = desc_dict[func_name]
@@ -531,6 +662,10 @@ IFCUDARUN({{
             if prefunc and not prefunc.endswith("\n"):
                 prefunc += "\n"
 
+            cfunc_decorators = decorators_dict.get(func_name, "")
+            if cfunc_decorators and not cfunc_decorators.endswith("\n"):
+                cfunc_decorators += "\n"
+
             cfc.register_CFunction(
                 prefunc=prefunc,
                 includes=includes,
@@ -540,6 +675,7 @@ IFCUDARUN({{
                 name=function_name,
                 params=params_sig,
                 include_CodeParameters_h=False,
+                cfunc_decorators=cfunc_decorators,
                 body=final_body,
             )
 

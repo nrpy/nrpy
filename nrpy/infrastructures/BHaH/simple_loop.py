@@ -122,7 +122,7 @@ def _simple_loop_pragma(
     """
     if OMP_custom_pragma:
         return OMP_custom_pragma
-    if enable_OpenMP and parallelization == "openmp":
+    if enable_OpenMP and parallelization in ("openmp", "hybrid"):
         pragma = "#pragma omp parallel for"
         if OMP_collapse > 1:
             pragma += f" collapse({OMP_collapse})"
@@ -276,7 +276,8 @@ def simple_loop(
 
     parallelization = par.parval_from_str("parallelization")
     is_cuda = parallelization == "cuda"
-    use_simd = enable_intrinsics and not is_cuda
+    is_hybrid = parallelization == "hybrid"
+    use_simd = enable_intrinsics and not is_cuda and not is_hybrid
     if read_xxs and use_simd:
         raise ValueError("no innerSIMD support for Read_xxs (currently).")
 
@@ -326,7 +327,7 @@ def simple_loop(
         )
     rfm_i0_code, rfm_i1_code, rfm_i2_code = rfm_reads
 
-    effective_collapse = OMP_collapse if parallelization == "openmp" else 1
+    effective_collapse = OMP_collapse if parallelization in ("openmp", "hybrid") else 1
     pragma = _simple_loop_pragma(
         enable_OpenMP, OMP_custom_pragma, effective_collapse, parallelization
     )
@@ -349,15 +350,42 @@ def simple_loop(
 
     final_loop_body = f"{body_prefix}\n\n{loop_body}"
 
-    return str(
-        lp.loop(
-            ["i2", "i1", "i0"],
-            i2i1i0_mins,
-            i2i1i0_maxs,
-            increment,
-            prefix_loop_with,
-            loop_body=final_loop_body,
+    idx_var = ["i2", "i1", "i0"]
+    header = ""
+    footer = ""
+    if parallelization == "hybrid":
+        header = "#ifdef __CUDACC__\n"
+        header += "LOOP("
+        bounds_list = []  # type: List[str]
+        for i, var in enumerate(idx_var):
+            bounds_list = [
+                var + "," + i2i1i0_mins[i] + ", " + i2i1i0_maxs[i]
+            ] + bounds_list
+        header += ", ".join(bounds_list)
+        header += (
+            ") {\n" + prefix_loop_with[1] + "\n" + prefix_loop_with[2] + "\n#else\n"
         )
+        final_loop_body = "#endif\n" + final_loop_body + f"""
+#ifdef __CUDACC__
+  }} // END LOOP: for {idx_var[0]}/{idx_var[1]}/{idx_var[2]} over [{i2i1i0_mins[0]},{i2i1i0_maxs[0]})/[{i2i1i0_mins[1]},{i2i1i0_maxs[1]})/[{i2i1i0_mins[2]},{i2i1i0_maxs[2]})
+  END_LOOP;
+#else
+"""
+        footer += "#endif\n"
+
+    return (
+        header
+        + str(
+            lp.loop(
+                idx_var,
+                i2i1i0_mins,
+                i2i1i0_maxs,
+                increment,
+                prefix_loop_with,
+                loop_body=final_loop_body,
+            )
+        )
+        + footer
     )
 
 

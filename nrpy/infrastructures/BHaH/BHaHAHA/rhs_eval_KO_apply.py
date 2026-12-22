@@ -74,6 +74,11 @@ def register_CFunction_rhs_eval(
         commondata=True,
     )
 
+    cfunc_decorators = r"""
+#ifdef __CUDACC__
+__device__
+#endif
+"""
     # vv and hh are gridfunctions:
     hh_rhs = sp.Symbol("vv", real=True) - eta_damping * sp.Symbol("hh", real=True)
     # wavespeed = sp.Symbol("variable_wavespeed", real=True)
@@ -101,13 +106,18 @@ def register_CFunction_rhs_eval(
     )
 
     cfc.register_CFunction(
-        prefunc=fin.construct_FD_functions_prefunc() if enable_fd_functions else "",
+        prefunc=(
+            fin.construct_FD_functions_prefunc(cfunc_decorators)
+            if enable_fd_functions
+            else ""
+        ),
         includes=includes,
         desc=desc,
         cfunc_type=cfunc_type,
         name=name,
         params=params,
         include_CodeParameters_h=True,
+        cfunc_decorators=cfunc_decorators,
         body=body,
     )
     return pcg.NRPyEnv()
@@ -174,6 +184,11 @@ def register_CFunction_KO_apply(
         hh_rhs += KO_diss_strength * hh_dKOD[k] * rfm.ReU[k]
         vv_rhs += KO_diss_strength * vv_dKOD[k] * rfm.ReU[k]
 
+    cfunc_decorators = r"""
+#ifdef __CUDACC__
+__device__
+#endif
+"""
     body = "if(commondata->KO_diss_strength == 0.0) return;\n"
     h = sp.Symbol("hh", real=True)
     surface_replacements = {
@@ -205,13 +220,18 @@ def register_CFunction_KO_apply(
 
     cfc.register_CFunction(
         subdirectory="",
-        prefunc=fin.construct_FD_functions_prefunc() if enable_fd_functions else "",
+        prefunc=(
+            fin.construct_FD_functions_prefunc(cfunc_decorators)
+            if enable_fd_functions
+            else ""
+        ),
         includes=includes,
         desc=desc,
         cfunc_type=cfunc_type,
         name=name,
         params=params,
         include_CodeParameters_h=True,
+        cfunc_decorators=cfunc_decorators,
         body=body,
     )
     return pcg.NRPyEnv()

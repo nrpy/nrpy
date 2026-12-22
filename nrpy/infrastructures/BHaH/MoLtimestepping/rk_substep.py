@@ -47,7 +47,7 @@ def check_supported_parallelization(
     :param function_name: Name of the function where the check is performed.
     :raises ValueError: If the parallelization is not supported.
     """
-    supported_parallelization = {"cuda", "openmp"}
+    supported_parallelization = {"cuda", "openmp", "hybrid"}
     parallelization = par.parval_from_str("parallelization")
     if parallelization not in supported_parallelization:
         raise ValueError(
@@ -173,7 +173,13 @@ class RKFunction:
         self.params += "const REAL dt"
         self.kernel_params["dt"] = "const REAL"
 
-        kernel_body += self.loop_body.replace("commondata->dt", "dt") + "\n}\n"
+        if parallelization == "hybrid":
+            kernel_body += (
+                self.loop_body.replace("commondata->dt", "dt")
+                + "\n} END_LOOP_ALL_GFS_GPS\n"
+            )
+        else:
+            kernel_body += self.loop_body.replace("commondata->dt", "dt") + "\n}\n"
         self.kernel_params_lst = [f"{v} {k}" for k, v in self.kernel_params.items()]
 
         comments = f"Compute RK substep {self.rk_step}."
@@ -183,23 +189,39 @@ class RKFunction:
         if self.enable_intrinsics and parallelization == "openmp":
             kernel_body = kernel_body.replace("dt", "DT")
             kernel_body = "const REAL_SIMD_ARRAY DT = ConstSIMD(dt);\n" + kernel_body
-        prefunc, new_body = utilities.generate_kernel_and_launch_code(
-            self.name,
-            kernel_body,
-            arg_dict_cuda,
-            self.kernel_params,
-            parallelization=parallelization,
-            comments=comments,
-            launch_dict={
-                "blocks_per_grid": ["(Ntot + threads_in_x_dir - 1) / threads_in_x_dir"],
-                "stream": "params->grid_idx % NUM_STREAMS",
-            },
-            launchblock_with_braces=False,
-            thread_tiling_macro_suffix="MOL_SUBSTEP",
-        )
-        self.body += new_body
+        prefunc = ""
+        new_body = ""
+        if parallelization == "hybrid":
+            prefunct = ""
+            self.body += kernel_body
+            self.name += "__hybrid_kernel"
+            self.cfunc_decorators = r"""
+#ifdef __CUDACC__
+__host__ __device__
+#endif
+"""
+        else:
+            prefunc, new_body = utilities.generate_kernel_and_launch_code(
+                self.name,
+                kernel_body,
+                arg_dict_cuda,
+                self.kernel_params,
+                parallelization=parallelization,
+                comments=comments,
+                launch_dict={
+                    "blocks_per_grid": [
+                        "(Ntot + threads_in_x_dir - 1) / threads_in_x_dir"
+                    ],
+                    "stream": "params->grid_idx % NUM_STREAMS",
+                },
+                launchblock_with_braces=False,
+                thread_tiling_macro_suffix="MOL_SUBSTEP",
+            )
+            self.body += new_body
 
-        self.name += "__launcher"
+            self.name += "__launcher"
+            self.cfunc_decorators = ""
+
         self.CFunction = cfc.CFunction(
             prefunc=prefunc,
             includes=self.includes,
@@ -207,6 +229,7 @@ class RKFunction:
             cfunc_type=self.cfunc_type,
             name=self.name,
             params=self.params,
+            cfunc_decorators=self.cfunc_decorators,
             body=self.body,
         )
 
@@ -310,7 +333,25 @@ def single_RK_substep_input_symbolic(
 
     body += "for(int grid=0; grid<commondata->NUMGRIDS; grid++) {\n"
     body += (
-        f"commondata->time = time_start + {substep_time_offset_str} * commondata->dt;\n"
+        """
+#ifdef __CUDACC__
+CUDA_ONE_THREAD(gpu_grid) {{
+#endif
+"""
+        if parallelization == "hybrid"
+        else ""
+    )
+    body += f"""
+commondata->time = time_start + {substep_time_offset_str} * commondata->dt;\n"""
+    body += (
+        """
+#ifdef __CUDACC__
+}} END_CUDA_ONE_THREAD;
+gpu_grid.sync();
+#endif
+"""
+        if parallelization == "hybrid"
+        else ""
     )
     body += (
         "cpyHosttoDevice_params__constant(&griddata[grid].params, griddata[grid].params.grid_idx % NUM_STREAMS);\n"

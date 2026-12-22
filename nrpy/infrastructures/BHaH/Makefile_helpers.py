@@ -15,6 +15,7 @@ import warnings
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+import nrpy.params as par
 from nrpy.c_function import CFunction_dict
 from nrpy.helpers.generic import clang_format
 
@@ -170,6 +171,7 @@ def _construct_makefile_content(
     cxxflags: str,
     valgrind_cflags: str,
     cppflags: str,
+    nvccflags: str,
     ldlibs: str,
     source_records: List[Tuple[str, List[str]]],
     exec_or_library_name: str,
@@ -177,6 +179,7 @@ def _construct_makefile_content(
     create_lib: bool,
     static_lib: bool,
     use_openmp: bool = True,
+    hybrid_compile: bool = False,
 ) -> str:
     """
     Construct the entire Makefile content using a template.
@@ -186,6 +189,7 @@ def _construct_makefile_content(
     :param cxxflags: The string of C++ compiler flags.
     :param valgrind_cflags: The string of compiler flags for Valgrind builds.
     :param cppflags: Project preprocessor flags.
+    :param nvccflags: The string for nvcc compiler flags.
     :param ldlibs: Libraries and opaque caller-provided link flags.
     :param source_records: Generated sources paired with direct project headers.
     :param exec_or_library_name: The name of the final target executable or library.
@@ -193,6 +197,7 @@ def _construct_makefile_content(
     :param create_lib: Whether the target is a library.
     :param static_lib: Whether the target is a static library.
     :param use_openmp: If True, request OpenMP and use it when supported; if False, omit it.
+    :param hybrid_compile: Boolean Turns on hybrid compilation options if the (sub-)project can be compiled with nvcc or gcc
     :return: The complete string content of the Makefile.
     """
     if cc == "nvcc":
@@ -204,6 +209,7 @@ ifeq ($(origin CC),default)
 CC := {cc}
 endif"""
 
+    parallelization = par.parval_from_str("parallelization")
     openmp_default = "1" if use_openmp else "0"
     pic_cflags = "-fPIC" if create_lib and not static_lib else ""
     pic_nvccflags = "-Xcompiler -fPIC" if pic_cflags else ""
@@ -249,22 +255,63 @@ ifeq ($(OPENMP_C_SUPPORTED)$(OPENMP_CXX_SUPPORTED),11)
 OPENMP_SUPPORTED := 1
 endif
 endif
-endif
-
+endif"""
+        if hybrid_compile:
+            openmp_block += """
 ifeq ($(OPENMP_SUPPORTED),1)
-OMP_CFLAGS := -fopenmp
-OMP_CXXFLAGS := -fopenmp
-OMP_LDFLAGS := -fopenmp
+  ifeq ($(CC), nvcc)
+    OMP_CFLAGS := -Xcompiler -fopenmp
+    OMP_CXXFLAGS := -fopenmp
+    OMP_LDFLAGS := -Xcompiler -fopenmp
+  else
+    OMP_CFLAGS := -fopenmp
+    OMP_CXXFLAGS := -fopenmp
+    OMP_LDFLAGS := -fopenmp
+  endif
 else
-OMP_CFLAGS := -Wno-unknown-pragmas
+  ifeq ($(CC), nvcc)
+    OMP_CFLAGS += 
+    OMP_CXXFLAGS := -Wno-unknown-pragmas
+    OMP_LDFLAGS +=
+  else
+    OMP_CFLAGS += -Wno-unknown-pragmas
+    OMP_CXXFLAGS := -Wno-unknown-pragmas
+    OMP_LDFLAGS +=
+  endif
+endif"""
+        else:
+            openmp_block += """
+ifeq ($(OPENMP_SUPPORTED),1)
+OMP_CFLAGS += -fopenmp
+OMP_CXXFLAGS := -fopenmp
+OMP_LDFLAGS += -fopenmp
+else
+OMP_CFLAGS += -Wno-unknown-pragmas
 OMP_CXXFLAGS := -Wno-unknown-pragmas
-OMP_LDFLAGS :=
-endif
-
+OMP_LDFLAGS +=
+endif"""
+        openmp_block += """
 ALL_CFLAGS = $(CFLAGS) $(OMP_CFLAGS) $(PIC_CFLAGS)
 ALL_CXXFLAGS = $(CXXFLAGS) $(OMP_CXXFLAGS) $(PIC_CFLAGS)
 ALL_LDFLAGS = $(LDFLAGS) $(OMP_LDFLAGS)"""
-        flags_block = f"""CFLAGS = {cflags}
+        if hybrid_compile:
+            flags_block = f"""CFLAGS = {cflags}
+CXXFLAGS = {cxxflags}
+NVCCFLAGS = 
+VALGRIND_CFLAGS = {valgrind_cflags}
+CUDA_SANITIZER_DIR ?= /usr/lib/nvidia-cuda-toolkit/compute-sanitizer
+PIC_CFLAGS := {pic_cflags}
+
+ifeq ($(CC), nvcc)
+  NVCCFLAGS = {nvccflags}
+  CFLAGS = $(NVCCFLAGS)"""
+            if parallelization == "hybrid":
+                flags_block += """
+  FORCECUDA = -x cu"""
+            flags_block += """
+endif"""
+        else:
+            flags_block = f"""CFLAGS = {cflags}
 CXXFLAGS = {cxxflags}
 VALGRIND_CFLAGS = {valgrind_cflags}
 PIC_CFLAGS := {pic_cflags}"""
@@ -302,7 +349,12 @@ endef
                 else "$(CC) $(ALL_CPPFLAGS) $(ALL_CFLAGS)"
             )
         )
-        compile_rules_list.append(f"""%.o: %.{source_extension}
+        if parallelization == "hybrid" and source_extension == "c":
+            compile_rules_list.append(f"""%.o: %.{source_extension}
+\t@mkdir -p $(dir $(DEPDIR)/$(@:.o=.d))
+\t{compiler_command} $(DEPFLAGS) $(FORCECUDA) -c $< -o $@""")
+        else:
+            compile_rules_list.append(f"""%.o: %.{source_extension}
 \t@mkdir -p $(dir $(DEPDIR)/$(@:.o=.d))
 \t{compiler_command} $(DEPFLAGS) -c $< -o $@""")
     compile_rules = "\n\n".join(compile_rules_list)
@@ -332,24 +384,29 @@ endef
         target_recipe = "\t$(RM) $@\n\t$(AR) rcs $@ $(OBJECTS)"
     else:
         shared_flag = " -shared" if create_lib else ""
-        nvcc_link_flags = " $(NVCCFLAGS)" if cc == "nvcc" else ""
+        nvcc_link_flags = " $(NVCCFLAGS)" if cc == "nvcc" or hybrid_compile else ""
         target_recipe = (
             f"\t$(LINKER){nvcc_link_flags} $(ALL_LDFLAGS){shared_flag} "
             "-o $@ $(OBJECTS) $(ALL_LDLIBS)"
         )
 
-    if cc == "nvcc":
+    valgrind_rule = ""
+    if hybrid_compile:
+        valgrind_rule += "ifeq ($(CC), nvcc)\n"
+    if cc == "nvcc" or hybrid_compile:
         if create_lib:
-            valgrind_rule = """valgrind:
+            valgrind_rule += """valgrind:
 \t@echo "Compute Sanitizer requires an executable test program."
 \t@false"""
         else:
-            valgrind_rule = f"""valgrind:
+            valgrind_rule += f"""valgrind:
 \t@test -f "$(CUDA_SANITIZER_DIR)/libsanitizer-collection.so" || {{ printf '%s\\n' "ERROR: Compute Sanitizer injection library not found at $(CUDA_SANITIZER_DIR)/libsanitizer-collection.so." "Find it with: find /usr/local/cuda* /usr/lib/nvidia-cuda-toolkit -name 'libsanitizer-collection.so' -print 2>/dev/null" "Retry with the directory containing that file: make valgrind CUDA_SANITIZER_DIR=/path/to/compute-sanitizer" >&2; exit 1; }}
 \t+$(MAKE) clean
 \t+$(MAKE) NVCCFLAGS="$(NVCCFLAGS) -lineinfo" all
 \tcompute-sanitizer --injection-path "$(CUDA_SANITIZER_DIR)" --tool memcheck --leak-check full --error-exitcode 1 ./{exec_or_library_name}"""
-    else:
+    if hybrid_compile:
+        valgrind_rule += "\nelse\n"
+    if cc != "nvcc" or hybrid_compile:
         run_valgrind = ""
         if not create_lib:
             run_valgrind = (
@@ -357,9 +414,11 @@ endef
                 "--leak-check=full --show-leak-kinds=all "
                 f"--error-exitcode=1 -s ./{exec_or_library_name}"
             )
-        valgrind_rule = f"""valgrind:
+        valgrind_rule += f"""valgrind:
 \t+$(MAKE) clean
 \t+$(MAKE) CFLAGS="$(VALGRIND_CFLAGS)" OPENMP=0 all{run_valgrind}"""
+    if hybrid_compile:
+        valgrind_rule += "\nendif\n"
 
     if cc == "nvcc":
         linker_block = "LINKER := $(CC)"
@@ -429,6 +488,7 @@ def output_CFunctions_function_prototypes_and_construct_Makefile(
     include_dirs: Optional[List[str]] = None,
     src_code_file_ext: str = "c",
     use_openmp: bool = True,
+    hybrid_compile: bool = False,
 ) -> None:
     """
     Output C functions registered to CFunction_dict and construct a Makefile for compiling C code.
@@ -447,6 +507,7 @@ def output_CFunctions_function_prototypes_and_construct_Makefile(
     :param include_dirs: List of include directories.
     :param src_code_file_ext: Extension for C source files.
     :param use_openmp: If True, request OpenMP and use it when supported; if False, omit it.
+    :param hybrid_compile: Boolean Turns on hybrid compilation options if the (sub-)project can be compiled with nvcc or gcc
     :raises TypeError: If 'addl_libraries' is not a list.
     """
     # Step 1: Validate inputs and initialize local state
@@ -546,6 +607,7 @@ def output_CFunctions_function_prototypes_and_construct_Makefile(
         cflags=cflags_dict[compiler_opt_option],
         cxxflags=cxxflags,
         valgrind_cflags=cflags_dict["debug"],
+        nvccflags=cflags_dict["nvcc"],
         cppflags=cppflags,
         ldlibs=ldlibs,
         source_records=source_records,
@@ -554,6 +616,7 @@ def output_CFunctions_function_prototypes_and_construct_Makefile(
         create_lib=create_lib,
         static_lib=static_lib,
         use_openmp=use_openmp,
+        hybrid_compile=hybrid_compile,
     )
 
     (project_path / _MAKEFILE).write_text(makefile_content, encoding="utf-8")
