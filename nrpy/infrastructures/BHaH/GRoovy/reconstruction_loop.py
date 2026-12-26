@@ -12,6 +12,7 @@ from typing import Sequence, Tuple, Union, cast
 
 import nrpy.c_function as cfc
 import nrpy.helpers.parallel_codegen as pcg
+from nrpy.infrastructures.BHaH.GRoovy import fluid
 
 _INCLUDES = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
 _PARAMS = "const commondata_struct *restrict commondata, const params_struct *restrict params, const ghl_parameters *restrict ghl_params, "
@@ -20,10 +21,7 @@ _PARAMS += "REAL *restrict auxevol_gfs"
 
 _LOOP_PREAMBLE = r"""
 
-  // Bounds are determined by the stencil, which requires a ghostzone of at least
-  // NGHOSTS, but upper index includes first ghostzone point (stencil is only NGHOSTS - 1 on upper end)
-  // This limit only applies to the direction of the stencil, hence the == logic below.
-
+  // Include the upper face only in the direction of the stencil.
   const int xdir = (flux_dir == 0);
   const int ydir = (flux_dir == 1);
   const int zdir = (flux_dir == 2);
@@ -34,37 +32,6 @@ _LOOP_PREAMBLE = r"""
   const int jmax = Nxx_plus_2NGHOSTS1 - (NGHOSTS - ydir);
   const int kmin = NGHOSTS;
   const int kmax = Nxx_plus_2NGHOSTS2 - (NGHOSTS - zdir);
-"""
-
-_TEMPERATURE_POSTPROCESS = r"""
-ghl_tabulated_enforce_bounds_rho_Ye_T(eos,
-                                      &auxevol_gfs[IDX4pt(RHOB_RGF, index)],
-                                      &auxevol_gfs[IDX4pt(YE_RGF, index)],
-                                      &auxevol_gfs[IDX4pt(TEMPERATURE_RGF, index)]);
-ghl_tabulated_compute_P_from_T(eos, auxevol_gfs[IDX4pt(RHOB_RGF, index)],
-                               auxevol_gfs[IDX4pt(YE_RGF, index)],
-                               auxevol_gfs[IDX4pt(TEMPERATURE_RGF, index)],
-                               &auxevol_gfs[IDX4pt(P_RGF, index)]);
-
-ghl_tabulated_enforce_bounds_rho_Ye_T(eos,
-                                      &auxevol_gfs[IDX4pt(RHOB_LGF, index)],
-                                      &auxevol_gfs[IDX4pt(YE_LGF, index)],
-                                      &auxevol_gfs[IDX4pt(TEMPERATURE_LGF, index)]);
-ghl_tabulated_compute_P_from_T(eos, auxevol_gfs[IDX4pt(RHOB_LGF, index)],
-                               auxevol_gfs[IDX4pt(YE_LGF, index)],
-                               auxevol_gfs[IDX4pt(TEMPERATURE_LGF, index)],
-                               &auxevol_gfs[IDX4pt(P_LGF, index)]);
-"""
-
-_ENTROPY_POSTPROCESS = r"""
-ghl_tabulated_enforce_bounds_rho_Ye_S(eos,
-                                      &auxevol_gfs[IDX4pt(RHOB_RGF, index)],
-                                      &auxevol_gfs[IDX4pt(YE_RGF, index)],
-                                      &auxevol_gfs[IDX4pt(S_RGF, index)]);
-ghl_tabulated_enforce_bounds_rho_Ye_S(eos,
-                                      &auxevol_gfs[IDX4pt(RHOB_LGF, index)],
-                                      &auxevol_gfs[IDX4pt(YE_LGF, index)],
-                                      &auxevol_gfs[IDX4pt(S_LGF, index)]);
 """
 
 
@@ -124,6 +91,9 @@ def _build_reconstruction_body(
         )
 
     return f"""
+#if NGHOSTS < {stencil_shift}
+#error "{reconstruction_scheme} reconstruction requires at least {stencil_shift} ghost layers"
+#endif
 {_LOOP_PREAMBLE}
   const int num_vars = {num_vars};
   const int V_GFs[{num_vars}] = {{{", ".join(V_GFs)}}};
@@ -185,7 +155,10 @@ def _register_reconstruction_loops(
     evolving_entropy: bool,
 ) -> pcg.NRPyEnv_type:
     """
-    Register primitive reconstruction loop and, optionally, entropy reconstruction loop.
+    Register the primitive reconstruction loop and optional entropy loop.
+
+    Interpolate the metric and reconstruct entropy first. The primitive loop
+    limits each complete face state and writes the corrected velocity and u^0.
 
     :param CoordSystem: Coordinate system for wrapper generation.
     :param reconstruction_scheme: Reconstruction scheme name (`"wenoz"` or `"mc"`).
@@ -193,124 +166,121 @@ def _register_reconstruction_loops(
     :param evolving_entropy: Whether to also register `reconstruction_entropy_loop`.
 
     :return: Updated NRPy environment.
-
-    :raises ValueError: If `reconstruction_scheme` is not a supported scheme.
     """
     scheme_label = reconstruction_scheme.upper()
-    primitive_V: Sequence[str]
-    primitive_VR: Sequence[str]
-    primitive_VL: Sequence[str]
-    primitive_postprocess: str
+    primitive_V = ["RHOBGF", "RESCALEDVU0GF", "RESCALEDVU1GF", "RESCALEDVU2GF"]
+    primitive_VR = ["RHOB_RGF", "RESCALEDVRU0GF", "RESCALEDVRU1GF", "RESCALEDVRU2GF"]
+    primitive_VL = ["RHOB_LGF", "RESCALEDVLU0GF", "RESCALEDVLU1GF", "RESCALEDVLU2GF"]
+    for field in (("YE", "TEMPERATURE") if evolving_temperature else ("P",)):
+        primitive_V.append(f"{field}GF")
+        primitive_VR.append(f"{field}_RGF")
+        primitive_VL.append(f"{field}_LGF")
 
-    if reconstruction_scheme == "wenoz":
-        if evolving_temperature:
-            primitive_V = (
-                "RHOBGF",
-                "RESCALEDVU0GF",
-                "RESCALEDVU1GF",
-                "RESCALEDVU2GF",
-                "YEGF",
-                "TEMPERATUREGF",
-            )
-            primitive_VR = (
-                "RHOB_RGF",
-                "RESCALEDVRU0GF",
-                "RESCALEDVRU1GF",
-                "RESCALEDVRU2GF",
-                "YE_RGF",
-                "TEMPERATURE_RGF",
-            )
-            primitive_VL = (
-                "RHOB_LGF",
-                "RESCALEDVLU0GF",
-                "RESCALEDVLU1GF",
-                "RESCALEDVLU2GF",
-                "YE_LGF",
-                "TEMPERATURE_LGF",
-            )
-            primitive_postprocess = _TEMPERATURE_POSTPROCESS
-        else:
-            primitive_V = (
-                "RHOBGF",
-                "PGF",
-                "RESCALEDVU0GF",
-                "RESCALEDVU1GF",
-                "RESCALEDVU2GF",
-            )
-            primitive_VR = (
-                "RHOB_RGF",
-                "P_RGF",
-                "RESCALEDVRU0GF",
-                "RESCALEDVRU1GF",
-                "RESCALEDVRU2GF",
-            )
-            primitive_VL = (
-                "RHOB_LGF",
-                "P_LGF",
-                "RESCALEDVLU0GF",
-                "RESCALEDVLU1GF",
-                "RESCALEDVLU2GF",
-            )
-            primitive_postprocess = ""
-    elif reconstruction_scheme == "mc":
-        if evolving_temperature:
-            primitive_V = (
-                "RHOBGF",
-                "RESCALEDVU0GF",
-                "RESCALEDVU1GF",
-                "RESCALEDVU2GF",
-                "YEGF",
-                "TEMPERATUREGF",
-            )
-            primitive_VR = (
-                "RHOB_RGF",
-                "RESCALEDVRU0GF",
-                "RESCALEDVRU1GF",
-                "RESCALEDVRU2GF",
-                "YE_RGF",
-                "TEMPERATURE_RGF",
-            )
-            primitive_VL = (
-                "RHOB_LGF",
-                "RESCALEDVLU0GF",
-                "RESCALEDVLU1GF",
-                "RESCALEDVLU2GF",
-                "YE_LGF",
-                "TEMPERATURE_LGF",
-            )
-            primitive_postprocess = _TEMPERATURE_POSTPROCESS
-        else:
-            primitive_V = (
-                "RHOBGF",
-                "PGF",
-                "RESCALEDVU0GF",
-                "RESCALEDVU1GF",
-                "RESCALEDVU2GF",
-            )
-            primitive_VR = (
-                "RHOB_RGF",
-                "P_RGF",
-                "RESCALEDVRU0GF",
-                "RESCALEDVRU1GF",
-                "RESCALEDVRU2GF",
-            )
-            primitive_VL = (
-                "RHOB_LGF",
-                "P_LGF",
-                "RESCALEDVLU0GF",
-                "RESCALEDVLU1GF",
-                "RESCALEDVLU2GF",
-            )
-            primitive_postprocess = ""
+    eos_check = (
+        "eos->eos_type != ghl_eos_tabulated"
+        if evolving_temperature
+        else "eos->eos_type != ghl_eos_hybrid && eos->eos_type != ghl_eos_simple"
+    )
+    primitive_body = rf"""
+    if ({eos_check})
+      ghl_error("EOS family does not match the reconstructed fields\n");
+"""
+    if evolving_entropy:
+        primitive_body += r"""
+    if (!ghl_params->evolve_entropy)
+      ghl_error("Entropy reconstruction requires GRHayL entropy evolution\n");
+"""
+    # Limit both reconstructed states in the same face metric.
+    fields = {
+        "rho": "RHOB",
+        "vU[0]": "RESCALEDV0",
+        "vU[1]": "RESCALEDV1",
+        "vU[2]": "RESCALEDV2",
+    }
+    if evolving_temperature:
+        fields.update(Y_e="YE", temperature="TEMPERATURE")
     else:
-        raise ValueError(f"Unknown reconstruction scheme: {reconstruction_scheme}")
+        fields.update(press="P")
+    if evolving_entropy:
+        fields.update(entropy="S")
 
-    primitive_body = _build_reconstruction_body(
+    fluid.register_rescaled_metric()
+    face_limits = fluid.read_face_metric()
+    for side, cell in (("R", "index"), ("L", "IDX3(i-xdir, j-ydir, k-zdir)")):
+        face_limits += rf"""
+        {{
+          const int adjacent = {cell};
+          bool valid = false;
+          for (int retry = 0; retry < 2 && !valid; ++retry) {{
+            ghl_primitive_quantities state = {{0}};
+"""
+        stores = ""
+        for member, field in fields.items():
+            if field.startswith("RESCALEDV"):
+                centered = f"RESCALEDVU{field[-1]}GF"
+                face = f"RESCALEDV{side}U{field[-1]}GF"
+            else:
+                centered = f"{field}GF"
+                face = f"{field}_{side}GF"
+            face_limits += rf"""
+            state.{member} = retry ? auxevol_gfs[IDX4pt({centered}, adjacent)]
+                                   : auxevol_gfs[IDX4pt({face}, index)];
+            if (!isfinite(state.{member})) continue;
+"""
+            stores += f"auxevol_gfs[IDX4pt({face}, index)] = state.{member};\n"
+        face_limits += r"""
+            if (state.rho <= 0.0) continue;
+"""
+        if evolving_temperature:
+            face_limits += "if (state.temperature <= 0.0) continue;\n"
+            stores += f"auxevol_gfs[IDX4pt(P_{side}GF, index)] = state.press;\n"
+        else:
+            face_limits += "if (state.press < 0.0) continue;\n"
+        if evolving_entropy:
+            face_limits += "const ghl_primitive_quantities original = state;\n"
+        face_limits += r"""
+            bool limited = false;
+            if (ghl_enforce_primitive_limits_and_compute_u0(ghl_params, eos, &metric, &state, &limited) != ghl_success ||
+                !isfinite(state.rho) || state.rho <= 0.0 ||
+                !isfinite(state.press) || state.press < 0.0 || !isfinite(state.eps) ||
+                !isfinite(state.u0) || state.u0 <= 0.0 ||
+                !isfinite(state.vU[0]) || !isfinite(state.vU[1]) || !isfinite(state.vU[2]))
+              continue;
+"""
+        if evolving_entropy:
+            unchanged = (
+                "state.Y_e == original.Y_e && state.temperature == original.temperature"
+                if evolving_temperature
+                else "state.press == original.press"
+            )
+            face_limits += rf"""
+            // Keep the advected entropy for an unchanged thermodynamic state.
+            if (state.rho == original.rho && {unchanged})
+              state.entropy = original.entropy;
+            if (!isfinite(state.entropy)) continue;
+"""
+            if evolving_temperature:
+                face_limits += r"""
+            ghl_tabulated_enforce_bounds_rho_Ye_S(eos, &state.rho, &state.Y_e, &state.entropy);
+"""
+            else:
+                face_limits += "if (state.entropy < 0.0) continue;\n"
+        face_limits += rf"""
+            {stores}
+            auxevol_gfs[IDX4pt(U4{side}UTGF, index)] = state.u0;
+            valid = true;
+          }} // END LOOP: retry with adjacent cell data
+          if (!valid)
+            ghl_error("Invalid {side} state at (%d,%d,%d), direction %d after first-order retry\n", i,j,k,flux_dir);
+        }} // END BLOCK: limit {side} face state
+"""
+
+    primitive_body += _build_reconstruction_body(
         reconstruction_scheme,
         primitive_V,
         primitive_VR,
         primitive_VL,
-        primitive_postprocess,
+        face_limits,
     )
     _register_reconstruction_cfunc(
         CoordSystem=CoordSystem,
@@ -325,7 +295,6 @@ def _register_reconstruction_loops(
             ("SGF",),
             ("S_RGF",),
             ("S_LGF",),
-            _ENTROPY_POSTPROCESS if evolving_temperature else "",
         )
         _register_reconstruction_cfunc(
             CoordSystem=CoordSystem,
@@ -351,6 +320,7 @@ def register_CFunction_reconstruction_loop_wenoz(
 
     :return: None if in registration phase, else the updated NRPy environment.
     """
+    fluid.check_config(CoordSystem)
     if pcg.pcg_registration_phase():
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None
@@ -377,6 +347,7 @@ def register_CFunction_reconstruction_loop_mc(
 
     :return: None if in registration phase, else the updated NRPy environment.
     """
+    fluid.check_config(CoordSystem)
     if pcg.pcg_registration_phase():
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None

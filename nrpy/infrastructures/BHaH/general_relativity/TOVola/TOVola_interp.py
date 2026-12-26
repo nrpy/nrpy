@@ -16,10 +16,10 @@ def register_CFunction_TOVola_interp() -> None:
     """
     Register C function TOVola_interp().
 
-    Provides spectral interpolator to provide data at arbitrary point x,y,z in Cartesian basis.
+    Interpolate spherical components at a Cartesian point away from the polar axis.
     """
     includes = ["BHaH_defines.h"]
-    desc = "Provide high-order interpolation from TOVola grids onto an arbitrary point xCart[3] = {x,y,z} in the Spherical basis."
+    desc = "Provide high-order interpolation from TOVola grids at a Cartesian point away from the polar axis, returning spherical components."
     prefunc = r"""
 #ifndef TOVOLA_LAGRANGE_MAX_STENCIL_SIZE
 #define TOVOLA_LAGRANGE_MAX_STENCIL_SIZE 64
@@ -48,7 +48,7 @@ static int TOVola_bisection_idx_finder(const REAL rr_iso, const int numpoints_ar
     exit(EXIT_FAILURE);
   }
   for (int i = 0; i < numpoints_arr; i++) {
-    int x_midpoint = (x1 + x2) / 2;
+    int x_midpoint = x1 + (x2 - x1) / 2;
     REAL y_midpoint = rr_iso - r_iso_arr[x_midpoint];
     if (y_midpoint * y1 <= 0) {
       x2 = x_midpoint;
@@ -323,15 +323,22 @@ static void TOVola_TOV_interpolate_1D(REAL rr_iso, const commondata_struct *rest
   const REAL x = xCart[0];
   const REAL y = xCart[1];
   const REAL z = xCart[2];
-  const REAL r_iso = sqrt(x * x + y * y + z * z);
-  // self.xxSph[1] = sp.acos(self.xx[2] / self.xxSph[0])
-  const REAL theta = acos(z / r_iso);
+  // The spherical basis is undefined on the axis, including the origin.
+  // Use the cylindrical radius squared directly to avoid loss of precision near a pole.
+  const REAL varpi2 = x * x + y * y;
+  const REAL r_iso = sqrt(varpi2 + z * z);
 
   // Perform pointwise interpolation to radius r using ID_persist data
   REAL rho_energy_val, rho_baryon_val, P_val, M_val, expnu_val, exp4phi_val;
   TOVola_TOV_interpolate_1D(r_iso, commondata, ID_persist->numpoints_arr, ID_persist->r_Schw_arr, ID_persist->rho_energy_arr,
                             ID_persist->rho_baryon_arr, ID_persist->P_arr, ID_persist->M_arr, ID_persist->expnu_arr, ID_persist->exp4phi_arr,
                             ID_persist->r_iso_arr, &rho_energy_val, &rho_baryon_val, &P_val, &M_val, &expnu_val, &exp4phi_val);
+
+  if (!(expnu_val > 0.0) || !(exp4phi_val > 0.0) || !isfinite(expnu_val) || !isfinite(exp4phi_val) ||
+      !isfinite(P_val) || !isfinite(rho_energy_val)) {
+    fprintf(stderr, "Invalid TOVola interpolation at isotropic radius %g.\n", r_iso);
+    exit(EXIT_FAILURE);
+  }
 
   // Assign interpolated values to initial_data_struct
   initial_data->alpha = sqrt(expnu_val);
@@ -350,7 +357,7 @@ static void TOVola_TOV_interpolate_1D(REAL rr_iso, const commondata_struct *rest
   initial_data->gammaSphorCartDD02 = 0.0;
   initial_data->gammaSphorCartDD11 = exp4phi_val * r_iso * r_iso;
   initial_data->gammaSphorCartDD12 = 0.0;
-  initial_data->gammaSphorCartDD22 = exp4phi_val * r_iso * r_iso * sin(theta) * sin(theta);
+  initial_data->gammaSphorCartDD22 = exp4phi_val * varpi2;
 
   // Extrinsic curvature components set to zero
   initial_data->KSphorCartDD00 = 0.0;
@@ -367,9 +374,9 @@ static void TOVola_TOV_interpolate_1D(REAL rr_iso, const commondata_struct *rest
   initial_data->T4SphorCartUU11 = P_val / exp4phi_val;
   initial_data->T4SphorCartUU12 = 0.0;
   initial_data->T4SphorCartUU13 = 0.0;
-  initial_data->T4SphorCartUU22 = P_val / (exp4phi_val * r_iso * r_iso);
+  initial_data->T4SphorCartUU22 = P_val / initial_data->gammaSphorCartDD11;
   initial_data->T4SphorCartUU23 = 0.0;
-  initial_data->T4SphorCartUU33 = P_val / (exp4phi_val * r_iso * r_iso * sin(theta) * sin(theta));
+  initial_data->T4SphorCartUU33 = P_val / initial_data->gammaSphorCartDD22;
 """
 
     cfc.register_CFunction(

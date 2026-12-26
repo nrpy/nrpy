@@ -6,7 +6,6 @@ Author: Terrence Pierre Jacques
 """
 
 from inspect import currentframe as cfr
-from pathlib import Path
 from types import FrameType as FT
 from typing import Union, cast
 
@@ -16,12 +15,12 @@ import nrpy.grid as gri  # NRPy+: Functionality for handling numerical grids
 import nrpy.helpers.parallel_codegen as pcg
 import nrpy.infrastructures.BHaH.simple_loop as lp
 from nrpy.equations.grhd.GRHD_equations import GRHD_Equations
+from nrpy.infrastructures.BHaH.GRoovy import fluid
 
 
 def register_CFunction_primitives_to_conservatives_routine(
     CoordSystem: str,
     enable_rfm_precompute: bool,
-    enable_intrinsics: bool,
     OMP_collapse: int,
     enable_GoldenKernels: bool = False,
     evolving_temperature: bool = False,
@@ -32,7 +31,6 @@ def register_CFunction_primitives_to_conservatives_routine(
 
     :param CoordSystem: The coordinate system.
     :param enable_rfm_precompute: Whether to enable reference metric precomputation.
-    :param enable_intrinsics: Whether to enable SIMD.
     :param OMP_collapse: Level of OpenMP loop collapsing.
     :param enable_GoldenKernels: Boolean to enable Golden Kernels.
     :param evolving_temperature: If True, assume temperature and electron fraction are evolved primitives and also compute the corresponding densitized Ye_star.
@@ -40,13 +38,12 @@ def register_CFunction_primitives_to_conservatives_routine(
 
     :return: An NRPyEnv_type object if registration is successful, otherwise None.
     """
+    fluid.check_config(CoordSystem)
     if pcg.pcg_registration_phase():
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None
 
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
-    if enable_intrinsics:
-        includes += [str(Path("simd") / "simd_intrinsics.h")]
     desc = "Primitives to Conservatives Routine"
     cfunc_type = "void"
     name = "primitives_to_conservatives_routine"
@@ -59,60 +56,14 @@ def register_CFunction_primitives_to_conservatives_routine(
             "REAL *restrict xx[3]", "const rfm_struct *restrict rfmstruct"
         )
 
-    # To compute the densitized conserved momentum, we need the enthalpy h,
-    # so we use GRHayL's ghl_compute_h_and_cs2 function, filling in prims struct to do so.
-    pre_body_str = ""
-
-    if evolving_temperature:
-        pre_body_str += r"""
-ghl_primitive_quantities prims;
-ghl_initialize_primitives(auxevol_gfs[IDX4(RHOBGF, i0, i1, i2)], 
-                          auxevol_gfs[IDX4(PGF, i0, i1, i2)], 
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          auxevol_gfs[IDX4(YEGF, i0, i1, i2)], 
-                          auxevol_gfs[IDX4(TEMPERATUREGF, i0, i1, i2)], 
-                          &prims);
-
-// We must now compute eps and T
-ghl_tabulated_enforce_bounds_rho_Ye_P(eos, &prims.rho, &prims.Y_e, &prims.press);
-ghl_tabulated_compute_eps_T_from_P(eos, prims.rho, prims.Y_e, prims.press, &prims.eps, &prims.temperature);
-
-auxevol_gfs[IDX4(TEMPERATUREGF, i0, i1, i2)] = prims.temperature;
-
-"""
-
-    else:
-        pre_body_str += r"""
-ghl_primitive_quantities prims;
-ghl_initialize_primitives(auxevol_gfs[IDX4(RHOBGF, i0, i1, i2)], 
-                          auxevol_gfs[IDX4(PGF, i0, i1, i2)], 
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          &prims);
-
-"""
-    pre_body_str += r"""
-double h, cs2;
-ghl_compute_h_and_cs2(eos, &prims, &h, &cs2);
-"""
+    pre_body_str = fluid.cell_thermodynamics(
+        evolving_temperature, evolving_entropy
+    ) + fluid.normalize_velocity(fluid.metric_array())
 
     grhd_eqs = GRHD_Equations(
-        CoordSystem=CoordSystem, enable_rfm_precompute=enable_rfm_precompute
+        evolving_temperature=evolving_temperature,
+        CoordSystem=CoordSystem,
+        enable_rfm_precompute=enable_rfm_precompute,
     )
 
     grhd_eqs.construct_all_equations()
@@ -151,11 +102,11 @@ ghl_compute_h_and_cs2(eos, &prims, &h, &cs2);
             output_vars,
             vars_grid_access,
             enable_fd_codegen=True,
-            enable_simd=enable_intrinsics,
+            enable_simd=False,
             enable_GoldenKernels=enable_GoldenKernels,
         ),
         loop_region="all points",
-        enable_intrinsics=enable_intrinsics,
+        enable_intrinsics=False,
         CoordSystem=CoordSystem,
         enable_rfm_precompute=enable_rfm_precompute,
         read_xxs=not enable_rfm_precompute,
@@ -171,6 +122,6 @@ ghl_compute_h_and_cs2(eos, &prims, &h, &cs2);
         name=name,
         params=params,
         body=body,
-        enable_simd=enable_intrinsics,
+        enable_simd=False,
     )
     return pcg.NRPyEnv()

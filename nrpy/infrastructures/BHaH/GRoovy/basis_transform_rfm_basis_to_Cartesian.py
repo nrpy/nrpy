@@ -13,12 +13,12 @@ import sympy as sp
 
 import nrpy.c_codegen as ccg
 import nrpy.c_function as cfc
-import nrpy.equations.basis_transforms.jacobians as bt
 import nrpy.helpers.parallel_codegen as pcg
 import nrpy.indexedexp as ixp
 import nrpy.reference_metric as refmetric
 from nrpy.equations.general_relativity.BSSN_quantities import BSSN_quantities
-from nrpy.equations.general_relativity.BSSN_to_ADM import BSSN_to_ADM
+from nrpy.equations.rotation.SO3_rotations import SO3Expressions
+from nrpy.infrastructures.BHaH.GRoovy import fluid
 
 
 def register_CFunction_basis_transform_rfm_basis_to_Cartesian(
@@ -42,14 +42,16 @@ def register_CFunction_basis_transform_rfm_basis_to_Cartesian(
     :return: None if in registration phase, else the updated NRPy environment.
     """
     # Step 1: Register the function with NRPy's parallel codegen infrastructure
+    fluid.check_config(CoordSystem)
     if pcg.pcg_registration_phase():
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None
 
     # Step 2: Set up C function headers, signature, and parameters
+    fluid.require_conservatives(evolving_temperature, evolving_entropy)
+    fluid.require_primitives(evolving_temperature, evolving_entropy)
+    fluid.metric_array()
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
-    # if enable_intrinsics:
-    #     includes += [str(Path("simd") / "simd_intrinsics.h")]
     cfunc_type = "void"
     desc = (
         """
@@ -66,23 +68,9 @@ def register_CFunction_basis_transform_rfm_basis_to_Cartesian(
     params += "const int i0, const int i1, const int i2, REAL *restrict xx[3], "
     params += "const REAL *restrict auxevol_gfs, const REAL *restrict in_gfs"
 
-    # We enforce precompute to False here
-    enable_rfm_precompute = False
-
-    # Step 3: Initialize Reference Metric and BSSN/ADM conversions
-    # ADM in terms of BSSN
-    AitoB = BSSN_to_ADM(
-        CoordSystem=CoordSystem, enable_rfm_precompute=enable_rfm_precompute
-    )
-
-    # Import all basic (unrescaled) BSSN scalars & tensors
-    Bq = BSSN_quantities[
-        CoordSystem + ("_rfm_precompute" if enable_rfm_precompute else "")
-    ]
-
-    rfm = refmetric.reference_metric[
-        CoordSystem + "_rfm_precompute" if enable_rfm_precompute else CoordSystem
-    ]
+    # Step 3: Read the rescaled BSSN fields and the local orthonormal basis.
+    Bq = BSSN_quantities[CoordSystem]
+    Q = refmetric.reference_metric[CoordSystem].UnitVectors
 
     # Step 4: Define Symbolic Variables for Scalar Quantities
     rhob, P, rho_star, tau_tilde = sp.symbols("rhob P rho_star tau_tilde", real=True)
@@ -93,50 +81,29 @@ def register_CFunction_basis_transform_rfm_basis_to_Cartesian(
     if evolving_entropy:
         S, S_star = sp.symbols("S S_star", real=True)
 
-    # Step 5: Process Vector Quantities
-    # Declare rank-1 variables for velocity and momentum
+    # Step 5: Q[a][i] = ReU[a] * dx_Cart^i/dxx^a (no sum over a).
+    # Q^T maps rescaled vectors and covectors to Cartesian components.
     rescaledvU = ixp.declarerank1("rescaledvU")
+    VU_Cart = SO3Expressions.apply_RT_to_vector(Q, rescaledvU)
     rescaledstildeD = ixp.declarerank1("rescaledstildeD")
+    StildeD_Cart = SO3Expressions.apply_RT_to_vector(Q, rescaledstildeD)
+    betaU_Cart = SO3Expressions.apply_RT_to_vector(Q, Bq.vetU)
 
-    VU = ixp.zerorank1()
-    StildeD = ixp.zerorank1()
+    # Step 6: The rescaled reference metric is the identity. Rotate only h.
+    hDD_cart = SO3Expressions.apply_RT_to_tensorDD(Q, Bq.hDD)
+    gammaDD_cart = ixp.zerorank2()
     for i in range(3):
-        # Rescale: Unrescale the grid functions to get physical components in the local basis
-        # v^i = v^i_{rescaled} * ReU[i]
-        VU[i] = rescaledvU[i] * rfm.ReU[i]
-        # S_i = S_i_{rescaled} / ReU[i] (Covariant vector rescaling)
-        StildeD[i] = rescaledstildeD[i] / rfm.ReU[i]
-
-    # Step 6: Perform Basis Transformations to Cartesian
-    # Use Jacobians to transform Tensors and Vectors from the simulation basis (e.g., Spherical) to Cartesian.
-    basis_transforms = bt.basis_transforms[
-        CoordSystem + "_rfm_precompute" if enable_rfm_precompute else CoordSystem
-    ]
-
-    # Transform Metric: gamma_{ij}
-    gammaDD_cart = basis_transforms.basis_transform_tensorDD_from_rfmbasis_to_Cartesian(
-        AitoB.gammaDD,
-    )
-
-    # Transform Velocity: v^i
-    VU_Cart = basis_transforms.basis_transform_vectorU_from_rfmbasis_to_Cartesian(VU)
-
-    # Transform Shift: beta^i
-    betaU_Cart = basis_transforms.basis_transform_vectorU_from_rfmbasis_to_Cartesian(
-        AitoB.betaU,
-    )
-
-    # Transform Momentum: S_i
-    StildeD_Cart = basis_transforms.basis_transform_vectorD_from_rfmbasis_to_Cartesian(
-        StildeD,
-    )
+        for j in range(3):
+            gammaDD_cart[i][j] = (
+                sp.KroneckerDelta(i, j) + hDD_cart[i][j]
+            ) / Bq.exp_m4phi
 
     # Step 7: Prepare Code Generation
     # Read local coordinates to evaluate metric terms
     read_rfm_xx_arrays = r"""
-    const REAL xx0 = xx[0][i0];
-    const REAL xx1 = xx[1][i1];
-    const REAL xx2 = xx[2][i2];
+    MAYBE_UNUSED const REAL xx0 = xx[0][i0];
+    MAYBE_UNUSED const REAL xx1 = xx[1][i1];
+    MAYBE_UNUSED const REAL xx2 = xx[2][i2];
     """
 
     pre_body = read_rfm_xx_arrays

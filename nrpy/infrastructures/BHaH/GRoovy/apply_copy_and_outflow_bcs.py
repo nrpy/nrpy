@@ -9,43 +9,11 @@ from inspect import currentframe as cfr
 from types import FrameType as FT
 from typing import Union, cast
 
-import sympy as sp
-
 import nrpy.c_codegen as ccg
 import nrpy.c_function as cfc
-import nrpy.equations.basis_transforms.jacobians as bt
-import nrpy.equations.grhd.Min_Max_and_Piecewise_Expressions as noif
-import nrpy.grid as gri
 import nrpy.helpers.parallel_codegen as pcg
-import nrpy.indexedexp as ixp
 import nrpy.reference_metric as refmetric
-from nrpy.equations.general_relativity.BSSN_to_ADM import BSSN_to_ADM
-from nrpy.validate_expressions.validate_expressions import check_zero
-
-
-def _assert_zero(expr: sp.Expr) -> None:
-    """
-    Assert that the given symbolic expression evaluates to zero.
-
-    :param expr: Expression to validate.
-    :raises AssertionError: If the expression is not numerically zero.
-    """
-    if not check_zero(expr):
-        raise AssertionError(f"Expression did not evaluate to zero: {expr}")
-
-
-def _groovy_simplify(coord_system: str, expr: sp.Expr) -> sp.Expr:
-    """
-    Apply the symbolic simplification strategy used by GRoovy.
-
-    :param coord_system: Coordinate system name.
-    :param expr: Expression to simplify.
-    :return: Simplified expression.
-    """
-    if "Sinh" in coord_system:
-        result: sp.Expr = sp.together(expr)
-        return result
-    return sp.simplify(expr)
+from nrpy.infrastructures.BHaH.GRoovy import fluid
 
 
 def register_CFunction_apply_copy_and_outflow_bcs(
@@ -59,9 +27,10 @@ def register_CFunction_apply_copy_and_outflow_bcs(
     """
     Register the outer-boundary update routine for primitive hydrodynamic data.
 
-    Primitives are copied from the first interior point, and the
-    velocity is projected to prevent inflow through the outer boundary. Inner
-    boundary points are then populated from the precomputed parity map.
+    Copy primitives from the first interior point and remove inward transport.
+    If limiting the Lorentz factor restores inflow, limit the tangential
+    Eulerian velocity at zero normal transport. Fill the inner boundary from
+    the precomputed parity map. Register auxiliary parity with set_parity_on_auxevol=True.
 
     :param CoordSystem: The coordinate system.
     :param enable_GoldenKernels: Boolean to enable Golden Kernels.
@@ -72,6 +41,7 @@ def register_CFunction_apply_copy_and_outflow_bcs(
     :return: None if in registration phase, else the updated NRPy environment.
     """
     # Step 1: Register the function with NRPy's parallel codegen infrastructure.
+    fluid.check_config(CoordSystem)
     if pcg.pcg_registration_phase():
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None
@@ -94,115 +64,27 @@ def register_CFunction_apply_copy_and_outflow_bcs(
         "REAL *restrict auxevol_gfs"
     )
 
-    # Step 3: Initialize ADM quantities, basis transforms, and the reference metric.
-    AitoB = BSSN_to_ADM(CoordSystem=CoordSystem)
-    basis_transforms = bt.basis_transforms[CoordSystem]
-    rfm = refmetric.reference_metric[CoordSystem]
-
-    # Step 4: Construct the outward radial unit vector in the rfm basis.
-    theta = rfm.xxSph[1]
-    phi = rfm.xxSph[2]
-
-    rhatU_Cart = ixp.zerorank1()
-    rhatU_Cart[0] = sp.sin(theta) * sp.cos(phi)
-    rhatU_Cart[1] = sp.sin(theta) * sp.sin(phi)
-    rhatU_Cart[2] = sp.cos(theta)
-
-    rhatU = basis_transforms.basis_transform_vectorU_from_Cartesian_to_rfmbasis(
-        rhatU_Cart
-    )
-
-    normalization = cast(sp.Expr, sp.sympify(0))
-    for i in range(3):
-        for j in range(3):
-            normalization += _groovy_simplify(
-                CoordSystem, AitoB.gammaDD[i][j] * rhatU[i] * rhatU[j]
-            )
-
-    for i in range(3):
-        rhatU[i] /= sp.sqrt(normalization)
-
-    check_normalization = cast(sp.Expr, sp.sympify(0))
-    for i in range(3):
-        for j in range(3):
-            check_normalization += _groovy_simplify(
-                CoordSystem, AitoB.gammaDD[i][j] * rhatU[i] * rhatU[j]
-            )
-    _assert_zero(check_normalization - sp.sympify(1))
-
-    # Step 5: Project the velocity along the radial direction and remove inflow.
-    rescaledvU = ixp.declarerank1("rescaledvU")
-
-    VU = ixp.zerorank1()
-    for i in range(3):
-        VU[i] = rescaledvU[i] * rfm.ReU[i]
-
-    vr: sp.Expr = cast(sp.Expr, sp.sympify(0))
-    for i in range(3):
-        for j in range(3):
-            vr += _groovy_simplify(CoordSystem, AitoB.gammaDD[i][j] * VU[i] * rhatU[j])
-
-    vr = _groovy_simplify(CoordSystem, vr)
-    outflow_check = noif.coord_less_bound(vr, sp.sympify(0))
-
-    new_VU = ixp.zerorank1()
-    new_rescaledvU = ixp.zerorank1()
-    for i in range(3):
-        new_VU[i] = VU[i] - outflow_check * vr * rhatU[i]
-        if "Spherical" in CoordSystem:
-            new_rescaledvU[i] = _groovy_simplify(CoordSystem, new_VU[i] / rfm.ReU[i])
-        else:
-            new_rescaledvU[i] = sp.together(new_VU[i] / rfm.ReU[i])
-
-    # Step 6: Generate symbolic C code for the velocity update.
-    output_vars = [new_rescaledvU[0], new_rescaledvU[1], new_rescaledvU[2]]
-    vars_grid_access = [
-        gri.BHaHGridFunction.access_gf("rescaledvU0", gf_array_name="auxevol_gfs"),
-        gri.BHaHGridFunction.access_gf("rescaledvU1", gf_array_name="auxevol_gfs"),
-        gri.BHaHGridFunction.access_gf("rescaledvU2", gf_array_name="auxevol_gfs"),
+    metric = "in_gfs" if evolving_spacetime else "auxevol_gfs"
+    fluid.require_metric("EVOL" if evolving_spacetime else "AUXEVOL")
+    fluid.require_primitives(evolving_temperature, evolving_entropy)
+    fluid.require_fields(["u4Ut"], "AUXEVOL")
+    fluid.register_rescaled_metric()
+    fields = [
+        "RHOBGF",
+        "PGF",
+        "RESCALEDVU0GF",
+        "RESCALEDVU1GF",
+        "RESCALEDVU2GF",
+        "U4UTGF",
     ]
-    expr_body = ccg.c_codegen(
-        output_vars,
-        vars_grid_access,
-        enable_simd=False,
-        enable_fd_codegen=True,
-        enable_GoldenKernels=enable_GoldenKernels,
-    )
-
-    # Step 7: Build the boundary-condition C routine.
-    metric_gf_array_name = "in_gfs" if evolving_spacetime else "auxevol_gfs"
-    body = r"""
-
-  // Unpack bc_info from bcstruct.
-  const bc_info_struct *bc_info = &bcstruct->bc_info;
-"""
     if evolving_temperature:
-        if evolving_entropy:
-            body += r"""
-  const int NUM_PRIM_GFs = 8;
-  const int prims_gfs[8] = {
-      RHOBGF, PGF, RESCALEDVU0GF, RESCALEDVU1GF,
-      RESCALEDVU2GF, YEGF, TEMPERATUREGF, SGF};
-"""
-        else:
-            body += r"""
-  const int NUM_PRIM_GFs = 7;
-  const int prims_gfs[7] = {
-      RHOBGF, PGF, RESCALEDVU0GF, RESCALEDVU1GF,
-      RESCALEDVU2GF, YEGF, TEMPERATUREGF};
-"""
-    else:
-        if evolving_entropy:
-            body += r"""
-  const int NUM_PRIM_GFs = 6;
-  const int prims_gfs[6] = {
-      RHOBGF, PGF, RESCALEDVU0GF, RESCALEDVU1GF, RESCALEDVU2GF, SGF};
-"""
-        else:
-            body += r"""
-  const int NUM_PRIM_GFs = 5;
-  const int prims_gfs[5] = {
-      RHOBGF, PGF, RESCALEDVU0GF, RESCALEDVU1GF, RESCALEDVU2GF};
+        fields.extend(["YEGF", "TEMPERATUREGF"])
+    if evolving_entropy:
+        fields.append("SGF")
+    body = rf"""
+  const bc_info_struct *bc_info = &bcstruct->bc_info;
+  const int NUM_PRIM_GFs = {len(fields)};
+  const int prims_gfs[] = {{{", ".join(fields)}}};
 """
     if evolving_neutrinos:
         body += r"""
@@ -257,41 +139,97 @@ def register_CFunction_apply_copy_and_outflow_bcs(
     body += r"""
 
           // Update all velocity components together before recomputing u^t.
+        MAYBE_UNUSED const REAL xx0 = xx[0][i0];
+        MAYBE_UNUSED const REAL xx1 = xx[1][i1];
+        MAYBE_UNUSED const REAL xx2 = xx[2][i2];
+        double scale[3];
 """
+    body += ccg.c_codegen(
+        refmetric.reference_metric[CoordSystem].ReD,
+        [f"scale[{i}]" for i in range(3)],
+        enable_fd_codegen=False,
+        include_braces=False,
+        enable_GoldenKernels=enable_GoldenKernels,
+    )
+    reads = ", ".join(f"{metric}[IDX4pt({gf},idx)]" for gf in fluid.CELL_METRIC_GFS)
+    body += f"const double cell[11] = {{{reads}}};\n"
     body += r"""
-        const REAL xx0 = xx[0][i0];
-        const REAL xx1 = xx[1][i1];
-        const REAL xx2 = xx[2][i2];
-"""
-    body += expr_body + r"""
+          // FACEX points into the domain. Use only the sign of the conversion
+          // to outward transport so a tiny inward component cannot underflow.
+          const int inward[3] = {FACEX0,FACEX1,FACEX2};
+          const int vel[3] = {RESCALEDVU0GF,RESCALEDVU1GF,RESCALEDVU2GF};
+          const int k = dirn;
+          const double outward = -inward[k] * copysign(1.0, scale[k]);
+          ghl_metric_quantities metric;
+          if (!groovy_rescaled_metric(cell, &metric) || !(metric.gammaUU[k][k] > 0.0))
+            ghl_error("Invalid boundary metric at (%d,%d,%d)\n",i0,i1,i2);
 
-          compute_up_index_velocity_time_component_pointwise(
-              commondata, params, &commondata->ghl_params,
-              __METRIC_GFS__[IDX4pt(ALPHAGF, idx)],
-              __METRIC_GFS__[IDX4pt(VETU0GF, idx)],
-              __METRIC_GFS__[IDX4pt(VETU1GF, idx)],
-              __METRIC_GFS__[IDX4pt(VETU2GF, idx)],
-              __METRIC_GFS__[IDX4pt(HDD00GF, idx)],
-              __METRIC_GFS__[IDX4pt(HDD01GF, idx)],
-              __METRIC_GFS__[IDX4pt(HDD02GF, idx)],
-              __METRIC_GFS__[IDX4pt(HDD11GF, idx)],
-              __METRIC_GFS__[IDX4pt(HDD12GF, idx)],
-              __METRIC_GFS__[IDX4pt(HDD22GF, idx)],
-              __METRIC_GFS__[IDX4pt(CFGF, idx)],
-              &auxevol_gfs[IDX4pt(RESCALEDVU0GF, idx)],
-              &auxevol_gfs[IDX4pt(RESCALEDVU1GF, idx)],
-              &auxevol_gfs[IDX4pt(RESCALEDVU2GF, idx)],
-              &auxevol_gfs[IDX4pt(U4UTGF, idx)]);
-        }
-      }
-    }
-  }
+          ghl_primitive_quantities prims = {0};
+          for (int i = 0; i < 3; ++i)
+            prims.vU[i] = auxevol_gfs[IDX4pt(vel[i],idx)];
+          const double vk = prims.vU[k];
+          if (outward * vk < 0) {
+            // Project along the metric dual of the face covector.
+            const double projection = vk / metric.gammaUU[k][k];
+            for (int i = 0; i < 3; ++i)
+              prims.vU[i] -= projection * metric.gammaUU[i][k];
+            prims.vU[k] = 0.0;
+          } // END IF: remove inward transport
+
+          bool limited = false;
+          if (ghl_limit_v_and_compute_u0(ghl_params, &metric, &prims, &limited) != ghl_success)
+            ghl_error("Velocity normalization failed at (%d,%d,%d)\n",i0,i1,i2);
+
+          if (outward * prims.vU[k] < 0) {
+            // GRHayL scales v + beta. With an outward shift, this can restore inflow.
+            // At v^k = 0 the minimum-norm v + beta is beta^k gamma^{ik}/gamma^{kk}.
+            // Keep that normal part and scale only the copied tangential part.
+            const double *beta = metric.betaU;
+            double normal[3], tangent[3];
+            for (int i = 0; i < 3; ++i) {
+              const double n = metric.gammaUU[i][k] / metric.gammaUU[k][k];
+              normal[i] = beta[k] * n;
+              tangent[i] = (auxevol_gfs[IDX4pt(vel[i],idx)] + beta[i]) - (vk + beta[k]) * n;
+            } // END LOOP: split shifted velocity components
+            const double beta_over_lapse = beta[k] * metric.lapseinv;
+            const double qn = beta_over_lapse * beta_over_lapse / metric.gammaUU[k][k];
+            const double qt = ghl_compute_vec2_from_vec3D(metric.gammaDD, tangent) * metric.lapseinv2;
+            const double cap = 1.0 - ghl_params->inv_sq_max_Lorentz_factor;
+            if (!isfinite(qn) || !isfinite(qt))
+              ghl_error("Nonfinite boundary speed at (%d,%d,%d)\n",i0,i1,i2);
+
+            // Check the rounded velocity with GRHayL. Doubling the margin spans
+            // the full cap in at most 54 retries, ending at zero tangent.
+            double budget = fmax(0.0, cap - qn);
+            for (double step = cap - nextafter(cap, 0.0); ; step *= 2.0) {
+              const double factor = qt > 0.0 ? sqrt(fmin(1.0, budget / qt)) : 0.0;
+              for (int i = 0; i < 3; ++i)
+                prims.vU[i] = (normal[i] + factor * tangent[i]) - beta[i];
+              prims.vU[k] = 0.0;
+              limited = false;
+              if (ghl_limit_v_and_compute_u0(ghl_params, &metric, &prims, &limited) == ghl_success && !limited)
+                break;
+              if (budget == 0.0)
+                ghl_error("Cannot satisfy outflow and the Lorentz limit at (%d,%d,%d), direction %d (normal speed squared=%.17g, cap=%.17g)\n",
+                          i0,i1,i2,k,qn,cap);
+              budget = fmax(0.0, budget - step);
+            } // END LOOP: reduce tangential speed for roundoff
+          } // END IF: limiting restored inward transport
+          if (!isfinite(outward * prims.vU[k]) || outward * prims.vU[k] < 0 || !(prims.u0 > 0.0))
+            ghl_error("Invalid outflow velocity at (%d,%d,%d)\n",i0,i1,i2);
+          for (int i = 0; i < 3; ++i)
+            auxevol_gfs[IDX4pt(vel[i],idx)] = prims.vU[i];
+          auxevol_gfs[IDX4pt(U4UTGF,idx)] = prims.u0;
+        } // END LOOP: for idx2d over outer points
+      } // END IF: face contains outer points
+    } // END LOOP: for dirn over outer faces
+  } // END OMP PARALLEL: fill outer ghost layers
 
   ///////////////////////////////////////////////////////
   // Step 2 of 2: Populate inner-boundary points from
   //              their mapped source points once the
   //              outer boundary data are available.
-""".replace("__METRIC_GFS__", metric_gf_array_name)
+"""
 
     if evolving_neutrinos:
         body += r"""

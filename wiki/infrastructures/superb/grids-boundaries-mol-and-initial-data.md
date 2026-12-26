@@ -22,6 +22,11 @@ global grid parameters and the current `chare_index`. It requires each global
 multi-chare subdomains smaller than `NGHOSTS`, copies the global spacings and
 inverse spacings, computes local `xxmin*` and `xxmax*`, and allocates
 cell-centered `xx[0..2]` arrays over `Nxx_plus_2NGHOSTS*` local extents.
+Global point offsets use 64-bit integers. Before allocating the local arrays,
+each chare checks that its ghosted point count and field groups fit the
+signed `int` indices used by `IDX3` and `IDX4pt`.
+
+Evidence (descriptive behavior): `superB.h::IDX3GENERAL_64`, `numerical_grids.py::register_CFunction_numerical_grid_params_Nxx_dxx_xx_chare` and `numerical_grids_and_timestep.py::_gridfunction_index_checks`
 
 `numerical_grids_chare` is the chare-local assembly point. For every grid, it
 copies grid identity fields, calls the local-grid setup function, optionally
@@ -87,7 +92,13 @@ For `GeneralRFM_inverse_fisheyeN*`, the map is injective with
 Cartesian topology, so there are no inner coordinate boundaries.
 `bcstruct_chare_set_up` directly intersects each global outer face with the
 chare's ownership box, preserving ghost-layer order and face directions.
-It needs neither Cartesian inversion nor a global boundary array. The
+With CurviBCs enabled, each ghosted local axis must have at most
+`SHRT_MAX + 1` points because `outerpt_bc_struct` stores the local indices
+as signed `short` values.
+
+Evidence (descriptive behavior): `CurviBoundaryConditions.py::register_CFunction_bcstruct_chare_set_up` and `CurviBoundaryConditions.py::CurviBoundaryConditions_register_C_functions`
+
+Boundary setup needs neither Cartesian inversion nor a global boundary array. The
 8M-separation inverse-spheroidal example disables global boundary construction
 and deallocation. Its global `griddata[grid].bcstruct` remains uninitialized;
 `pup_griddata` serializes only `params` and `xx[0..2]`. The chare-local
@@ -183,6 +194,7 @@ direct message-buffer checks, or distributed runtime outcomes.
 
 ## Sources
 
+- [numerical_grids_and_timestep.py](../../../nrpy/infrastructures/BHaH/numerical_grids_and_timestep.py) - `_gridfunction_index_checks`
 - [numerical_grids.py](../../../nrpy/infrastructures/superB/numerical_grids.py) - `register_CFunction_numerical_grid_params_Nxx_dxx_xx_chare`, `register_CFunction_numerical_grids_chare`, `register_CFunctions`
 - [CurviBoundaryConditions.py](../../../nrpy/infrastructures/superB/CurviBoundaryConditions.py) - `register_CFunction_apply_bcs_inner_only_nonlocal`, `register_CFunction_bcstruct_chare_set_up`, `CurviBoundaryConditions_register_C_functions`
 - [MoL.py](../../../nrpy/infrastructures/superB/MoL.py) - `register_CFunctions`, `register_CFunction_MoL_step_forward_in_time`, `generate_rhs_output_exprs`, `generate_post_rhs_output_list`, `register_CFunction_MoL_sync_data_defines`
@@ -196,7 +208,7 @@ direct message-buffer checks, or distributed runtime outcomes.
 - [superB_nrpyelliptic_conformally_flat.py](../../../nrpy/examples/superB_nrpyelliptic_conformally_flat.py) - `post_MoL_step_forward_in_time`, `rhs_string`, `register_CFunction_residual_H_compute_all_points`, `register_CFunction_stop_conditions_check`
 - [superB_two_blackholes_collide.py](../../../nrpy/examples/superB_two_blackholes_collide.py) - opt-in conformal projection in initial-data and Method of Lines registration
 - [rhs_eval.py](../../../nrpy/infrastructures/BHaH/general_relativity/rhs_eval.py) - shared BHaH BSSN/fCCZ4 and YBS option boundary used by superB
-- [superB.h](../../../nrpy/infrastructures/superB/superB/superB.h) - `IDX3_OF_CHARE`, `MAP_LOCAL_TO_GLOBAL_IDX0`, `MAP_GLOBAL_TO_LOCAL_IDX0`, `globalidx3pt_to_chareidx3`, `globalidx3pt_to_localidx3pt`, `MOL_PRE_RK_UPDATE`, `INITIALDATA_BIN_ONE`, `nonlocalinnerbc_struct`
+- [superB.h](../../../nrpy/infrastructures/superB/superB/superB.h) - `IDX3GENERAL_64`, `IDX3_OF_CHARE`, `MAP_LOCAL_TO_GLOBAL_IDX0`, `MAP_GLOBAL_TO_LOCAL_IDX0`, `globalidx3pt_to_chareidx3`, `globalidx3pt_to_localidx3pt`, `MOL_PRE_RK_UPDATE`, `INITIALDATA_BIN_ONE`, `nonlocalinnerbc_struct`
 - [main.yml](../../../.github/workflows/main.yml) - `charmpp-validation`
 
 ## See Also

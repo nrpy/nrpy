@@ -129,6 +129,7 @@ snprintf(coordsys_with_grid, sizeof(coordsys_with_grid), "grid%02d-%s", grid, pa
 
 // Persistent per-grid file (append across timesteps).
 FILE *out = open_outfile("out0d", coordsys_with_grid, commondata, /*include_time=*/0);
+if (!out) return;
 
 if (commondata->nn == 0)
   diag_write_header(out, "time", NUM_GFS_NEAREST, which_gfs, diagnostic_gf_names);

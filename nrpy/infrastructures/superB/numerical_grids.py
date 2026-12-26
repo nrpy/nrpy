@@ -13,6 +13,9 @@ from typing import Set
 
 import nrpy.c_function as cfc
 import nrpy.reference_metric as refmetric
+from nrpy.infrastructures.BHaH.numerical_grids_and_timestep import (
+    _gridfunction_index_checks,
+)
 
 
 def register_CFunction_numerical_grid_params_Nxx_dxx_xx_chare(
@@ -24,7 +27,7 @@ def register_CFunction_numerical_grid_params_Nxx_dxx_xx_chare(
 
     :param CoordSystem: The coordinate system used for the simulation.
     """
-    includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
+    includes = ["BHaH_defines.h", "BHaH_function_prototypes.h", "limits.h"]
     desc = f"Set up a cell-centered {CoordSystem} grid of size grid_physical_size. Set params: Nxx, Nxx_plus_2NGHOSTS, dxx, invdxx, and xx."
     cfunc_type = "void"
     name = "numerical_grid_params_Nxx_dxx_xx_chare"
@@ -66,6 +69,7 @@ snprintf(params_chare->CoordSystemName, 100, "{CoordSystem}");
 params_chare->Nxx_plus_2NGHOSTS0 = params_chare->Nxx0 + 2*NGHOSTS;
 params_chare->Nxx_plus_2NGHOSTS1 = params_chare->Nxx1 + 2*NGHOSTS;
 params_chare->Nxx_plus_2NGHOSTS2 = params_chare->Nxx2 + 2*NGHOSTS;
+{_gridfunction_index_checks("params_chare")}
 """
     rfm = refmetric.reference_metric[CoordSystem]
     if getattr(rfm, "general_rfm_provider_name", "") == "inverse_fisheye":

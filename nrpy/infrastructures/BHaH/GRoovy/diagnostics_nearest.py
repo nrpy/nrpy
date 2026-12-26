@@ -16,6 +16,7 @@ from typing import List, Set, Tuple, Union, cast
 
 import nrpy.c_function as cfc
 import nrpy.helpers.parallel_codegen as pcg
+from nrpy.infrastructures.BHaH.GRoovy import fluid
 
 
 def register_CFunction_diagnostics_nearest(
@@ -49,6 +50,9 @@ def register_CFunction_diagnostics_nearest(
     if pcg.pcg_registration_phase():
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None
+
+    for coords in set_of_CoordSystems:
+        fluid.check_config(coords)
 
     hydro_center_columns: List[Tuple[str, str]] = [
         ("rhob", "auxevol_gfs[IDX4Ppt(params, RHOBGF, idx3)]"),
@@ -112,13 +116,7 @@ def register_CFunction_diagnostics_nearest(
             i0_center_expr = "NGHOSTS"
             i1_center_expr = "params->Nxx_plus_2NGHOSTS1 / 2"
             i2_center_expr = "params->Nxx_plus_2NGHOSTS2 / 2"
-        elif "Cartesian" in CoordSystem or CoordSystem.startswith(
-            (
-                "GeneralRFM_fisheye",
-                "GeneralRFM_spheroidal_fisheye",
-                "GeneralRFM_inverse_fisheyeN",
-            )
-        ):
+        elif "Cartesian" in CoordSystem:
             i0_center_expr = "params->Nxx_plus_2NGHOSTS0 / 2"
             i1_center_expr = "params->Nxx_plus_2NGHOSTS1 / 2"
             i2_center_expr = "params->Nxx_plus_2NGHOSTS2 / 2"
@@ -204,7 +202,7 @@ grid point nearest the physical center.
     int i2_center = -1;
     switch (params->CoordSystem_hash) {{{center_index_cases}
     default:
-      fprintf(stderr, "ERROR in diagnostics_nearest(): CoordSystem hash = %d not #define'd!\\n", params->CoordSystem_hash);
+      fprintf(stderr, "ERROR in diagnostics_nearest(): CoordSystem hash = %d not #define'd!\n", params->CoordSystem_hash);
       exit(1);
     }} // END SWITCH: choose nearest center indices
 
@@ -218,7 +216,7 @@ grid point nearest the physical center.
     FILE *out_hydro = open_outfile("out0d-hydro", hydro_coordsys_with_grid, commondata, /*include_time=*/0);
     if (out_hydro != NULL) {{
       if (commondata->nn == 0)
-        fprintf(out_hydro, "{hydro_header}\\n");
+        fprintf(out_hydro, "{hydro_header}\n");
 
       const int NUM_HYDRO_CENTER_COLS = {num_hydro_center_cols};
       REAL hydro_center_row[NUM_HYDRO_CENTER_COLS];

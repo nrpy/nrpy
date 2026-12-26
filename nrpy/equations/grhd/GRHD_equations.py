@@ -34,6 +34,7 @@ class GRHD_Equations:
         self,
         CoordSystem: str = "Cartesian",
         enable_rfm_precompute: bool = False,
+        evolving_temperature: bool = False,
     ) -> None:
         """
         Initialize and set up all GRHD quantities, storing them within the class object.
@@ -41,6 +42,7 @@ class GRHD_Equations:
         The spatial component rescaling uses Jacques et al., Eq. (22).
         The conformal metric and volume factor use Eqs. (2), (4)-(5).
 
+        :param evolving_temperature: Use tabulated entropy per baryon.
         :param enable_rfm_precompute: Whether to enable reference-metric
             precomputation, defaults to False.
         :param CoordSystem: The coordinate system being used, defaults
@@ -56,6 +58,7 @@ class GRHD_Equations:
         rfm = refmetric.reference_metric[
             CoordSystem + "_rfm_precompute" if enable_rfm_precompute else CoordSystem
         ]
+        self.evolving_temperature = evolving_temperature
         self.ReU = rfm.ReU
         self.GammahatUDD = rfm.GammahatUDD
 
@@ -248,21 +251,12 @@ class GRHD_Equations:
         """
         Compute the GRHayL-compatible densitized entropy variable.
 
-        S_star = alpha * e^(6 phi) * S * u^0 uses the reference-metric volume
-        factor in Jacques et al., Eqs. (4)-(5). The caller supplies the
-        primitive entropy variable S in the equation-of-state convention of
-        the calling code. The definition of S_star and the source-free
-        transport of S * u^mu follow GRHayL; neither Duez et al. nor Jacques
-        et al. defines them. Jacques et al., Eq. (11), only rewrites the
-        divergence of that chosen current.
+        GRHayL transports S u^mu for hybrid matter and rho_b S u^mu
+        for tabulated matter. Divide out the reference volume in both cases.
         """
-        alpha = self.alpha
-        e6phi = self.e6phi
-        S = self.S
-        u4U = self.u4U
-
-        # Compute S_star:
-        self.S_star = alpha * e6phi * S * u4U[0]
+        self.S_star = self.alpha * self.e6phi * self.S * self.u4U[0]
+        if self.evolving_temperature:
+            self.S_star *= self.rho_b
 
     def compute_tau_tilde(self) -> None:
         """Reference-densitize Duez et al. (2005), Eq. (37), via Jacques Eq. (4)."""
@@ -325,7 +319,7 @@ class GRHD_Equations:
 
     def compute_S_star_fluxU(self) -> None:
         """
-        Compute the S_star flux for source-free S * u^mu transport.
+        Compute the S_star flux for the selected entropy current.
 
         Jacques et al., Eq. (11), rewrites the chosen current's divergence.
         """
