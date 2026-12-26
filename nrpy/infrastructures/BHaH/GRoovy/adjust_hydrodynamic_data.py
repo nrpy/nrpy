@@ -25,7 +25,9 @@ def register_CFunction_adjust_hydrodynamic_data(
     This routine is intended for use after the spacetime data have been
     defined, so that the GRHayL primitive variables and stored `u^0` remain
     consistent with the updated metric. Initialize both gridfunction arrays
-    before calling. The routine rebuilds conservatives after limiting.
+    before calling. Hybrid vacuum cells with zero density and pressure
+    require a positive density floor. The routine rebuilds conservatives
+    after limiting.
 
     :param CoordSystem: The coordinate system.
     :param OMP_collapse: Level of OpenMP loop collapsing.
@@ -61,7 +63,9 @@ def register_CFunction_adjust_hydrodynamic_data(
           commondata, params, &prims, &cons, &metric, i0, i1, i2, xx,
           auxevol_gfs, evol_gfs);
 
-      if (!isfinite(prims.rho) || prims.rho <= 0 ||
+      const bool hybrid_vacuum = prims.rho == 0 && commondata->eos.eos_type == ghl_eos_hybrid &&
+                                 prims.press == 0 && commondata->eos.rho_min > 0;
+      if (!isfinite(prims.rho) || (prims.rho <= 0 && !hybrid_vacuum) ||
           (commondata->eos.eos_type == ghl_eos_tabulated ?
             (!isfinite(prims.Y_e) || !isfinite(prims.temperature)) : !isfinite(prims.press)))
         ghl_error("Invalid primitive input at (%d,%d,%d)\n", i0,i1,i2);

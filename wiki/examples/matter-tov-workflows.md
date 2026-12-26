@@ -99,8 +99,11 @@ configured route runs either executable or checks results.
 It sets `CoordSystem = "Spherical"`, `IDType = "TOV"`, evolving spacetime on,
 evolving temperature off, `OnePlusLog` lapse, covariant second-order gamma
 driver shift, RK4, fourth-order finite differences, Kreiss-Oliger dissipation,
-and `t_final = 2300.0`. The spherical setup suppresses azimuthal derivatives
-only. Polar derivatives remain active on the coarse angular grid.
+and `t_final = 2300.0`. The spherical setup suppresses symbolic azimuthal
+derivatives only. Polar derivatives remain active on the coarse angular
+grid. The finite-volume flux loop still runs in all three directions.
+
+Evidence (descriptive behavior): `groovy_TOV_BSSN.py::CoordSystem`, `indexedexp.py::zero_out_derivatives_across_symmetry_axes` and `grhd_rhs_eval.py::register_CFunction_grhd_rhs_eval`
 
 Importing the module leaves the project untouched. Generate in a fresh
 directory to protect existing results. Generation needs no GRHayL installation.
@@ -177,7 +180,9 @@ separate from executable run instructions.
 
 - [tovola_neutron_star.py](../../nrpy/examples/tovola_neutron_star.py) - `project_name`, `CoordSystem`, `IDtype`, `IDCoordSystem`; `register_CFunction_TOVola_interp`, `register_CFunction_TOVola_solve`, `register_CFunction_initial_data`; `BHaH.read_checkpoint.register_CFunction_read_checkpoint`, `BHaH.write_checkpoint.register_CFunction_write_checkpoint`, `BHaH.Makefile_helpers.output_CFunctions_function_prototypes_and_construct_Makefile`
 - [hydro_without_hydro.py](../../nrpy/examples/hydro_without_hydro.py) - `parser`, `parallelization`, `project_name`, `CoordSystem`, `IDtype`; `enable_T4munu`, `rhs_string`, `output_CFunctions_function_prototypes_and_construct_Makefile`
-- [groovy_TOV_BSSN.py](../../nrpy/examples/groovy_TOV_BSSN.py) - `project_name`, `IDType`, `rho_baryon_central`, `grhayl_setup_str`, `evolving_temperature`, `fp_type`, `register_all_grhd_gridfunctions`, `register_CFunction_grhd_rhs_eval`, `post_initial`, `post_RHS_string`, `diagnostics_nearest`, `additional_includes`, `ghl_prefix`
+- [indexedexp.py](../../nrpy/indexedexp.py) - `zero_out_derivatives_across_symmetry_axes`
+- [grhd_rhs_eval.py](../../nrpy/infrastructures/BHaH/GRoovy/grhd_rhs_eval.py) - `register_CFunction_grhd_rhs_eval`
+- [groovy_TOV_BSSN.py](../../nrpy/examples/groovy_TOV_BSSN.py) - `project_name`, `CoordSystem`, `IDType`, `rho_baryon_central`, `grhayl_setup_str`, `evolving_temperature`, `fp_type`, `register_all_grhd_gridfunctions`, `register_CFunction_grhd_rhs_eval`, `post_initial`, `post_RHS_string`, `diagnostics_nearest`, `additional_includes`, `ghl_prefix`
 - [hybrid_EoS_TOV_initial_data.py](../../nrpy/infrastructures/BHaH/GRoovy/hybrid_EoS_TOV_initial_data.py) - `register_CFunction_hybrid_EoS_TOV_initial_data`
 - [manga_bhah_lib.py](../../nrpy/examples/manga_bhah_lib.py) - `project_name`, `set_of_CoordSystems`, `IDtype`; `register_CFunctions_bhah_lib`, `create_lib=True`
 - [.github/workflows/main.yml](../../.github/workflows/main.yml) - `codegen-ubuntu`, `codegen-mac`

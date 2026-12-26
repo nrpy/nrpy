@@ -49,7 +49,6 @@ typedef struct {
   REAL *M_arr;
   REAL *nu_arr;
   REAL *r_iso_arr;
-  int numels_alloced_TOV_arr;
 
   int numpoints_actually_saved;
 
@@ -110,20 +109,6 @@ static int TOVola_ODE(REAL r_Schw, const REAL trial[], REAL dydr_Schw[], void *p
     TOVdata->r_lengthscale = fabs(trial[TOVOLA_R_ISO] / dydr_Schw[TOVOLA_R_ISO]);
   return GSL_SUCCESS;
 } // END FUNCTION: TOVola_ODE
-
-// Grow each radial array without losing its original pointer on failure.
-static bool resize_tovola_data(TOVola_data_struct *TOVdata, const size_t capacity) {
-  if (capacity > INT_MAX || capacity > SIZE_MAX / sizeof(REAL)) return false;
-  REAL **arrays[] = {&TOVdata->r_Schw_arr, &TOVdata->rho_energy_arr, &TOVdata->rho_baryon_arr,
-                     &TOVdata->P_arr, &TOVdata->M_arr, &TOVdata->nu_arr, &TOVdata->r_iso_arr};
-  for (size_t i = 0; i < sizeof(arrays) / sizeof(arrays[0]); ++i) {
-    REAL *tmp = (REAL *)realloc(*arrays[i], sizeof(REAL) * capacity);
-    if (!tmp) return false;
-    *arrays[i] = tmp;
-  } // END LOOP: resize radial arrays
-  TOVdata->numels_alloced_TOV_arr = (int)capacity;
-  return true;
-} // END FUNCTION: resize_tovola_data
 
 /**
  * Match the zero-pressure stellar surface to the Schwarzschild exterior.
@@ -195,6 +180,7 @@ static void extend_to_negative_r(REAL *restrict arr, const REAL parity, REAL *re
     exit(EXIT_FAILURE);
   }
 
+  size_t capacity = 0;
   bool reached_surface = false;
   REAL *exp4phi = NULL;
   gsl_odeiv2_system system = {TOVola_ODE, NULL, ODE_SOLVER_DIM, TOVdata};
@@ -228,12 +214,25 @@ static void extend_to_negative_r(REAL *restrict arr, const REAL parity, REAL *re
     reached_surface = y[TOVOLA_PRESSURE] <= 0.0;
     if (reached_surface) y[TOVOLA_PRESSURE] = 0.0;
 
-    const size_t capacity = TOVdata->numels_alloced_TOV_arr;
-    if ((size_t)i + NEGATIVE_R_INTERP_BUFFER >= capacity &&
-        !resize_tovola_data(TOVdata, capacity ? capacity + capacity / 2 : 1024)) {
-      fprintf(stderr, "Failed to allocate the TOVola radial arrays.\n");
-      goto fail;
-    }
+    // Reserve space for the reflected samples at negative radii.
+    if ((size_t)i + NEGATIVE_R_INTERP_BUFFER >= capacity) {
+      const size_t new_capacity = capacity ? capacity + capacity / 2 : 1024;
+      if (new_capacity > INT_MAX || new_capacity > SIZE_MAX / sizeof(REAL)) {
+        fprintf(stderr, "Too many TOVola radial samples.\n");
+        goto fail;
+      }
+      REAL **arrays[] = {&TOVdata->r_Schw_arr, &TOVdata->rho_energy_arr, &TOVdata->rho_baryon_arr,
+                         &TOVdata->P_arr, &TOVdata->M_arr, &TOVdata->nu_arr, &TOVdata->r_iso_arr};
+      for (size_t j = 0; j < sizeof(arrays) / sizeof(arrays[0]); ++j) {
+        REAL *tmp = (REAL *)realloc(*arrays[j], sizeof(REAL) * new_capacity);
+        if (!tmp) {
+          fprintf(stderr, "Failed to allocate the TOVola radial arrays.\n");
+          goto fail;
+        }
+        *arrays[j] = tmp;
+      } // END LOOP: resize radial arrays
+      capacity = new_capacity;
+    } // END IF: grow radial arrays
     TOVdata->r_Schw_arr[i] = current_position;
     TOVdata->rho_energy_arr[i] = TOVdata->rho_energy;
     TOVdata->rho_baryon_arr[i] = TOVdata->rho_baryon;

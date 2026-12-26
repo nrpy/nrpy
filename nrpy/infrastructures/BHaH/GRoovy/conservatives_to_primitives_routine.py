@@ -124,8 +124,10 @@ def _build_conservatives_to_primitives_routine_body(
     if evolving_entropy:
         fields.append("entropy")
 
-    # Read the old grid state in both passes. Fixed temperature is prescribed
-    # pointwise and cannot be reconstructed from pressure or the atmosphere.
+    # Both passes read the original conservatives at this point. The second
+    # pass reads the recovered primitives to rebuild the conservatives.
+    # Fixed temperature is prescribed pointwise and cannot be reconstructed
+    # from pressure or the atmosphere.
     read_point = r"""
         const int index = IDX3(i, j, k);
         ghl_primitive_quantities prims = {0};

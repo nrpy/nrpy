@@ -56,6 +56,8 @@ For each flux direction it then interpolates the metric, reconstructs optional
 entropy followed by the other primitives, evaluates HLL fluxes and adds
 their divergence to the RHS.
 
+Evidence (descriptive behavior): `grhd_rhs_eval.py::register_CFunction_grhd_rhs_eval` and `reconstruction_loop.py::_register_reconstruction_loops`
+
 `interpolate_metric_gfs_to_cell_faces` uses a four-point cubic interpolant
 for `hDD`, `vetU`, `alpha` and `cf` at the half step. This gives fourth-order
 accuracy for smooth point values. Each thread keeps its own face data. The
@@ -132,8 +134,12 @@ no arguments. The same C function serves every orthogonal coordinate system.
 
 Evidence (descriptive behavior): `compute_up_index_velocity_time_component_pointwise.py::register_CFunction_compute_up_index_velocity_time_component_pointwise`
 
-`adjust_hydrodynamic_data` limits primitives and rebuilds conservatives.
+`adjust_hydrodynamic_data` limits imported primitives and rebuilds the
+conservatives from the limited state. It accepts zero density only for a
+hybrid EOS with zero pressure and a positive density floor.
 `compute_entropy` uses tabulated temperature or hybrid density and pressure.
+
+Evidence (descriptive behavior): `adjust_hydrodynamic_data.py::register_CFunction_adjust_hydrodynamic_data` and `compute_entropy.py::register_CFunction_compute_entropy`
 
 `apply_copy_and_outflow_bcs` copies scalar primitives from the nearest
 interior point, zeros optional optical depths and opacities and removes inward transport
