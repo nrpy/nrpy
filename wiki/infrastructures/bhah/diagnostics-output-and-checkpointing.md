@@ -136,7 +136,9 @@ not recompute metrics, Christoffels, transforms, or a true spatial index.
 `progress_indicator` registers `start_wallclock_time` and
 `output_progress_every`. Generated C initializes the wall-clock reference at
 `nn_0`, returns early unless progress output is enabled and `nn` is on the
-requested cadence, computes elapsed time and ETA when enabled, and writes the
+requested cadence, and computes the ETA only after the iteration and
+wall clock have advanced. It checks the estimate before converting to
+integer seconds and writes the
 default single-line stderr status with iteration, time, percent complete,
 inverse timestep, physical time per hour, and ETA. `diagnostics()` calls it
 after the diagnostics-output conditional, so progress cadence is independent of

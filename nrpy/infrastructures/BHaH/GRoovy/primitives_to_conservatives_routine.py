@@ -6,7 +6,6 @@ Author: Terrence Pierre Jacques
 """
 
 from inspect import currentframe as cfr
-from pathlib import Path
 from types import FrameType as FT
 from typing import Union, cast
 
@@ -16,6 +15,7 @@ import nrpy.grid as gri  # NRPy+: Functionality for handling numerical grids
 import nrpy.helpers.parallel_codegen as pcg
 import nrpy.infrastructures.BHaH.simple_loop as lp
 from nrpy.equations.grhd.GRHD_equations import GRHD_Equations
+from nrpy.infrastructures.BHaH.GRoovy import fluid
 
 
 def register_CFunction_primitives_to_conservatives_routine(
@@ -40,13 +40,12 @@ def register_CFunction_primitives_to_conservatives_routine(
 
     :return: An NRPyEnv_type object if registration is successful, otherwise None.
     """
+    fluid.check_config(CoordSystem, simd=enable_intrinsics)
     if pcg.pcg_registration_phase():
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None
 
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
-    if enable_intrinsics:
-        includes += [str(Path("simd") / "simd_intrinsics.h")]
     desc = "Primitives to Conservatives Routine"
     cfunc_type = "void"
     name = "primitives_to_conservatives_routine"
@@ -59,60 +58,14 @@ def register_CFunction_primitives_to_conservatives_routine(
             "REAL *restrict xx[3]", "const rfm_struct *restrict rfmstruct"
         )
 
-    # To compute the densitized conserved momentum, we need the enthalpy h,
-    # so we use GRHayL's ghl_compute_h_and_cs2 function, filling in prims struct to do so.
-    pre_body_str = ""
-
-    if evolving_temperature:
-        pre_body_str += r"""
-ghl_primitive_quantities prims;
-ghl_initialize_primitives(auxevol_gfs[IDX4(RHOBGF, i0, i1, i2)], 
-                          auxevol_gfs[IDX4(PGF, i0, i1, i2)], 
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          auxevol_gfs[IDX4(YEGF, i0, i1, i2)], 
-                          auxevol_gfs[IDX4(TEMPERATUREGF, i0, i1, i2)], 
-                          &prims);
-
-// We must now compute eps and T
-ghl_tabulated_enforce_bounds_rho_Ye_P(eos, &prims.rho, &prims.Y_e, &prims.press);
-ghl_tabulated_compute_eps_T_from_P(eos, prims.rho, prims.Y_e, prims.press, &prims.eps, &prims.temperature);
-
-auxevol_gfs[IDX4(TEMPERATUREGF, i0, i1, i2)] = prims.temperature;
-
-"""
-
-    else:
-        pre_body_str += r"""
-ghl_primitive_quantities prims;
-ghl_initialize_primitives(auxevol_gfs[IDX4(RHOBGF, i0, i1, i2)], 
-                          auxevol_gfs[IDX4(PGF, i0, i1, i2)], 
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          NAN,
-                          &prims);
-
-"""
-    pre_body_str += r"""
-double h, cs2;
-ghl_compute_h_and_cs2(eos, &prims, &h, &cs2);
-"""
+    pre_body_str = fluid.cell_thermodynamics(
+        evolving_temperature, evolving_entropy
+    ) + fluid.normalize_velocity(fluid.metric_array())
 
     grhd_eqs = GRHD_Equations(
-        CoordSystem=CoordSystem, enable_rfm_precompute=enable_rfm_precompute
+        evolving_temperature=evolving_temperature,
+        CoordSystem=CoordSystem,
+        enable_rfm_precompute=enable_rfm_precompute,
     )
 
     grhd_eqs.construct_all_equations()

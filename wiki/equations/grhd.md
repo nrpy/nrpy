@@ -67,10 +67,11 @@ energy source before reference-metric densitization.
 [Jacques et al., Eqs. (4)-(5) and (13)-(21)](https://arxiv.org/pdf/2412.03659v2)
 supply the reference volume factor, electron fraction, conserved system,
 geometric sources, and connection terms. Their Eqs. (22)-(24) define component
-rescaling. `compute_S_star` sets `S_star = alpha * e6phi * S * u^0`, and
-`compute_S_star_fluxU` transports `S_star` with `VU` and no source term. The
-caller supplies the primitive entropy variable `S` in the equation-of-state
-convention of the calling code. Neither the `S_star` definition nor its
+rescaling. For hybrid entropy `compute_S_star` sets
+`S_star = alpha * e6phi * S * u^0`. With `evolving_temperature=True`,
+`S` is entropy per baryon and `S_star = rho_star * S`. In both cases
+`compute_S_star_fluxU` transports `S_star` with `VU` and no physical source.
+Neither the `S_star` definition nor its
 transport law comes from Duez et al. or Jacques et al.; Jacques et al.,
 Eq. (11), only rewrites the chosen current's divergence.
 
@@ -96,10 +97,12 @@ Evidence (descriptive behavior): `grhd/characteristic_speeds.py::find_cp_cm` and
 
 These helpers assume caller-supplied physical states and usable denominators.
 `flux_dirn` is used as a spatial index and is not range-checked; intended values
-are `0`, `1`, or `2`. `find_cp_cm` divides by its quadratic coefficient `a`, and
-`HLL_solver` divides by `cmax + cmin`; neither function supplies a zero-
-denominator fallback. `find_cmax_cmin` also uses one face metric for both
-reconstructed states, as stated in its source docstring.
+are `0`, `1`, or `2`. `find_cp_cm` divides by the quadratic coefficient `a`.
+`HLL_solver` uses equal tiny speeds for an explicitly zero speed sum.
+Symbolic speeds still require a nonzero denominator at evaluation.
+[GRoovy](../infrastructures/bhah/groovy-grhd-runtime.md) checks speeds
+at run time and passes `wave_weights` to bypass the symbolic division.
+`find_cmax_cmin` uses one face metric for both reconstructed states.
 The HLL flux and its nonnegative speed bounds are
 [Duez et al., Eq. (48)](https://arxiv.org/pdf/astro-ph/0503420v2)
 and the definitions immediately before it.

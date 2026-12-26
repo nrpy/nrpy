@@ -85,7 +85,16 @@ int main(int argc, const char *argv[]) {
 
     // Step 5.d: Main loop, part 4: Step forward in time using Method of Lines with RK4 algorithm,
     //           applying  boundary conditions.
+    const REAL step_start = commondata.time;
+    if (!isfinite(commondata.dt) || commondata.dt <= 0) {
+      fprintf(stderr, "Invalid timestep %g\n", (double)commondata.dt);
+      exit(EXIT_FAILURE);
+    }
     MoL_step_forward_in_time(&commondata, griddata);
+    if (!isfinite(commondata.time) || commondata.time <= step_start) {
+      fprintf(stderr, "Time failed to advance from %g with timestep %g\n", (double)step_start, (double)commondata.dt);
+      exit(EXIT_FAILURE);
+    }
 
     // Step 5.e: Main loop, part 5 (post_MoL_step_forward_in_time): Finish up step in time
     // (nothing here; specify by setting post_MoL_step_forward_in_time string in register_CFunction_main_c().)

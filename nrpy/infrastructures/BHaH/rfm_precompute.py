@@ -357,6 +357,12 @@ if (params->is_host) {{
 """)
 
     # --------------------------- readers ---------------------------
+    def _vector_read(self, symbol: str, index: str, axis: int) -> str:
+        pointer = f"&rfmstruct->{symbol}[{index}]"
+        if self.is_cuda:
+            return f"ReadSIMD({pointer})"
+        return f"ReadSIMD_rfm({pointer}, Nxx_plus_2NGHOSTS{axis} - i{axis})"
+
     def _emit_readers_1d(self, symbol_name: str, ax: int) -> None:
         self.readvr_str[
             ax
@@ -367,10 +373,10 @@ if (params->is_host) {{
         )
         self.readvr_intrinsics_inner_str[
             ax
-        ] += f"MAYBE_UNUSED const REAL_SIMD_ARRAY {symbol_name} = ReadSIMD(&rfmstruct->{symbol_name}[i{ax}]);\n"
+        ] += f"MAYBE_UNUSED const REAL_SIMD_ARRAY {symbol_name} = {self._vector_read(symbol_name, f'i{ax}', ax)};\n"
 
     def _emit_readers_2d(self, symbol_name: str) -> None:
-        flat = "(i0 + (size_t)N0 * (size_t)i1)"
+        flat = "(i0 + (size_t)Nxx_plus_2NGHOSTS0 * (size_t)i1)"
         self.readvr_str[
             0
         ] += f"MAYBE_UNUSED const REAL {symbol_name} = rfmstruct->{symbol_name}[{flat}];\n"
@@ -380,7 +386,7 @@ if (params->is_host) {{
         )
         self.readvr_intrinsics_inner_str[
             0
-        ] += f"MAYBE_UNUSED const REAL_SIMD_ARRAY {symbol_name} = ReadSIMD(&rfmstruct->{symbol_name}[{flat}]);\n"
+        ] += f"MAYBE_UNUSED const REAL_SIMD_ARRAY {symbol_name} = {self._vector_read(symbol_name, flat, 0)};\n"
 
     # --------------------------- SIMD<->CUDA reader replacements ---------------------------
     def _apply_intrinsics_mode(self) -> None:

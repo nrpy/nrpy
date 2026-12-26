@@ -5,7 +5,7 @@ Author: Terrence Pierre Jacques
         terrencepierrej **at** gmail **dot* com
 """
 
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import sympy as sp
 
@@ -145,7 +145,12 @@ def HLL_solver(
     :param Ul: Conserved variable at the left state.
     :return: HLL flux at the interface.
     """
-    return (cmin * Fr + cmax * Fl - cmin * cmax * (Ur - Ul)) / (cmax + cmin)
+    # Handle stationary input directly. GRoovy checks the speeds at run
+    # time and supplies normalized weights through calculate_HLL_fluxes.
+    total = sp.sympify(cmax + cmin)
+    if total == 0 or (total.is_Number and total.is_zero):
+        return (Fr + Fl - sp.Rational(1, 10**100) * (Ur - Ul)) / 2
+    return (cmin * Fr + cmax * Fl - cmin * cmax * (Ur - Ul)) / total
 
 
 def calculate_HLL_fluxes(
@@ -168,6 +173,9 @@ def calculate_HLL_fluxes(
     h_l: sp.Expr,
     cs2_r: sp.Expr,
     cs2_l: sp.Expr,
+    *,
+    evolving_temperature: bool = False,
+    wave_weights: Optional[Tuple[sp.Expr, sp.Expr, sp.Expr]] = None,
 ) -> Tuple[sp.Expr, sp.Expr, sp.Expr, sp.Expr, List[sp.Expr]]:
     """
     Calculate symbolic HLL fluxes for the GRHD evolution system.
@@ -193,6 +201,9 @@ def calculate_HLL_fluxes(
     :param h_l: Specific enthalpy on the left side.
     :param cs2_r: Sound speed squared on the right side.
     :param cs2_l: Sound speed squared on the left side.
+    :param evolving_temperature: Use tabulated entropy per baryon on both sides.
+    :param wave_weights: Checked cmin and cmax weights and dissipation speed, in that order.
+        Without explicit weights, derive speeds symbolically from the face states.
     :return: HLL fluxes for density, electron fraction, entropy, energy, and
         momentum.
     """
@@ -209,7 +220,11 @@ def calculate_HLL_fluxes(
         U_S_tilde_rD,
         F_S_tilde_rD,
     ) = calculate_Tmunu_and_contractions_from_equations(
-        GRHD_Equations(CoordSystem="Cartesian", enable_rfm_precompute=False),
+        GRHD_Equations(
+            CoordSystem="Cartesian",
+            enable_rfm_precompute=False,
+            evolving_temperature=evolving_temperature,
+        ),
         flux_dirn,
         gamma_faceDD,
         beta_faceU,
@@ -235,7 +250,11 @@ def calculate_HLL_fluxes(
         U_S_tilde_lD,
         F_S_tilde_lD,
     ) = calculate_Tmunu_and_contractions_from_equations(
-        GRHD_Equations(CoordSystem="Cartesian", enable_rfm_precompute=False),
+        GRHD_Equations(
+            CoordSystem="Cartesian",
+            enable_rfm_precompute=False,
+            evolving_temperature=evolving_temperature,
+        ),
         flux_dirn,
         gamma_faceDD,
         beta_faceU,
@@ -249,33 +268,33 @@ def calculate_HLL_fluxes(
         u4lU,
     )
 
-    # Step 2: Compute the fastest left- and right-going signal speeds.
-    cmin, cmax = find_cmax_cmin(
-        flux_dirn, gamma_faceDD, beta_faceU, alpha_face, u4rU, u4lU, cs2_r, cs2_l
-    )
+    # Step 2: Use the checked weights directly in generated kernels. Symbolic
+    # callers can still derive characteristic speeds from their input states.
+    if wave_weights is None:
+        cmin, cmax = find_cmax_cmin(
+            flux_dirn, gamma_faceDD, beta_faceU, alpha_face, u4rU, u4lU, cs2_r, cs2_l
+        )
+
+    def solve(Fr: sp.Expr, Fl: sp.Expr, Ur: sp.Expr, Ul: sp.Expr) -> sp.Expr:
+        if wave_weights is None:
+            return HLL_solver(cmax, cmin, Fr, Fl, Ur, Ul)
+        wmin, wmax, dissipation = wave_weights
+        return wmin * Fr + wmax * Fl - dissipation * (Ur - Ul)
 
     # Step 3: Assemble the HLL fluxes.
-    rho_star_HLL_flux = HLL_solver(
-        cmax, cmin, F_rho_star_r, F_rho_star_l, U_rho_star_r, U_rho_star_l
-    )
+    rho_star_HLL_flux = solve(F_rho_star_r, F_rho_star_l, U_rho_star_r, U_rho_star_l)
 
-    Ye_star_HLL_flux = HLL_solver(
-        cmax, cmin, F_Ye_star_r, F_Ye_star_l, U_Ye_star_r, U_Ye_star_l
-    )
+    Ye_star_HLL_flux = solve(F_Ye_star_r, F_Ye_star_l, U_Ye_star_r, U_Ye_star_l)
 
-    S_star_HLL_flux = HLL_solver(
-        cmax, cmin, F_S_star_r, F_S_star_l, U_S_star_r, U_S_star_l
-    )
+    S_star_HLL_flux = solve(F_S_star_r, F_S_star_l, U_S_star_r, U_S_star_l)
 
-    tau_tilde_HLL_flux = HLL_solver(
-        cmax, cmin, F_tau_tilde_r, F_tau_tilde_l, U_tau_tilde_r, U_tau_tilde_l
+    tau_tilde_HLL_flux = solve(
+        F_tau_tilde_r, F_tau_tilde_l, U_tau_tilde_r, U_tau_tilde_l
     )
 
     Stilde_flux_HLLD = ixp.zerorank1()
     for mom_comp in range(3):
-        Stilde_flux_HLLD[mom_comp] = HLL_solver(
-            cmax,
-            cmin,
+        Stilde_flux_HLLD[mom_comp] = solve(
             F_S_tilde_rD[mom_comp],
             F_S_tilde_lD[mom_comp],
             U_S_tilde_rD[mom_comp],

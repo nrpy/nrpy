@@ -23,8 +23,8 @@ Run `python -m nrpy.examples.<module> [flags]` from the repository root ([Build 
 | `carpetx_wavetoy_thorns.py` | none | `full_nrpy_local_ci.sh` generation only; no CI build/run | [Einstein Toolkit Thorn Generators](einstein-toolkit-thorn-generators.md) |
 | `dendro_bssn.py` | `[--project-dir D] [--fd-order {4,6,8}] [--conformal-factor {W,chi}] [--ybs-{gamma,momentum}]` | `dendro-validation`, `dendrolib-canary` | [Dendro BSSN](../infrastructures/dendro/bssn-application-wiring.md) |
 | `dendro_fccz4.py` | `[--project-dir D] [--fd-order {4,6,8}] [--conformal-factor {W,chi}] [--ybs-{gamma,momentum}]` | `dendro-validation`, `dendrolib-canary` | [Dendro fCCZ4](../infrastructures/dendro/fccz4-application-wiring.md) |
-| `groovy_TOV_BSSN.py` | none (clones/builds GRHayL) | manual only; not invoked in CI | [Matter TOV Workflows](matter-tov-workflows.md) |
-| `hydro_without_hydro.py` | `[--cuda] [--floating_point_precision TYPE]` | Ubuntu/macOS OpenMP `make` build (`--cuda` in local script only) | [Matter TOV Workflows](matter-tov-workflows.md) |
+| `groovy_TOV_BSSN.py` | `--grhayl-prefix` or `GRHAYL_PREFIX` | manual only; not invoked in CI | [Matter TOV Workflows](matter-tov-workflows.md) |
+| `hydro_without_hydro.py` | `[--cuda] [--floating_point_precision double]` | Ubuntu/macOS OpenMP `make` build (`--cuda` in local script only) | [Matter TOV Workflows](matter-tov-workflows.md) |
 | `kasner_exact_evolution.py` | `[--floating_point_precision TYPE]` (`--cuda` rejected by `GeneralRFM`) | manual OpenMP route; not invoked in CI | [Standalone GR/BHaH](standalone-gr-bhah.md) |
 | `manga_bhah_lib.py` | none (`create_lib=True`) | commented out in `main.yml` | [Matter TOV Workflows](matter-tov-workflows.md) |
 | `mass_geodesic_integrator.py` | none (requires GSL) | manual single-ray route | [Geodesic Raytracing](geodesic-raytracing.md) |
@@ -78,7 +78,7 @@ See [SEBOBv1 JAX Workflow](../infrastructures/jax/sebobv1-jax-workflow.md) for `
 - [carpetx_wavetoy_thorns.py](../../nrpy/examples/carpetx_wavetoy_thorns.py) - `project_name`, thorn names
 - [dendro_bssn.py](../../nrpy/examples/dendro_bssn.py) - `parse_args`, `SOLVER_NAME`
 - [dendro_fccz4.py](../../nrpy/examples/dendro_fccz4.py) - `parse_args`, `SOLVER_NAME`
-- [groovy_TOV_BSSN.py](../../nrpy/examples/groovy_TOV_BSSN.py) - `project_name`, `repo_url`
+- [groovy_TOV_BSSN.py](../../nrpy/examples/groovy_TOV_BSSN.py) - `project_name`, `ghl_prefix`
 - [hydro_without_hydro.py](../../nrpy/examples/hydro_without_hydro.py) - `parser`, `project_name`
 - [kasner_exact_evolution.py](../../nrpy/examples/kasner_exact_evolution.py) - `parser`, `project_name`
 - [manga_bhah_lib.py](../../nrpy/examples/manga_bhah_lib.py) - `project_name`, `create_lib=True`

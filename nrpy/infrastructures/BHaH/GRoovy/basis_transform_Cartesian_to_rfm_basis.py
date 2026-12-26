@@ -17,6 +17,7 @@ import nrpy.equations.basis_transforms.jacobians as bt
 import nrpy.helpers.parallel_codegen as pcg
 import nrpy.indexedexp as ixp
 import nrpy.reference_metric as refmetric
+from nrpy.infrastructures.BHaH.GRoovy import fluid
 
 
 def register_CFunction_basis_transform_Cartesian_to_rfm_basis(
@@ -26,7 +27,7 @@ def register_CFunction_basis_transform_Cartesian_to_rfm_basis(
     evolving_entropy: bool = False,
 ) -> Union[None, pcg.NRPyEnv_type]:
     """
-    Register function for basis transforming conserved momentum and velocities from Cartesian coordinates to rfm basis, and fill in structs for GRHayL.
+    Register function for basis transforming conserved momentum and velocities from Cartesian coordinates to rfm basis, and write gridfunctions from GRHayL structs.
 
     :param CoordSystem: The coordinate system (e.g., "Cartesian", "Spherical").
     :param enable_GoldenKernels: Boolean to enable Golden Kernels.
@@ -36,11 +37,14 @@ def register_CFunction_basis_transform_Cartesian_to_rfm_basis(
     :return: None if in registration phase, else the updated NRPy environment.
     """
     # Step 1: Register the function with NRPy's parallel codegen infrastructure
+    fluid.check_config(CoordSystem)
     if pcg.pcg_registration_phase():
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None
 
     # Step 2: Set up C function headers, signature, and parameters
+    fluid.require_conservatives(evolving_temperature, evolving_entropy)
+    fluid.require_primitives(evolving_temperature, evolving_entropy)
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
     cfunc_type = "void"
     desc = (
@@ -77,7 +81,7 @@ def register_CFunction_basis_transform_Cartesian_to_rfm_basis(
 
     # Step 5: Rescale vectors
     # NRPy+ typically rescales vectors by reference metric scale factors (rfm.ReU)
-    # to handle coordinate singularities smoothly.
+    # to cancel scale factors on regular coordinate charts.
     # v^i_rescaled = v^i / ReU[i]
     # S_i_rescaled = S_i * ReU[i] (Covariant vectors scale inversely to Contravariant)
     rescaledvU = ixp.zerorank1()
@@ -89,9 +93,9 @@ def register_CFunction_basis_transform_Cartesian_to_rfm_basis(
     # Step 6: Generate C code to read coordinates and copy Scalar quantities
     # Scalars (Density, Pressure, Entropy, etc.) do not require basis transforms.
     read_rfm_xx_arrays = r"""
-    const REAL xx0 = xx[0][i0];
-    const REAL xx1 = xx[1][i1];
-    const REAL xx2 = xx[2][i2];
+    MAYBE_UNUSED const REAL xx0 = xx[0][i0];
+    MAYBE_UNUSED const REAL xx1 = xx[1][i1];
+    MAYBE_UNUSED const REAL xx2 = xx[2][i2];
     """
 
     pre_body = read_rfm_xx_arrays + r"""
@@ -158,10 +162,10 @@ def register_CFunction_basis_transform_Cartesian_to_rfm_basis(
     ]
 
     expr_body = ccg.c_codegen(
-        rhs,
+        [sp.factor_terms(sp.cancel(expr)) for expr in rhs],
         lhs,
         enable_simd=False,
-        enable_fd_codegen=True,
+        enable_fd_codegen=False,
         enable_GoldenKernels=enable_GoldenKernels,
     )
 

@@ -19,6 +19,7 @@ import nrpy.helpers.parallel_codegen as pcg
 import nrpy.indexedexp as ixp
 import nrpy.params as par
 import nrpy.reference_metric as refmetric
+from nrpy.infrastructures.BHaH.GRoovy import fluid
 
 
 def _select_recovery_mode(
@@ -28,7 +29,7 @@ def _select_recovery_mode(
     """
     Determine the conservative-to-primitive recovery mode from the evolved variables.
 
-    :param evolving_temperature: Whether temperature and electron fraction are evolved.
+    :param evolving_temperature: Whether the grid contains tabulated EOS fields.
     :param evolving_entropy: Whether entropy is evolved.
     :return: The recovery-mode label.
     """
@@ -56,7 +57,7 @@ def _build_store_recovered_primitives_code(
     contaminate neighboring-point averaging fallbacks.
 
     :param CoordSystem: The coordinate system.
-    :param evolving_temperature: Whether temperature and electron fraction are evolved.
+    :param evolving_temperature: Whether the grid contains tabulated EOS fields.
     :param evolving_entropy: Whether entropy is evolved.
     :return: The generated C code snippet.
     """
@@ -72,559 +73,162 @@ def _build_store_recovered_primitives_code(
     for i in range(3):
         rescaledvU[i] = sp.together(vU[i] / rfm.ReU[i])
 
-    # Step 2: Build the scalar stores and generated velocity assignments.
-    pre_body = r"""
-// Store the recovered primitive state without touching evol_gfs yet.
-// Conserved variables are rewritten in a later pass once all points have
-// finished their primitive recovery.
-const REAL xx0 = xx[0][i];
-const REAL xx1 = xx[1][j];
-const REAL xx2 = xx[2][k];
-
-auxevol_gfs[IDX4pt(RHOBGF, index)] = prims.rho;
-auxevol_gfs[IDX4pt(PGF, index)] = prims.press;
+    # Step 2: Check the transformed velocity before writing any fields.
+    body = r"""
+MAYBE_UNUSED const REAL xx0 = xx[0][i];
+MAYBE_UNUSED const REAL xx1 = xx[1][j];
+MAYBE_UNUSED const REAL xx2 = xx[2][k];
+const REAL vx = prims.vU[0], vy = prims.vU[1], vz = prims.vU[2];
+REAL velocity[3];
 """
-    if evolving_temperature:
-        pre_body += r"""
-auxevol_gfs[IDX4pt(YEGF, index)] = prims.Y_e;
-auxevol_gfs[IDX4pt(TEMPERATUREGF, index)] = prims.temperature;
-"""
-    if evolving_entropy:
-        pre_body += r"""
-auxevol_gfs[IDX4pt(SGF, index)] = prims.entropy;
-"""
-    pre_body += r"""
-const REAL vx = prims.vU[0];
-const REAL vy = prims.vU[1];
-const REAL vz = prims.vU[2];
-"""
-
-    lhs = [
-        "auxevol_gfs[IDX4pt(RESCALEDVU0GF, index)]",
-        "auxevol_gfs[IDX4pt(RESCALEDVU1GF, index)]",
-        "auxevol_gfs[IDX4pt(RESCALEDVU2GF, index)]",
-    ]
-    rhs = [rescaledvU[0], rescaledvU[1], rescaledvU[2]]
-
-    return pre_body + ccg.c_codegen(
-        rhs,
-        lhs,
+    body += ccg.c_codegen(
+        rescaledvU,
+        ["velocity[0]", "velocity[1]", "velocity[2]"],
         enable_simd=False,
         enable_fd_codegen=False,
         include_braces=True,
     )
+    body += r"""
+if (!c2p_finite_vector(velocity)) {
+  fprintf(stderr, "C2P failed to transform velocity at (%d,%d,%d)\n", i, j, k);
+  exit(EXIT_FAILURE);
+}
+auxevol_gfs[IDX4pt(RHOBGF, index)] = prims.rho;
+auxevol_gfs[IDX4pt(PGF, index)] = prims.press;
+auxevol_gfs[IDX4pt(RESCALEDVU0GF, index)] = velocity[0];
+auxevol_gfs[IDX4pt(RESCALEDVU1GF, index)] = velocity[1];
+auxevol_gfs[IDX4pt(RESCALEDVU2GF, index)] = velocity[2];
+"""
+    if evolving_temperature:
+        body += r"""
+auxevol_gfs[IDX4pt(YEGF, index)] = prims.Y_e;
+auxevol_gfs[IDX4pt(TEMPERATUREGF, index)] = prims.temperature;
+"""
+    if evolving_entropy:
+        body += r"""
+auxevol_gfs[IDX4pt(SGF, index)] = prims.entropy;
+"""
+    return body
 
 
-def _build_standard_recovery_block(
-    mode: Literal["Hybrid", "HybridEntropy", "Tabulated", "TabulatedEntropy"],
-    nan_product: str,
-    evolving_temperature: bool,
-    evolving_entropy: bool,
+def _build_recovery_helpers(
+    evolving_temperature: bool, evolving_entropy: bool, tabulated_entropy_robust: bool
 ) -> str:
     """
-    Build the standard recovery block for the non-robust modes.
+    Generate checks shared by the recovery and conservative rewrite passes.
 
-    :param mode: Recovery-mode label.
-    :param nan_product: Product used for NaN detection after a recovery attempt.
-    :param evolving_temperature: Whether temperature and electron fraction are evolved.
-    :param evolving_entropy: Whether entropy is evolved.
-    :return: The generated C block.
+    :param evolving_temperature: Whether the grid contains tabulated EOS fields.
+    :param evolving_entropy: Whether the grid contains entropy.
+    :param tabulated_entropy_robust: Whether to rank tabulated candidates.
+    :return: File-local C functions.
     """
-    # Step 1: Build shared averaging fragments for the optional channels.
-    neighbor_init = r"""
-ghl_conservative_quantities cons_neigh_avg = {0};
-ghl_conservative_quantities cons_avg = {0};
-ghl_conservative_quantities cons_undens = {0};
-cons_neigh_avg.rho = 0.0;
-cons_neigh_avg.tau = 0.0;
-cons_neigh_avg.SD[0] = 0.0;
-cons_neigh_avg.SD[1] = 0.0;
-cons_neigh_avg.SD[2] = 0.0;
-"""
-    neighbor_add = r"""
-cons_neigh_avg.rho += cons_avg_loop.rho;
-cons_neigh_avg.tau += cons_avg_loop.tau;
-cons_neigh_avg.SD[0] += cons_avg_loop.SD[0];
-cons_neigh_avg.SD[1] += cons_avg_loop.SD[1];
-cons_neigh_avg.SD[2] += cons_avg_loop.SD[2];
-"""
-    avg_mix = r"""
-cons_avg.rho = wfac * cons_neigh_avg.rho * inv_n_avg + cfac * cons_orig.rho;
-cons_avg.tau = wfac * cons_neigh_avg.tau * inv_n_avg + cfac * cons_orig.tau;
-cons_avg.SD[0] = wfac * cons_neigh_avg.SD[0] * inv_n_avg + cfac * cons_orig.SD[0];
-cons_avg.SD[1] = wfac * cons_neigh_avg.SD[1] * inv_n_avg + cfac * cons_orig.SD[1];
-cons_avg.SD[2] = wfac * cons_neigh_avg.SD[2] * inv_n_avg + cfac * cons_orig.SD[2];
-"""
-
-    if evolving_temperature:
-        neighbor_init += "cons_neigh_avg.Y_e = 0.0;\n"
-        neighbor_add += "cons_neigh_avg.Y_e += cons_avg_loop.Y_e;\n"
-        avg_mix += "cons_avg.Y_e = wfac * cons_neigh_avg.Y_e * inv_n_avg + cfac * cons_orig.Y_e;\n"
-    if evolving_entropy:
-        neighbor_init += "cons_neigh_avg.entropy = 0.0;\n"
-        neighbor_add += "cons_neigh_avg.entropy += cons_avg_loop.entropy;\n"
-        avg_mix += (
-            "cons_avg.entropy = wfac * cons_neigh_avg.entropy * inv_n_avg + "
-            "cfac * cons_orig.entropy;\n"
-        )
-
-    # Step 2: Specialize the recovery call and hybrid-only fallbacks.
-    if mode in ("Hybrid", "HybridEntropy"):
-        recovery_call = "ghl_con2prim_hybrid_multi_method"
-        pre_recovery = r"""
-ghl_apply_conservative_limits(
-    ghl_params, eos, &ADM_metric, &prims, &cons, &diagnostics);
-"""
-        hybrid_backup = r"""
-    if (error != ghl_success) {
-      pointcount_font++;
-      cons = cons_orig;
-      ghl_apply_conservative_limits(
-          ghl_params, eos, &ADM_metric, &prims, &cons, &diagnostics);
-      ghl_undensitize_conservatives(
-          ADM_metric.sqrt_detgamma, &cons, &cons_undens);
-      error = ghl_hybrid_Font1D(
-          ghl_params, eos, &ADM_metric, &metric_aux,
-          &cons_undens, &prims, &diagnostics);
-      if (isnan("""
-        hybrid_backup += nan_product
-        hybrid_backup += r"""))
-        error = ghl_error_c2p_singular;
-    } // END IF: weighted-average recovery exhausted the hybrid multi-methods
-"""
-    else:
-        recovery_call = "ghl_con2prim_tabulated_multi_method"
-        pre_recovery = ""
-        hybrid_backup = ""
-
-    # Step 3: Build the full non-robust recovery logic.
-    block = r"""
-if (cons.rho > 0.0) {
-"""
-    block += pre_recovery
-    block += r"""
-  ghl_conservative_quantities cons_undens = {0};
-  ghl_undensitize_conservatives(
-      ADM_metric.sqrt_detgamma, &cons, &cons_undens);
-  error = """
-    block += recovery_call
-    block += r"""(
-      ghl_params, eos, &ADM_metric, &metric_aux,
-      &cons_undens, &prims, &diagnostics);
-  if (isnan("""
-    block += nan_product
-    block += r"""))
-    error = ghl_error_c2p_singular;
-} else {
-  ghl_set_prims_to_constant_atm(eos, &prims);
-  rho_star_fix_applied++;
-} // END IF: conservative density is positive
-
-if (error != ghl_success) {
-  pointcount_avg++;
-  cons = cons_orig;
-"""
-    block += neighbor_init
-    block += r"""
-  const int iavg_min = NRPYMAX(imin, i - 1);
-  const int javg_min = NRPYMAX(jmin, j - 1);
-  const int kavg_min = NRPYMAX(kmin, k - 1);
-  const int iavg_max = NRPYMIN(imax, i + 2);
-  const int javg_max = NRPYMIN(jmax, j + 2);
-  const int kavg_max = NRPYMIN(kmax, k + 2);
-
-  int n_avg = 0;
-  for (int kavg = kavg_min; kavg < kavg_max; kavg++) {
-    for (int javg = javg_min; javg < javg_max; javg++) {
-      for (int iavg = iavg_min; iavg < iavg_max; iavg++) {
-        const int index_avg = IDX3(iavg, javg, kavg);
-        if (index_avg == index)
-          continue;
-
-        ghl_conservative_quantities cons_avg_loop = {0};
-        ghl_metric_quantities ADM_metric_avg = {0};
-        basis_transform_rfm_basis_to_Cartesian__read_cons_only(
-            commondata, params, &cons_avg_loop, &ADM_metric_avg,
-            iavg, javg, kavg, xx, auxevol_gfs, evol_gfs);
-"""
-    block += neighbor_add
-    block += r"""
-        n_avg++;
-      } // END LOOP: for iavg over neighboring x indices
-    } // END LOOP: for javg over neighboring y indices
-  } // END LOOP: for kavg over neighboring z indices
-
-  int avg_weight = 1;
-  while (error != ghl_success && avg_weight < 5) {
-    const REAL wfac = ((REAL)avg_weight) / 4.0;
-    const REAL cfac = 1.0 - wfac;
-    const REAL inv_n_avg = 1.0 / (REAL)n_avg;
-"""
-    block += avg_mix
-    block += r"""
-    ghl_undensitize_conservatives(
-        ADM_metric.sqrt_detgamma, &cons_avg, &cons_undens);
-    error = """
-    block += recovery_call
-    block += r"""(
-        ghl_params, eos, &ADM_metric, &metric_aux,
-        &cons_undens, &prims, &diagnostics);
-    avg_weight++;
-    if (isnan("""
-    block += nan_product
-    block += r"""))
-      error = ghl_error_c2p_singular;
-  } // END WHILE: weighted averages remain available
-"""
-    block += hybrid_backup
-    block += r"""
-  if (error != ghl_success) {
-    ghl_set_prims_to_constant_atm(eos, &prims);
-    failures++;
-    failures_inhoriz += in_horizon;
-  } // END IF: all conservative-to-primitive fallbacks failed
-} // END IF: initial conservative-to-primitive recovery failed
-"""
-    return block
-
-
-def _build_tabulated_entropy_robust_block(nan_product: str) -> str:
-    """
-    Build the robust tabulated-entropy recovery block.
-
-    :param nan_product: Product used for NaN detection after a recovery attempt.
-    :return: The generated C block.
-    """
-    nan_product_1 = nan_product.replace("prims.", "prims1.")
-    nan_product_2 = nan_product.replace("prims.", "prims2.")
-    nan_product_3 = nan_product.replace("prims.", "prims3.")
-    nan_product_4 = nan_product.replace("prims.", "prims4.")
-
     return (
-        r"""
-if (cons.rho > 0.0) {
-  ghl_primitive_quantities prims1 = {0};
-  ghl_primitive_quantities prims2 = {0};
-  ghl_primitive_quantities prims3 = {0};
-  ghl_primitive_quantities prims4 = {0};
-  ghl_conservative_quantities cons_undens1 = {0};
-  ghl_conservative_quantities cons_undens2 = {0};
-  ghl_conservative_quantities cons_undens3 = {0};
-  ghl_conservative_quantities cons_undens4 = {0};
-  prims1 = prims;
-  prims2 = prims;
-  prims3 = prims;
-  prims4 = prims;
+        f"""
+enum {{
+  c2p_table = {int(evolving_temperature)},
+  c2p_entropy = {int(evolving_entropy)},
+  c2p_rank = {int(tabulated_entropy_robust)}
+}};
+"""
+        + r"""
+static inline bool c2p_finite_vector(const double v[3]) {
+  return isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2]);
+}
 
-  ghl_undensitize_conservatives(
-      ADM_metric.sqrt_detgamma, &cons, &cons_undens1);
-  cons_undens2 = cons_undens1;
-  cons_undens3 = cons_undens1;
-  cons_undens4 = cons_undens1;
+// Energy and entropy requirements depend on the method.
+static inline bool c2p_common_inputs(const ghl_conservative_quantities *c) {
+  return isfinite(c->rho) && c->rho > 0 && c2p_finite_vector(c->SD)
+         && (!c2p_table || (isfinite(c->Y_e) && isfinite(c->Y_e / c->rho)));
+}
 
-  ghl_error_codes_t error1 = ghl_tabulated_Palenzuela1D_energy(
-      ghl_params, eos, &ADM_metric, &metric_aux,
-      &cons_undens1, &prims1, &diagnostics);
-  ghl_error_codes_t error2 = ghl_tabulated_Newman1D_energy(
-      ghl_params, eos, &ADM_metric, &metric_aux,
-      &cons_undens2, &prims2, &diagnostics);
-  ghl_error_codes_t error3 = ghl_tabulated_Palenzuela1D_entropy(
-      ghl_params, eos, &ADM_metric, &metric_aux,
-      &cons_undens3, &prims3, &diagnostics);
-  ghl_error_codes_t error4 = ghl_tabulated_Newman1D_entropy(
-      ghl_params, eos, &ADM_metric, &metric_aux,
-      &cons_undens4, &prims4, &diagnostics);
-  if (error1 == ghl_success && isnan("""
-        + nan_product_1
-        + r"""))
-    error1 = ghl_error_c2p_singular;
-  if (error2 == ghl_success && isnan("""
-        + nan_product_2
-        + r"""))
-    error2 = ghl_error_c2p_singular;
-  if (error3 == ghl_success && isnan("""
-        + nan_product_3
-        + r"""))
-    error3 = ghl_error_c2p_singular;
-  if (error4 == ghl_success && isnan("""
-        + nan_product_4
-        + r"""))
-    error4 = ghl_error_c2p_singular;
+static inline bool c2p_complete_state(const ghl_conservative_quantities *c) {
+  return c2p_common_inputs(c) && isfinite(c->tau)
+         && (!c2p_entropy || isfinite(c->entropy));
+}
 
-  REAL err1 = 1e300;
-  REAL err2 = 1e300;
-  REAL err3 = 1e300;
-  REAL err4 = 1e300;
-  bool speed_limited_dummy = false;
+static inline bool c2p_eligible(const ghl_con2prim_id_t method,
+                                const ghl_conservative_quantities *c,
+                                const bool fixed_T) {
+  const bool palenzuela_entropy = method == ghl_con2prim_id_Palenzuela1D_entropy;
+  if (fixed_T)
+    return method == ghl_con2prim_id_Palenzuela1D || palenzuela_entropy;
+  const bool noble_entropy = method == ghl_con2prim_id_Noble1D_entropy
+                          || method == ghl_con2prim_id_Noble1D_entropy2;
+  const bool newman_entropy = method == ghl_con2prim_id_Newman1D_entropy;
+  if (palenzuela_entropy || noble_entropy || newman_entropy) {
+    if (!c2p_entropy || !isfinite(c->entropy)
+        || (c2p_table && !isfinite(c->entropy / c->rho)))
+      return false;
+  }
+  // Newman entropy uses both tau and entropy. Font uses neither.
+  return palenzuela_entropy || noble_entropy || method == ghl_con2prim_id_Font1D
+         || isfinite(c->tau);
+}
 
-  // Note: in the following lines we compare the conserved energy and electron
-  // fraction between routines. We do not include entropy, since it is not
-  // conserved at shocks. Candidates that fail primitive limiting or u0
-  // computation are marked failed before their mismatch is computed.
+static inline bool c2p_valid_primitives(const ghl_primitive_quantities *p) {
+  return isfinite(p->rho) && p->rho > 0 && c2p_finite_vector(p->vU)
+         && isfinite(p->press) && isfinite(p->eps)
+         && isfinite(p->u0) && p->u0 > 0
+         && (!c2p_entropy || isfinite(p->entropy))
+         && (!c2p_table || (isfinite(p->Y_e) && isfinite(p->temperature)
+                            && p->temperature > 0));
+}
 
-  if (error1 == ghl_success) {
-    ghl_conservative_quantities cons_temp = {0};
-    const ghl_error_codes_t limit_error1 =
-        ghl_enforce_primitive_limits_and_compute_u0(
-            ghl_params, eos, &ADM_metric, &prims1, &speed_limited_dummy);
-    if (limit_error1 != ghl_success) {
-      error1 = limit_error1;
-    } else {
-      ghl_compute_conservs(&ADM_metric, &metric_aux, &prims1, &cons_temp);
-      err1 = fabs((cons_temp.Y_e - cons_orig.Y_e) / (cons_orig.Y_e + 1e-100))
-           + fabs((cons_temp.tau - cons_orig.tau) / (cons_orig.tau + 1e-100));
-    } // END ELSE: primitive limiting succeeded for Palenzuela energy candidate
-  } // END IF: Palenzuela energy recovery succeeded
+// The grid reader leaves eps and u0 unset. GRHayL computes both, using
+// (rho, Y_e, T) for a table or (rho, P) for a hybrid or simple EOS.
+static inline bool c2p_limit(const ghl_parameters *params, const ghl_eos_parameters *eos,
+                             const ghl_metric_quantities *metric,
+                             ghl_primitive_quantities *p, bool *speed_limited) {
+  if (!isfinite(p->rho) || p->rho <= 0 || !c2p_finite_vector(p->vU))
+    return false;
+  if (c2p_table) {
+    if (!isfinite(p->Y_e) || !isfinite(p->temperature) || p->temperature <= 0)
+      return false;
+  } else if (!isfinite(p->press)) {
+    return false;
+  }
+  return ghl_enforce_primitive_limits_and_compute_u0(
+             params, eos, metric, p, speed_limited) == ghl_success
+         && c2p_valid_primitives(p);
+}
 
-  if (error2 == ghl_success) {
-    ghl_conservative_quantities cons_temp = {0};
-    const ghl_error_codes_t limit_error2 =
-        ghl_enforce_primitive_limits_and_compute_u0(
-            ghl_params, eos, &ADM_metric, &prims2, &speed_limited_dummy);
-    if (limit_error2 != ghl_success) {
-      error2 = limit_error2;
-    } else {
-      ghl_compute_conservs(&ADM_metric, &metric_aux, &prims2, &cons_temp);
-      err2 = fabs((cons_temp.Y_e - cons_orig.Y_e) / (cons_orig.Y_e + 1e-100))
-           + fabs((cons_temp.tau - cons_orig.tau) / (cons_orig.tau + 1e-100));
-    } // END ELSE: primitive limiting succeeded for Newman energy candidate
-  } // END IF: Newman energy recovery succeeded
+static inline bool c2p_limit_and_convert(
+    const ghl_parameters *params, const ghl_eos_parameters *eos,
+    const ghl_metric_quantities *metric, const ghl_ADM_aux_quantities *aux,
+    ghl_primitive_quantities *p, bool *speed_limited, ghl_conservative_quantities *c) {
+  if (!c2p_limit(params, eos, metric, p, speed_limited))
+    return false;
+  ghl_compute_conservs(metric, aux, p, c);
+  return c2p_complete_state(c);
+}
 
-  if (error3 == ghl_success) {
-    ghl_conservative_quantities cons_temp = {0};
-    const ghl_error_codes_t limit_error3 =
-        ghl_enforce_primitive_limits_and_compute_u0(
-            ghl_params, eos, &ADM_metric, &prims3, &speed_limited_dummy);
-    if (limit_error3 != ghl_success) {
-      error3 = limit_error3;
-    } else {
-      ghl_compute_conservs(&ADM_metric, &metric_aux, &prims3, &cons_temp);
-      err3 = fabs((cons_temp.Y_e - cons_orig.Y_e) / (cons_orig.Y_e + 1e-100))
-           + fabs((cons_temp.tau - cons_orig.tau) / (cons_orig.tau + 1e-100));
-    } // END ELSE: primitive limiting succeeded for Palenzuela entropy candidate
-  } // END IF: Palenzuela entropy recovery succeeded
+static inline void c2p_atmosphere(
+    const ghl_parameters *params, const ghl_eos_parameters *eos,
+    const ghl_metric_quantities *metric, const ghl_ADM_aux_quantities *aux,
+    ghl_primitive_quantities *p, bool *speed_limited, ghl_conservative_quantities *c,
+    const double prescribed_T, const int pass, const int i, const int j, const int k) {
+  ghl_set_prims_to_constant_atm(eos, p);
+  if (c2p_table && !params->evolve_temp)
+    p->temperature = prescribed_T;
+  *speed_limited = false;
+  if (!c2p_limit_and_convert(params, eos, metric, aux, p, speed_limited, c)) {
+    fprintf(stderr, "C2P pass %d failed to initialize atmosphere at (%d,%d,%d)\n",
+            pass, i, j, k);
+    exit(EXIT_FAILURE);
+  }
+}
 
-  if (error4 == ghl_success) {
-    ghl_conservative_quantities cons_temp = {0};
-    const ghl_error_codes_t limit_error4 =
-        ghl_enforce_primitive_limits_and_compute_u0(
-            ghl_params, eos, &ADM_metric, &prims4, &speed_limited_dummy);
-    if (limit_error4 != ghl_success) {
-      error4 = limit_error4;
-    } else {
-      ghl_compute_conservs(&ADM_metric, &metric_aux, &prims4, &cons_temp);
-      err4 = fabs((cons_temp.Y_e - cons_orig.Y_e) / (cons_orig.Y_e + 1e-100))
-           + fabs((cons_temp.tau - cons_orig.tau) / (cons_orig.tau + 1e-100));
-    } // END ELSE: primitive limiting succeeded for Newman entropy candidate
-  } // END IF: Newman entropy recovery succeeded
-
-  REAL min_err = err1;
-  int best_method_index = (error1 == ghl_success) ? 1 : 0;
-  if (err2 < min_err) {
-    min_err = err2;
-    best_method_index = 2;
-  } // END IF: Newman energy gives a smaller mismatch
-  if (err3 < min_err) {
-    min_err = err3;
-    best_method_index = 3;
-  } // END IF: Palenzuela entropy gives a smaller mismatch
-  if (err4 < min_err) {
-    min_err = err4;
-    best_method_index = 4;
-  } // END IF: Newman entropy gives a smaller mismatch
-
-  if (best_method_index == 0) {
-    pointcount_avg++;
-    ghl_conservative_quantities cons_neigh_avg = {0};
-    ghl_conservative_quantities cons_avg = {0};
-    ghl_conservative_quantities cons_undens = {0};
-    cons_neigh_avg.rho = 0.0;
-    cons_neigh_avg.tau = 0.0;
-    cons_neigh_avg.SD[0] = 0.0;
-    cons_neigh_avg.SD[1] = 0.0;
-    cons_neigh_avg.SD[2] = 0.0;
-    cons_neigh_avg.entropy = 0.0;
-    cons_neigh_avg.Y_e = 0.0;
-
-    const int iavg_min = NRPYMAX(imin, i - 1);
-    const int javg_min = NRPYMAX(jmin, j - 1);
-    const int kavg_min = NRPYMAX(kmin, k - 1);
-    const int iavg_max = NRPYMIN(imax, i + 2);
-    const int javg_max = NRPYMIN(jmax, j + 2);
-    const int kavg_max = NRPYMIN(kmax, k + 2);
-
-    int n_avg = 0;
-    for (int kavg = kavg_min; kavg < kavg_max; kavg++) {
-      for (int javg = javg_min; javg < javg_max; javg++) {
-        for (int iavg = iavg_min; iavg < iavg_max; iavg++) {
-          const int index_avg = IDX3(iavg, javg, kavg);
-          if (index_avg == index)
-            continue;
-
-          ghl_conservative_quantities cons_avg_loop = {0};
-          ghl_metric_quantities ADM_metric_avg = {0};
-          basis_transform_rfm_basis_to_Cartesian__read_cons_only(
-              commondata, params, &cons_avg_loop, &ADM_metric_avg,
-              iavg, javg, kavg, xx, auxevol_gfs, evol_gfs);
-          cons_neigh_avg.rho += cons_avg_loop.rho;
-          cons_neigh_avg.tau += cons_avg_loop.tau;
-          cons_neigh_avg.SD[0] += cons_avg_loop.SD[0];
-          cons_neigh_avg.SD[1] += cons_avg_loop.SD[1];
-          cons_neigh_avg.SD[2] += cons_avg_loop.SD[2];
-          cons_neigh_avg.entropy += cons_avg_loop.entropy;
-          cons_neigh_avg.Y_e += cons_avg_loop.Y_e;
-          n_avg++;
-        } // END LOOP: for iavg over neighboring x indices
-      } // END LOOP: for javg over neighboring y indices
-    } // END LOOP: for kavg over neighboring z indices
-
-    for (int avg_weight = 1; avg_weight <= 4 && best_method_index == 0; avg_weight++) {
-      const REAL w_neigh = ((REAL)avg_weight) / 4.0;
-      const REAL w_self = 1.0 - w_neigh;
-      const REAL inv_n_avg = 1.0 / (REAL)n_avg;
-
-      cons_avg.rho = (w_neigh * cons_neigh_avg.rho * inv_n_avg + w_self * cons_orig.rho);
-      cons_avg.tau = (w_neigh * cons_neigh_avg.tau * inv_n_avg + w_self * cons_orig.tau);
-      cons_avg.SD[0] = (w_neigh * cons_neigh_avg.SD[0] * inv_n_avg + w_self * cons_orig.SD[0]);
-      cons_avg.SD[1] = (w_neigh * cons_neigh_avg.SD[1] * inv_n_avg + w_self * cons_orig.SD[1]);
-      cons_avg.SD[2] = (w_neigh * cons_neigh_avg.SD[2] * inv_n_avg + w_self * cons_orig.SD[2]);
-      cons_avg.entropy = (w_neigh * cons_neigh_avg.entropy * inv_n_avg + w_self * cons_orig.entropy);
-      cons_avg.Y_e = (w_neigh * cons_neigh_avg.Y_e * inv_n_avg + w_self * cons_orig.Y_e);
-
-      prims1 = prims;
-      prims2 = prims;
-      prims3 = prims;
-      prims4 = prims;
-      ghl_undensitize_conservatives(
-          ADM_metric.sqrt_detgamma, &cons_avg, &cons_undens1);
-      cons_undens2 = cons_undens1;
-      cons_undens3 = cons_undens1;
-      cons_undens4 = cons_undens1;
-
-      error1 = ghl_tabulated_Palenzuela1D_energy(
-          ghl_params, eos, &ADM_metric, &metric_aux,
-          &cons_undens1, &prims1, &diagnostics);
-      error2 = ghl_tabulated_Newman1D_energy(
-          ghl_params, eos, &ADM_metric, &metric_aux,
-          &cons_undens2, &prims2, &diagnostics);
-      error3 = ghl_tabulated_Palenzuela1D_entropy(
-          ghl_params, eos, &ADM_metric, &metric_aux,
-          &cons_undens3, &prims3, &diagnostics);
-      error4 = ghl_tabulated_Newman1D_entropy(
-          ghl_params, eos, &ADM_metric, &metric_aux,
-          &cons_undens4, &prims4, &diagnostics);
-      if (error1 == ghl_success && isnan("""
-        + nan_product_1
-        + r"""))
-        error1 = ghl_error_c2p_singular;
-      if (error2 == ghl_success && isnan("""
-        + nan_product_2
-        + r"""))
-        error2 = ghl_error_c2p_singular;
-      if (error3 == ghl_success && isnan("""
-        + nan_product_3
-        + r"""))
-        error3 = ghl_error_c2p_singular;
-      if (error4 == ghl_success && isnan("""
-        + nan_product_4
-        + r"""))
-        error4 = ghl_error_c2p_singular;
-
-      err1 = 1e300;
-      err2 = 1e300;
-      err3 = 1e300;
-      err4 = 1e300;
-
-      if (error1 == ghl_success) {
-        ghl_conservative_quantities cons_temp = {0};
-        const ghl_error_codes_t limit_error1 =
-            ghl_enforce_primitive_limits_and_compute_u0(
-                ghl_params, eos, &ADM_metric, &prims1, &speed_limited_dummy);
-        if (limit_error1 != ghl_success) {
-          error1 = limit_error1;
-        } else {
-          ghl_compute_conservs(&ADM_metric, &metric_aux, &prims1, &cons_temp);
-          err1 = fabs((cons_temp.Y_e - cons_avg.Y_e) / (cons_avg.Y_e + 1e-100))
-               + fabs((cons_temp.tau - cons_avg.tau) / (cons_avg.tau + 1e-100));
-        } // END ELSE: primitive limiting succeeded for averaged Palenzuela energy candidate
-      } // END IF: averaged Palenzuela energy recovery succeeded
-
-      if (error2 == ghl_success) {
-        ghl_conservative_quantities cons_temp = {0};
-        const ghl_error_codes_t limit_error2 =
-            ghl_enforce_primitive_limits_and_compute_u0(
-                ghl_params, eos, &ADM_metric, &prims2, &speed_limited_dummy);
-        if (limit_error2 != ghl_success) {
-          error2 = limit_error2;
-        } else {
-          ghl_compute_conservs(&ADM_metric, &metric_aux, &prims2, &cons_temp);
-          err2 = fabs((cons_temp.Y_e - cons_avg.Y_e) / (cons_avg.Y_e + 1e-100))
-               + fabs((cons_temp.tau - cons_avg.tau) / (cons_avg.tau + 1e-100));
-        } // END ELSE: primitive limiting succeeded for averaged Newman energy candidate
-      } // END IF: averaged Newman energy recovery succeeded
-
-      if (error3 == ghl_success) {
-        ghl_conservative_quantities cons_temp = {0};
-        const ghl_error_codes_t limit_error3 =
-            ghl_enforce_primitive_limits_and_compute_u0(
-                ghl_params, eos, &ADM_metric, &prims3, &speed_limited_dummy);
-        if (limit_error3 != ghl_success) {
-          error3 = limit_error3;
-        } else {
-          ghl_compute_conservs(&ADM_metric, &metric_aux, &prims3, &cons_temp);
-          err3 = fabs((cons_temp.Y_e - cons_avg.Y_e) / (cons_avg.Y_e + 1e-100))
-               + fabs((cons_temp.tau - cons_avg.tau) / (cons_avg.tau + 1e-100));
-        } // END ELSE: primitive limiting succeeded for averaged Palenzuela entropy candidate
-      } // END IF: averaged Palenzuela entropy recovery succeeded
-
-      if (error4 == ghl_success) {
-        ghl_conservative_quantities cons_temp = {0};
-        const ghl_error_codes_t limit_error4 =
-            ghl_enforce_primitive_limits_and_compute_u0(
-                ghl_params, eos, &ADM_metric, &prims4, &speed_limited_dummy);
-        if (limit_error4 != ghl_success) {
-          error4 = limit_error4;
-        } else {
-          ghl_compute_conservs(&ADM_metric, &metric_aux, &prims4, &cons_temp);
-          err4 = fabs((cons_temp.Y_e - cons_avg.Y_e) / (cons_avg.Y_e + 1e-100))
-               + fabs((cons_temp.tau - cons_avg.tau) / (cons_avg.tau + 1e-100));
-        } // END ELSE: primitive limiting succeeded for averaged Newman entropy candidate
-      } // END IF: averaged Newman entropy recovery succeeded
-
-      min_err = err1;
-      best_method_index = (error1 == ghl_success) ? 1 : 0;
-      if (err2 < min_err) {
-        min_err = err2;
-        best_method_index = 2;
-      } // END IF: averaged Newman energy gives a smaller mismatch
-      if (err3 < min_err) {
-        min_err = err3;
-        best_method_index = 3;
-      } // END IF: averaged Palenzuela entropy gives a smaller mismatch
-      if (err4 < min_err) {
-        min_err = err4;
-        best_method_index = 4;
-      } // END IF: averaged Newman entropy gives a smaller mismatch
-    } // END LOOP: for avg_weight over weighted averaging attempts
-  } // END IF: all direct tabulated-entropy methods failed
-
-  if (best_method_index == 1) {
-    prims = prims1;
-  } else if (best_method_index == 2) {
-    prims = prims2;
-  } else if (best_method_index == 3) {
-    prims = prims3;
-  } else if (best_method_index == 4) {
-    prims = prims4;
-  } else {
-    ghl_set_prims_to_constant_atm(eos, &prims);
-    failures++;
-    failures_inhoriz += in_horizon;
-  } // END IF: robust tabulated-entropy method selection completed
-} else {
-  ghl_set_prims_to_constant_atm(eos, &prims);
-  rho_star_fix_applied++;
-} // END IF: conservative density is positive
+static inline void c2p_report_change(const char *field, const long double change,
+                                     const long double reference, const int skipped) {
+  printf("  %s L1 change %.3Le, reference %.3Le, skipped nonfinite inputs %d, ",
+         field, change, reference, skipped);
+  if (reference == 0)
+    printf("relative change undefined (zero reference)\n");
+  else if (!isfinite(change) || !isfinite(reference))
+    printf("relative change undefined (overflow)\n");
+  else
+    printf("relative change %.3Le\n", change / reference);
+}
 """
     )
 
@@ -639,384 +243,352 @@ def _build_conservatives_to_primitives_routine_body(
 
     :param CoordSystem: The coordinate system.
     :param mode: Recovery-mode label.
-    :param tabulated_entropy_robust: Whether to use the robust tabulated-entropy recovery.
+    :param tabulated_entropy_robust: Whether to rank tabulated candidates.
     :return: The generated C function body.
     """
-    # Step 1: Determine the optional channels and mode-specific symbolic snippets.
     evolving_temperature = mode in ("Tabulated", "TabulatedEntropy")
     evolving_entropy = mode in ("HybridEntropy", "TabulatedEntropy")
-    store_primitives_code = _build_store_recovered_primitives_code(
-        CoordSystem,
-        evolving_temperature,
-        evolving_entropy,
-    )
-
-    if mode == "Hybrid":
-        guess_setup = r"""
-if (prims.rho > 0.0) {
-  REAL P_cold, eps_cold;
-  ghl_hybrid_compute_P_cold_and_eps_cold(
-      eos, prims.rho, &P_cold, &eps_cold);
-  const REAL eps_th = (prims.press - P_cold) / ((eos->Gamma_th - 1.0) * prims.rho);
-  prims.eps = eps_cold + eps_th;
-} // END IF: the primitive density is positive for the hybrid initial guess
-"""
-        nan_product = "prims.rho * prims.press * prims.eps * prims.vU[0] * prims.vU[1] * prims.vU[2]"
-    elif mode == "HybridEntropy":
-        guess_setup = r"""
-if (prims.rho > 0.0) {
-  REAL P_cold, eps_cold;
-  ghl_hybrid_compute_P_cold_and_eps_cold(
-      eos, prims.rho, &P_cold, &eps_cold);
-  const REAL eps_th = (prims.press - P_cold) / ((eos->Gamma_th - 1.0) * prims.rho);
-  prims.eps = eps_cold + eps_th;
-} // END IF: the primitive density is positive for the hybrid-entropy initial guess
-"""
-        nan_product = (
-            "prims.rho * prims.press * prims.eps * prims.vU[0] * prims.vU[1] * "
-            "prims.vU[2] * prims.entropy"
-        )
-    elif mode == "Tabulated":
-        guess_setup = r"""
-ghl_tabulated_enforce_bounds_rho_Ye_P(
-    eos, &prims.rho, &prims.Y_e, &prims.press);
-ghl_tabulated_compute_eps_T_from_P(
-    eos, prims.rho, prims.Y_e, prims.press, &prims.eps, &prims.temperature);
-"""
-        nan_product = (
-            "prims.rho * prims.press * prims.eps * prims.vU[0] * prims.vU[1] * "
-            "prims.vU[2] * prims.Y_e * prims.temperature"
-        )
-    else:
-        guess_setup = r"""
-ghl_tabulated_enforce_bounds_rho_Ye_P(
-    eos, &prims.rho, &prims.Y_e, &prims.press);
-ghl_tabulated_compute_eps_T_from_P(
-    eos, prims.rho, prims.Y_e, prims.press, &prims.eps, &prims.temperature);
-"""
-        nan_product = (
-            "prims.rho * prims.press * prims.eps * prims.vU[0] * prims.vU[1] * "
-            "prims.vU[2] * prims.entropy * prims.Y_e * prims.temperature"
-        )
-
-    if tabulated_entropy_robust:
-        recovery_block = _build_tabulated_entropy_robust_block(nan_product)
-    else:
-        recovery_block = _build_standard_recovery_block(
-            mode,
-            nan_product,
-            evolving_temperature,
-            evolving_entropy,
-        )
-
-    # Step 2: Build the optional conservative-error tracking fragments.
-    error_decls = r"""
-  REAL error_rho_numer = 0.0;
-  REAL error_tau_numer = 0.0;
-  REAL error_Sx_numer = 0.0;
-  REAL error_Sy_numer = 0.0;
-  REAL error_Sz_numer = 0.0;
-
-  REAL error_rho_denom = 0.0;
-  REAL error_tau_denom = 0.0;
-  REAL error_Sx_denom = 0.0;
-  REAL error_Sy_denom = 0.0;
-  REAL error_Sz_denom = 0.0;
-"""
-    error_reduction = (
-        "error_rho_numer, error_tau_numer, error_Sx_numer, error_Sy_numer, "
-        "error_Sz_numer, error_rho_denom, error_tau_denom, error_Sx_denom, "
-        "error_Sy_denom, error_Sz_denom"
-    )
-    error_update = r"""
-      error_rho_numer += fabs(cons.rho - cons_orig.rho);
-      error_tau_numer += fabs(cons.tau - cons_orig.tau);
-      error_Sx_numer += fabs(cons.SD[0] - cons_orig.SD[0]);
-      error_Sy_numer += fabs(cons.SD[1] - cons_orig.SD[1]);
-      error_Sz_numer += fabs(cons.SD[2] - cons_orig.SD[2]);
-
-      error_rho_denom += cons_orig.rho;
-      error_tau_denom += cons_orig.tau;
-      error_Sx_denom += fabs(cons_orig.SD[0]);
-      error_Sy_denom += fabs(cons_orig.SD[1]);
-      error_Sz_denom += fabs(cons_orig.SD[2]);
-"""
-    optional_error_calcs = ""
-    optional_error_fmt = ""
-    optional_error_args = ""
-
-    if evolving_entropy:
-        error_decls += r"""
-  REAL error_ent_numer = 0.0;
-  REAL error_ent_denom = 0.0;
-"""
-        error_reduction += ", error_ent_numer, error_ent_denom"
-        error_update += r"""
-      error_ent_numer += fabs(cons.entropy - cons_orig.entropy);
-      error_ent_denom += cons_orig.entropy;
-"""
-        optional_error_calcs += r"""
-    const REAL ent_error = (error_ent_denom == 0.0)
-                               ? error_ent_numer
-                               : error_ent_numer / error_ent_denom;
-"""
-        optional_error_fmt += " | entropy %.3e, %.3e"
-        optional_error_args += r"""
-        ent_error,
-        error_ent_denom,
-"""
-
+    fields = ["rho", "tau", "SD[0]", "SD[1]", "SD[2]"]
     if evolving_temperature:
-        error_decls += r"""
-  REAL error_Ye_numer = 0.0;
-  REAL error_Ye_denom = 0.0;
-"""
-        error_reduction += ", error_Ye_numer, error_Ye_denom"
-        error_update += r"""
-      error_Ye_numer += fabs(cons.Y_e - cons_orig.Y_e);
-      error_Ye_denom += cons_orig.Y_e;
-"""
-        optional_error_calcs += r"""
-    const REAL Ye_error = (error_Ye_denom == 0.0)
-                              ? error_Ye_numer
-                              : error_Ye_numer / error_Ye_denom;
-"""
-        optional_error_fmt += " | Y_e %.3e, %.3e"
-        optional_error_args += r"""
-        Ye_error,
-        error_Ye_denom,
-"""
+        fields.append("Y_e")
+    if evolving_entropy:
+        fields.append("entropy")
 
-    # Step 3: Specialize the recovery label and hybrid-only diagnostic counts.
-    if tabulated_entropy_robust:
-        recovery_name = "TabulatedEntropyRobust"
-    else:
-        recovery_name = mode
-
-    if mode in ("Hybrid", "HybridEntropy") and not tabulated_entropy_robust:
-        pointcount_font_decl = "  int pointcount_font = 0;\n"
-        first_reduction = (
-            "backup0, backup1, backup2, vel_limited_ptcount, "
-            "rho_star_fix_applied, failures, failures_inhoriz, pointcount_inhoriz, "
-            "n_iter, pointcount_avg, pointcount_font"
-        )
-        diagnostic_line2 = '        "         Averaged= %d Font1D= %d | Failures: %d InHoriz= %d / %d | %.2f iters/gridpt\\n"\n'
-        diagnostic_line2_args = r"""
-        pointcount_avg,
-        pointcount_font,
-        failures,
-        failures_inhoriz,
-        pointcount_inhoriz,
-        avg_iters,
+    # Read the old grid state in both passes. Fixed temperature is prescribed
+    # pointwise and cannot be reconstructed from pressure or the atmosphere.
+    read_point = r"""
+        const int index = IDX3(i, j, k);
+        ghl_primitive_quantities prims = {0};
+        ghl_conservative_quantities cons_orig = {0};
+        ghl_metric_quantities ADM_metric = {0};
+        basis_transform_rfm_basis_to_Cartesian(
+            commondata, params, &prims, &cons_orig, &ADM_metric,
+            i, j, k, xx, auxevol_gfs, evol_gfs);
+        const double volume = ADM_metric.sqrt_detgamma;
+        if (!isfinite(volume) || volume <= 0 || !isfinite(1.0 / volume)
+            || !isfinite(ADM_metric.lapse) || ADM_metric.lapse <= 0
+            || !isfinite(ADM_metric.lapseinv2) || !c2p_finite_vector(ADM_metric.betaU)) {
+          fprintf(stderr, "C2P found invalid ADM geometry at (%d,%d,%d)\n", i,j,k);
+          exit(EXIT_FAILURE);
+        }
+        const double prescribed_T = prims.temperature;
+        if (fixed_T && (!isfinite(prescribed_T) || prescribed_T <= 0
+                        || prescribed_T < eos->T_min || prescribed_T > eos->T_max)) {
+          fprintf(stderr, "C2P prescribed temperature %.17g outside EOS domain at (%d,%d,%d)\n",
+                  prescribed_T, i,j,k);
+          exit(EXIT_FAILURE);
+        }
+        ghl_ADM_aux_quantities metric_aux = {0};
+        ghl_compute_ADM_auxiliaries(&ADM_metric, &metric_aux);
 """
-    else:
-        pointcount_font_decl = ""
-        first_reduction = (
-            "backup0, backup1, backup2, vel_limited_ptcount, "
-            "rho_star_fix_applied, failures, failures_inhoriz, pointcount_inhoriz, "
-            "n_iter, pointcount_avg"
-        )
-        diagnostic_line2 = '        "         Averaged= %d | Failures: %d InHoriz= %d / %d | %.2f iters/gridpt\\n"\n'
-        diagnostic_line2_args = r"""
-        pointcount_avg,
-        failures,
-        failures_inhoriz,
-        pointcount_inhoriz,
-        avg_iters,
-"""
-
-    # Step 4: Assemble the final body from the mode-specific fragments.
-    body = r"""
-  // Step 1: Set up the interior-loop bounds and recovery diagnostics.
-  const int imin = NGHOSTS;
-  const int imax = Nxx_plus_2NGHOSTS0 - NGHOSTS;
-  const int jmin = NGHOSTS;
-  const int jmax = Nxx_plus_2NGHOSTS1 - NGHOSTS;
-  const int kmin = NGHOSTS;
-  const int kmax = Nxx_plus_2NGHOSTS2 - NGHOSTS;
+    name = mode + ("Robust" if tabulated_entropy_robust else "")
+    body = f'  const char *recovery_name = "{name}";\n'
+    body += r"""
+  const int imin = NGHOSTS, imax = Nxx_plus_2NGHOSTS0 - NGHOSTS;
+  const int jmin = NGHOSTS, jmax = Nxx_plus_2NGHOSTS1 - NGHOSTS;
+  const int kmin = NGHOSTS, kmax = Nxx_plus_2NGHOSTS2 - NGHOSTS;
   const int pointcount = (imax - imin) * (jmax - jmin) * (kmax - kmin);
-  const char *recovery_name = """
-    body += f'"{recovery_name}"'
-    body += r""";
-
-  int failures = 0;
-  int failures_inhoriz = 0;
-  int pointcount_inhoriz = 0;
-  int vel_limited_ptcount = 0;
-  int rho_star_fix_applied = 0;
-  int backup0 = 0;
-  int backup1 = 0;
-  int backup2 = 0;
-  int n_iter = 0;
-  int pointcount_avg = 0;
+  if (c2p_table != (eos->eos_type == ghl_eos_tabulated)
+      || c2p_entropy != ghl_params->evolve_entropy) {
+    fprintf(stderr, "C2P %s requires matching GRHayL EOS and entropy settings\n", recovery_name);
+    exit(EXIT_FAILURE);
+  }
+  const bool fixed_T = c2p_table && !ghl_params->evolve_temp;
 """
-    body += pointcount_font_decl
+    if tabulated_entropy_robust:
+        body += r"""
+  // At fixed T the two Palenzuela callbacks coincide and Newman inverts for T.
+  const ghl_con2prim_id_t methods[] = {
+      ghl_con2prim_id_Palenzuela1D, ghl_con2prim_id_Newman1D,
+      ghl_con2prim_id_Palenzuela1D_entropy, ghl_con2prim_id_Newman1D_entropy};
+  const int nmethods = fixed_T ? 1 : 4;
+"""
+    else:
+        body += r"""
+  ghl_con2prim_id_t methods[4] = {ghl_params->main_routine};
+  int nmethods = 1;
+  for (int b = 0; b < 3 && ghl_params->backup_routine[b] != ghl_con2prim_id_None; ++b)
+    methods[nmethods++] = ghl_params->backup_routine[b];
+  if (fixed_T) {
+    bool have_palenzuela = false;
+    for (int m = 0; m < nmethods; ++m)
+      have_palenzuela |= methods[m] == ghl_con2prim_id_Palenzuela1D
+                         || methods[m] == ghl_con2prim_id_Palenzuela1D_entropy;
+    if (!have_palenzuela) {
+      fprintf(stderr, "C2P at fixed temperature requires a Palenzuela1D method\n");
+      exit(EXIT_FAILURE);
+    }
+  }
+"""
     body += r"""
-#pragma omp parallel for reduction(+: """
-    body += first_reduction
-    body += r""") schedule(static)
+  // Step 1. Recover only primitives. Separate calls to the GRHayL selectors
+  // keep failed-method flags out of the accepted solution.
+  int failures = 0, failures_inhoriz = 0, pointcount_inhoriz = 0;
+  int velocity_limits = 0, tau_limits = 0, momentum_limits = 0;
+  int density_resets = 0, averaged = 0;
+  long long calls[5] = {0}, accepted[5] = {0}, nn_calls = 0;
+  long long successful_iterations = 0, accepted_iterations = 0;
+#pragma omp parallel for reduction(+:failures,failures_inhoriz,pointcount_inhoriz,velocity_limits,tau_limits,momentum_limits,density_resets,averaged,calls,accepted,nn_calls,successful_iterations,accepted_iterations) schedule(static)
   for (int k = kmin; k < kmax; k++) {
     for (int j = jmin; j < jmax; j++) {
       for (int i = imin; i < imax; i++) {
-        const int index = IDX3(i, j, k);
-
-        ghl_primitive_quantities prims = {0};
-        ghl_conservative_quantities cons = {0};
-        ghl_conservative_quantities cons_orig = {0};
-        ghl_con2prim_diagnostics diagnostics = {0};
-        ghl_initialize_diagnostics(&diagnostics);
-
-        ghl_metric_quantities ADM_metric = {0};
-        basis_transform_rfm_basis_to_Cartesian(
-            commondata, params, &prims, &cons, &ADM_metric,
-            i, j, k, xx, auxevol_gfs, evol_gfs);
-
-        ghl_ADM_aux_quantities metric_aux = {0};
-        ghl_compute_ADM_auxiliaries(&ADM_metric, &metric_aux);
-
-        const int in_horizon = (ADM_metric.sqrt_detgamma > ghl_params->psi6threshold);
+"""
+    body += read_point
+    body += r"""
+        const bool in_horizon = volume > ghl_params->psi6threshold;
         pointcount_inhoriz += in_horizon;
-        cons_orig = cons;
+        const bool reset_density = isfinite(cons_orig.rho) && cons_orig.rho <= 0;
+        const ghl_primitive_quantities grid_guess = prims;
+        ghl_con2prim_diagnostics selected = {0};
+        ghl_initialize_diagnostics(&selected);
+        int winner = -1;
 """
-    body += guess_setup
+    if tabulated_entropy_robust:
+        body += "        double best_score = 0;\n"
     body += r"""
-        ghl_error_codes_t error = ghl_success;
+        ghl_conservative_quantities mean = {0};
+        int n_avg = 0;
+        // Weight zero uses the original state. Try the same methods at each
+        // increasing neighbor weight, then Font on the original hybrid state.
+        const int last = eos->eos_type == ghl_eos_hybrid ? 5 : 4;
+        for (int weight = 0; !reset_density && winner < 0 && weight <= last; ++weight) {
+          ghl_conservative_quantities target = cons_orig;
+          if (weight == 1) {
+            averaged++;
+            for (int ka = NRPYMAX(kmin,k-1); ka < NRPYMIN(kmax,k+2); ++ka) {
+              for (int ja = NRPYMAX(jmin,j-1); ja < NRPYMIN(jmax,j+2); ++ja) {
+                for (int ia = NRPYMAX(imin,i-1); ia < NRPYMIN(imax,i+2); ++ia) {
+                  if (ia == i && ja == j && ka == k)
+                    continue;
+                  ghl_conservative_quantities neighbor = {0};
+                  ghl_metric_quantities metric = {0};
+                  basis_transform_rfm_basis_to_Cartesian__read_cons_only(
+                      commondata, params, &neighbor, &metric,
+                      ia, ja, ka, xx, auxevol_gfs, evol_gfs);
+                  // Average complete densitized Cartesian states. All methods
+                  // compare to the same target at the center volume.
+                  if (!c2p_complete_state(&neighbor) || !isfinite(metric.sqrt_detgamma)
+                      || metric.sqrt_detgamma <= 0)
+                    continue;
 """
-    body += recovery_block
+    for field in fields:
+        body += f"                  mean.{field} += neighbor.{field};\n"
     body += r"""
-        error = ghl_enforce_primitive_limits_and_compute_u0(
-            ghl_params, eos, &ADM_metric, &prims, &diagnostics.speed_limited);
-        if (error != ghl_success) {
-          ghl_set_prims_to_constant_atm(eos, &prims);
-          failures++;
-          failures_inhoriz += in_horizon;
-          error = ghl_enforce_primitive_limits_and_compute_u0(
-              ghl_params, eos, &ADM_metric, &prims, &diagnostics.speed_limited);
-        } // END IF: primitive post-processing failed and atmosphere fallback was applied
+                  n_avg++;
+                }
+              }
+            }
+            if (n_avg > 0 && c2p_complete_state(&mean)) {
+"""
+    for field in fields:
+        body += f"              mean.{field} /= n_avg;\n"
+    body += r"""
+            } else {
+              n_avg = 0;
+            }
+          }
+          if (weight >= 1 && weight <= 4) {
+            if (!n_avg || !c2p_complete_state(&mean))
+              continue;
+            // Assign the pure mean directly so that zero never multiplies NaN.
+            target = mean;
+            if (weight < 4) {
+              if (!c2p_common_inputs(&cons_orig))
+                continue;
+              const double w = 0.25 * weight;
+"""
+    for field in fields:
+        body += f"              target.{field} = w * mean.{field} + (1-w) * cons_orig.{field};\n"
+    body += r"""
+            }
+          }
+          if (!c2p_common_inputs(&target))
+            continue;
 
-        if (diagnostics.speed_limited)
-          vel_limited_ptcount++;
-        backup0 += diagnostics.backup[0];
-        backup1 += diagnostics.backup[1];
-        backup2 += diagnostics.backup[2];
-        n_iter += diagnostics.n_iter;
-"""
-    body += store_primitives_code
-    body += r"""
-      } // END LOOP: for i over interior x indices
-    } // END LOOP: for j over interior y indices
-  } // END LOOP: for k over interior z indices
+          ghl_con2prim_diagnostics limits = {0};
+          ghl_initialize_diagnostics(&limits);
+          ghl_conservative_quantities local = target, undens = {0};
+          if (!c2p_table)
+            ghl_apply_conservative_limits(
+                ghl_params, eos, &ADM_metric, &grid_guess, &local, &limits);
+          ghl_undensitize_conservatives(volume, &local, &undens);
+          if (!c2p_common_inputs(&undens) || !isfinite(1.0 / undens.rho))
+            continue;
 
-  // Step 2: Recompute conservatives from the recovered primitives in a separate pass.
+          // Always start with a fresh copy. Even an atmosphere guess must
+          // use the composition transported by this particular blend.
+          const double Ye = c2p_table
+              ? ghl_clamp(undens.Y_e / undens.rho, eos->Y_e_min, eos->Y_e_max) : 0;
+          ghl_primitive_quantities guess = grid_guess;
+          if (!c2p_rank && !fixed_T && ghl_params->calc_prim_guess
+              && (!c2p_table || isfinite(undens.tau)))
+            ghl_guess_primitives(ghl_params, eos, &ADM_metric, &undens, &guess);
+          if (c2p_table)
+            guess.Y_e = Ye;
+          if (fixed_T)
+            guess.temperature = prescribed_T;
+          bool guess_limited = false;
+          if (!c2p_limit(ghl_params, eos, &ADM_metric, &guess, &guess_limited)) {
+            ghl_set_prims_to_constant_atm(eos, &guess);
+            if (c2p_table)
+              guess.Y_e = Ye;
+            if (fixed_T)
+              guess.temperature = prescribed_T;
+            guess_limited = false;
+            if (!c2p_limit(ghl_params, eos, &ADM_metric, &guess, &guess_limited))
+              continue;
+          }
+
+          const bool font_retry = weight == 5;
+          const bool try_nn = c2p_table && !c2p_rank && !fixed_T
+                              && isfinite(undens.tau) && eos->enable_neural_net_c2p;
+          for (int m = font_retry ? 4 : 0; m < (font_retry ? 5 : nmethods); ++m) {
+            const ghl_con2prim_id_t method = font_retry ? ghl_con2prim_id_Font1D : methods[m];
+            if (!c2p_eligible(method, &undens, fixed_T))
+              continue;
+            for (int use_nn = 0; use_nn <= (int)try_nn; ++use_nn) {
+              ghl_primitive_quantities candidate = guess;
+              if (use_nn) {
+                ghl_c2p_nn_guess_primitives(ghl_params, eos, &ADM_metric, &undens, &candidate);
+                candidate.Y_e = Ye;
+                guess_limited = false;
+                if (!c2p_limit(ghl_params, eos, &ADM_metric, &candidate, &guess_limited))
+                  continue;
+                nn_calls++;
+              }
+              ghl_con2prim_diagnostics diag = limits;
+              calls[m]++;
 """
-    body += error_decls
+    family = "tabulated" if evolving_temperature else "hybrid"
+    body += f"              const ghl_error_codes_t error = ghl_con2prim_{family}_select_method(\n"
     body += r"""
-#pragma omp parallel for reduction(+: """
-    body += error_reduction
-    body += r""") schedule(static)
+                  method, ghl_params, eos, &ADM_metric, &metric_aux, &undens,
+                  &candidate, &diag);
+              if (error != ghl_success)
+                continue;
+              // GRHayL only defines n_iter on successful solves.
+              successful_iterations += diag.n_iter;
+              ghl_conservative_quantities rebuilt = {0};
+              if (!c2p_valid_primitives(&candidate)
+                  || (fixed_T && candidate.temperature != prescribed_T)
+                  || !c2p_limit_and_convert(ghl_params, eos, &ADM_metric, &metric_aux,
+                                            &candidate, &diag.speed_limited, &rebuilt))
+                continue;
+"""
+    if tabulated_entropy_robust:
+        body += r"""
+              // Compare densitized electron density and energy in code units.
+              // Both scales have a 1e-100 floor. Entropy can change at shocks.
+              // Without a finite energy target, rank by electron density alone.
+              double score = fabs(rebuilt.Y_e - target.Y_e) / fmax(fabs(target.Y_e), 1e-100);
+              if (isfinite(target.tau))
+                score += fabs(rebuilt.tau - target.tau) / fmax(fabs(target.tau), 1e-100);
+              if (!isfinite(score) || (winner >= 0 && score >= best_score))
+                continue;
+              best_score = score;
+"""
+    body += r"""
+              winner = m;
+              prims = candidate;
+              selected = diag;
+              break;
+            }
+            if (!c2p_rank && winner >= 0)
+              break;
+          }
+        }
+
+        if (winner < 0) {
+          density_resets += reset_density;
+          failures += !reset_density;
+          failures_inhoriz += !reset_density && in_horizon;
+          ghl_conservative_quantities atm_cons = {0};
+          c2p_atmosphere(ghl_params, eos, &ADM_metric, &metric_aux, &prims,
+                         &selected.speed_limited, &atm_cons, prescribed_T, 1, i,j,k);
+        } else {
+          accepted[winner]++;
+          accepted_iterations += selected.n_iter;
+          tau_limits += selected.tau_fix;
+          momentum_limits += selected.Stilde_fix;
+        }
+        velocity_limits += selected.speed_limited;
+"""
+    body += _build_store_recovered_primitives_code(
+        CoordSystem, evolving_temperature, evolving_entropy
+    )
+    body += r"""
+      }
+    }
+  }
+
+  // Step 2. No neighboring point can still be reading the old conservatives.
+  int rewrite_failures = 0, rewrite_limits = 0;
+"""
+    body += f"  enum {{ nfields = {len(fields)} }};\n"
+    body += r"""
+  long double change[nfields] = {0}, reference[nfields] = {0};
+  int skipped[nfields] = {0};
+#pragma omp parallel for reduction(+:rewrite_failures,rewrite_limits,change,reference,skipped) schedule(static)
   for (int k = kmin; k < kmax; k++) {
     for (int j = jmin; j < jmax; j++) {
       for (int i = imin; i < imax; i++) {
-        const int index = IDX3(i, j, k);
-
-        ghl_primitive_quantities prims = {0};
-        ghl_conservative_quantities cons = {0};
-        ghl_conservative_quantities cons_orig = {0};
-        ghl_metric_quantities ADM_metric = {0};
-        basis_transform_rfm_basis_to_Cartesian(
-            commondata, params, &prims, &cons, &ADM_metric,
-            i, j, k, xx, auxevol_gfs, evol_gfs);
-
 """
-    body += guess_setup
+    body += read_point
     body += r"""
-        ghl_ADM_aux_quantities metric_aux = {0};
-        ghl_compute_ADM_auxiliaries(&ADM_metric, &metric_aux);
-
+        ghl_conservative_quantities cons = {0};
         bool speed_limited = false;
-        ghl_error_codes_t error = ghl_enforce_primitive_limits_and_compute_u0(
-            ghl_params, eos, &ADM_metric, &prims, &speed_limited);
-        if (error != ghl_success) {
-          ghl_set_prims_to_constant_atm(eos, &prims);
-          speed_limited = false;
-          error = ghl_enforce_primitive_limits_and_compute_u0(
-              ghl_params, eos, &ADM_metric, &prims, &speed_limited);
-        } // END IF: primitive post-processing failed in the conservative rewrite pass
-
-        cons_orig = cons;
-        ghl_compute_conservs(&ADM_metric, &metric_aux, &prims, &cons);
+        if (!c2p_limit_and_convert(ghl_params, eos, &ADM_metric, &metric_aux,
+                                   &prims, &speed_limited, &cons)) {
+          rewrite_failures++;
+          c2p_atmosphere(ghl_params, eos, &ADM_metric, &metric_aux, &prims,
+                         &speed_limited, &cons, prescribed_T, 2, i,j,k);
+        }
+        rewrite_limits += speed_limited;
         basis_transform_Cartesian_to_rfm_basis(
             commondata, params, &prims, &cons, i, j, k, xx, auxevol_gfs, evol_gfs);
         auxevol_gfs[IDX4pt(U4UTGF, index)] = prims.u0;
 """
-    body += error_update
+    for var, source in (("before", "cons_orig"), ("after", "cons")):
+        components = ", ".join(f"{source}.{field}" for field in fields)
+        body += f"        const double {var}[nfields] = {{{components}}};\n"
     body += r"""
-      } // END LOOP: for i over interior x indices
-    } // END LOOP: for j over interior y indices
-  } // END LOOP: for k over interior z indices
+        for (int f = 0; f < nfields; ++f) {
+          if (isfinite(before[f])) {
+            change[f] += fabsl((long double)after[f] - before[f]);
+            reference[f] += fabsl(before[f]);
+          } else {
+            skipped[f]++;
+          }
+        }
+      }
+    }
+  }
 
-  // Step 3: Emit periodic conservative-to-primitive diagnostics.
+  if (rewrite_failures)
+    fprintf(stderr, "C2P conservative rewrite reset %d points to atmosphere\n", rewrite_failures);
   if (commondata->C2P_diagnostics_every > 0
-      && (commondata->nn % commondata->C2P_diagnostics_every == 0)) {
-    const REAL rho_error = (error_rho_denom == 0.0)
-                               ? error_rho_numer
-                               : error_rho_numer / error_rho_denom;
-    const REAL tau_error = (error_tau_denom == 0.0)
-                               ? error_tau_numer
-                               : error_tau_numer / error_tau_denom;
-    const REAL Sx_error = (error_Sx_denom == 0.0)
-                              ? error_Sx_numer
-                              : error_Sx_numer / error_Sx_denom;
-    const REAL Sy_error = (error_Sy_denom == 0.0)
-                              ? error_Sy_numer
-                              : error_Sy_numer / error_Sy_denom;
-    const REAL Sz_error = (error_Sz_denom == 0.0)
-                              ? error_Sz_numer
-                              : error_Sz_numer / error_Sz_denom;
+      && commondata->nn % commondata->C2P_diagnostics_every == 0) {
+    printf("C2P[%s] NumPts= %d | Failures: %d InHoriz= %d / %d | Tried averaging= %d\n"
+           "  Atmosphere resets from nonpositive density= %d, failed recovery= %d, rewrite= %d\n"
+           "  Speed limits in recovery= %d, rewrite= %d | tau limits= %d, momentum limits= %d\n"
+           "  Iterations in successful solves= %lld, accepted= %lld\n",
+           recovery_name, pointcount, failures, failures_inhoriz, pointcount_inhoriz, averaged,
+           density_resets, failures, rewrite_failures, velocity_limits, rewrite_limits,
+           tau_limits, momentum_limits, successful_iterations, accepted_iterations);
+    for (int m = 0; m < nmethods; ++m) {
+      const char *method_name = ghl_get_con2prim_routine_name(methods[m]);
+      printf("  %s %s calls= %lld, accepted= %lld\n",
+             c2p_rank ? "candidate" : (m == 0 ? "main" : "backup"),
+             method_name ? method_name : "unknown", calls[m], accepted[m]);
+    }
+    if (eos->eos_type == ghl_eos_hybrid)
+      printf("  Final Font1D calls= %lld, accepted= %lld\n", calls[4], accepted[4]);
+    if (nn_calls)
+      printf("  Calls with neural-network guesses= %lld\n", nn_calls);
 """
-    body += optional_error_calcs
-    body += r"""
-    const REAL avg_iters = (pointcount == 0)
-                               ? 0.0
-                               : ((REAL)n_iter) / ((REAL)pointcount);
-
-    printf(
-        "C2P[%s]: NumPts= %d | Backups: %d %d %d | Fixes: VL= %d rho*= %d\n"
-"""
-    body += diagnostic_line2
-    body += (
-        '        "         Error, Sum: rho %.3e, %.3e | tau %.3e, %.3e'
-        + optional_error_fmt
-        + '\\n"\n'
-    )
-    body += r"""
-        "                     Sx %.3e, %.3e | Sy %.3e, %.3e | Sz %.3e, %.3e\n",
-        recovery_name,
-        pointcount,
-        backup0,
-        backup1,
-        backup2,
-        vel_limited_ptcount,
-        rho_star_fix_applied,
-"""
-    body += diagnostic_line2_args
-    body += r"""
-        rho_error,
-        error_rho_denom,
-        tau_error,
-        error_tau_denom,
-"""
-    body += optional_error_args
-    body += r"""
-        Sx_error,
-        error_Sx_denom,
-        Sy_error,
-        error_Sy_denom,
-        Sz_error,
-        error_Sz_denom);
-  } // END IF: conservative-to-primitive diagnostics are enabled this timestep
-"""
-    return body
+    for idx, field in enumerate(fields):
+        body += f'    c2p_report_change("{field}", change[{idx}], reference[{idx}], skipped[{idx}]);\n'
+    return body + "  }\n"
 
 
 def register_CFunction_conservatives_to_primitives_routine(
@@ -1032,13 +604,13 @@ def register_CFunction_conservatives_to_primitives_routine(
     `Hybrid`, `Hybrid+Entropy`, `Tabulated`, `Tabulated+Entropy`, and
     `Tabulated+Entropy+Robust`.
 
-    This implementation intentionally retains the current GRoovy behavior of
-    always seeding the recovery from the existing primitive gridfunctions, then
-    updating the surrounding recovery logic to follow the newer GRHayLHD_ET
-    control flow as closely as possible in the BHaH setting.
+    Standard recovery uses the configured GRHayL guesses and backup order.
+    Robust recovery ranks independent solutions seeded from the grid.
+    With a prescribed temperature, only Palenzuela methods are eligible.
+    Recover primitives on the entire interior before rewriting conservatives.
 
     :param CoordSystem: The coordinate system.
-    :param evolving_temperature: Whether temperature and electron fraction are evolved.
+    :param evolving_temperature: Whether the grid contains tabulated EOS fields.
     :param evolving_entropy: Whether entropy is evolved.
     :param tabulated_entropy_robust: Whether to use the robust tabulated-entropy
         recovery that tries multiple tabulated methods explicitly.
@@ -1071,6 +643,7 @@ def register_CFunction_conservatives_to_primitives_routine(
     ... )
     """
     # Step 1: Validate the requested recovery mode.
+    fluid.check_config(CoordSystem)
     if tabulated_entropy_robust and not (evolving_temperature and evolving_entropy):
         raise ValueError(
             "tabulated_entropy_robust requires evolving_temperature=True "
@@ -1097,11 +670,13 @@ def register_CFunction_conservatives_to_primitives_routine(
     # Step 4: Build the mode-specific C function body.
     mode = _select_recovery_mode(evolving_temperature, evolving_entropy)
     strategy_desc = (
-        "strategy with the robust tabulated-entropy fallback"
+        "Rank the tabulated energy and entropy solutions by conservative mismatch."
         if tabulated_entropy_robust
-        else "strategy"
+        else "Try the main method and configured backups in order."
     )
-    desc = f"""Recover primitive variables from conservative GRHD variables using the {mode} GRHayLHD {strategy_desc}.
+    desc = f"""Recover {mode} primitives from GRHD conservatives using GRHayL.
+{strategy_desc} At fixed table temperature use only Palenzuela.
+Finish interior neighbor retries before rewriting conservatives.
 
 @param[in] commondata Common simulation data and diagnostics settings.
 @param[in] params Grid-local runtime parameters.
@@ -1134,6 +709,9 @@ def register_CFunction_conservatives_to_primitives_routine(
     cfc.register_CFunction(
         include_CodeParameters_h=True,
         includes=includes,
+        prefunc=_build_recovery_helpers(
+            evolving_temperature, evolving_entropy, tabulated_entropy_robust
+        ),
         desc=desc,
         cfunc_type=cfunc_type,
         CoordSystem_for_wrapper_func=CoordSystem,

@@ -59,6 +59,12 @@ void cfl_limited_timestep(commondata_struct *restrict commondata, params_struct 
   cudaCheckErrors(cudaKernel, "compute_ds_min_gpu failure");
 
   REAL ds_min = find_global__minimum(ds_min_device, Nxx_tot);
-  commondata->dt = NRPYMIN(commondata->dt, ds_min * commondata->CFL_FACTOR);
+
+  const REAL step = ds_min * commondata->CFL_FACTOR;
+  if (!isfinite(commondata->CFL_FACTOR) || commondata->CFL_FACTOR <= 0 || !isfinite(step) || step <= 0) {
+    fprintf(stderr, "Invalid CFL factor %g or grid spacing %g\n", (double)commondata->CFL_FACTOR, (double)ds_min);
+    exit(EXIT_FAILURE);
+  }
+  commondata->dt = NRPYMIN(commondata->dt, step);
   BHAH_FREE_DEVICE(ds_min_device);
 } // END FUNCTION: cfl_limited_timestep

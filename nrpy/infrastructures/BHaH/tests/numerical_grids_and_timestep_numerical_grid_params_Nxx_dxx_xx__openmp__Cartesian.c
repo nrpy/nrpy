@@ -1,5 +1,6 @@
 #include "BHaH_defines.h"
 #include "BHaH_function_prototypes.h"
+#include "limits.h"
 
 #define SET_XX_CELL_CENTERED_COORDS(COORD_DIR)                                                                                                       \
   static const REAL onehalf = 1.0 / 2.0;                                                                                                             \
@@ -62,16 +63,31 @@ void numerical_grid_params_Nxx_dxx_xx__rfm__Cartesian(const commondata_struct *r
   }
   snprintf(params->CoordSystemName, 100, "Cartesian");
 
-  // Resize grid by convergence_factor; used for convergence testing.
-  if (apply_convergence_factor_and_set_xxminmax_defaults) {
-    // convergence_factor does not increase resolution across an axis of symmetry (Nxx == 2):
-    if (params->Nxx0 != 2)
-      params->Nxx0 *= commondata->convergence_factor;
-    if (params->Nxx1 != 2)
-      params->Nxx1 *= commondata->convergence_factor;
-    if (params->Nxx2 != 2)
-      params->Nxx2 *= commondata->convergence_factor;
+  // Validate scaled lengths before converting them to grid indices.
+  int *length[3] = {&params->Nxx0, &params->Nxx1, &params->Nxx2};
+  int points = 1;
+  for (int axis = 0; axis < 3; ++axis) {
+    const int n = *length[axis];
+    const double scaled = apply_convergence_factor_and_set_xxminmax_defaults && n != 2 ? n * (double)commondata->convergence_factor : n;
+    if (n <= 0 || !isfinite(scaled) || scaled < 1 || scaled > INT_MAX - 2 * NGHOSTS) {
+      fprintf(stderr, "Invalid grid length %g along axis %d\n", scaled, axis);
+      exit(EXIT_FAILURE);
+    }
+    *length[axis] = (int)scaled;
+    const int full_length = *length[axis] + 2 * NGHOSTS;
+    if (points > INT_MAX / full_length) {
+      fprintf(stderr, "Grid size exceeds the range of IDX3\n");
+      exit(EXIT_FAILURE);
+    }
+    points *= full_length;
   }
+// IDX4pt uses signed integer offsets within each field group.
+#if defined(NUM_EVOL_GFS) && defined(NUM_AUXEVOL_GFS)
+  if (NUM_EVOL_GFS > INT_MAX / points || NUM_AUXEVOL_GFS > INT_MAX / points) {
+    fprintf(stderr, "Grid size exceeds the range of IDX4pt\n");
+    exit(EXIT_FAILURE);
+  }
+#endif
 
   // Set the full grid size; including the ghostzones (of width NGHOSTS) on the boundaries.
   params->Nxx_plus_2NGHOSTS0 = params->Nxx0 + 2 * NGHOSTS;

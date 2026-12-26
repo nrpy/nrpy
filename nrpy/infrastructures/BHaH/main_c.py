@@ -298,7 +298,16 @@ while(commondata.time < commondata.t_final) { // Main loop to progress forward i
     body_parts.append(f"""
   // Step 5.d: Main loop, part 4: Step forward in time using Method of Lines with {MoL_method} algorithm,
   //           applying {boundary_conditions_desc} boundary conditions.
+  const REAL step_start = commondata.time;
+  if (!isfinite(commondata.dt) || commondata.dt <= 0) {{
+    fprintf(stderr, "Invalid timestep %g\\n", (double)commondata.dt);
+    exit(EXIT_FAILURE);
+  }}
   MoL_step_forward_in_time(&commondata, {compute_griddata});
+  if (!isfinite(commondata.time) || commondata.time <= step_start) {{
+    fprintf(stderr, "Time failed to advance from %g with timestep %g\\n", (double)step_start, (double)commondata.dt);
+    exit(EXIT_FAILURE);
+  }}
 
   // Step 5.e: Main loop, part 5 (post_MoL_step_forward_in_time): Finish up step in time
 """)

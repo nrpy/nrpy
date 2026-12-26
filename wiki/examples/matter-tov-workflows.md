@@ -11,7 +11,7 @@ data with TOVola, interpolates it through `TOVola_interp`, and validates
 constraints without time evolution. `hydro_without_hydro` keeps the fluid
 static while evolving BSSN spacetime variables with matter coupling.
 `groovy_TOV_BSSN__Spherical` evolves a GRHD TOV star through GRoovy and
-requires a local GRHayL build under the generated project. `manga_bhah_lib`
+requires an installed GRHayL shared library. `manga_bhah_lib`
 generates `project/bhah_lib/` as a library target for MANGA-facing integration,
 not a normal runnable executable workflow.
 
@@ -26,7 +26,7 @@ are:
 ```bash
 python -m nrpy.examples.tovola_neutron_star
 python -m nrpy.examples.hydro_without_hydro
-python -m nrpy.examples.groovy_TOV_BSSN
+python -m nrpy.examples.groovy_TOV_BSSN --grhayl-prefix /path/to/install
 python -m nrpy.examples.manga_bhah_lib
 ```
 
@@ -63,8 +63,10 @@ extra token is ignored. That helper cell is another ordinary C build, not CUDA
 evidence.
 
 `hydro_without_hydro` writes `project/hydro_without_hydro/`. It defaults to
-OpenMP and `double`, accepts `--cuda` to generate CUDA source and use `nvcc`,
-and accepts `--floating_point_precision`. Its default coordinate and ID choices
+OpenMP and accepts `--cuda` to generate CUDA source and use `nvcc`.
+TOVola requires `--floating_point_precision double` (the default) for GSL.
+The parser checks precision before cleaning the project directory.
+Its default coordinate and ID choices
 are `CoordSystem = "Spherical"` and `IDtype = "TOVola_interp"` with spherical
 TOV initial-data coordinates. It uses `BHSHarmonicSlicing`, frozen shift, RK4,
 fourth-order finite differences, outgoing radiation boundaries, checkpointing
@@ -94,47 +96,34 @@ configured route runs either executable or checks results.
 It sets `CoordSystem = "Spherical"`, `IDType = "TOV"`, evolving spacetime on,
 evolving temperature off, `OnePlusLog` lapse, covariant second-order gamma
 driver shift, RK4, fourth-order finite differences, Kreiss-Oliger dissipation,
-and `t_final = 2300.0`. TOV setup uses a hybrid EOS configuration with central
-baryon density `1.28e-3`, `neos = 1`, `Gamma_poly_tab = 2`, and
-`K_poly_tab0 = 100`, then adjusts TOVola code-parameter defaults before
-registering hybrid-EOS TOV initial data and an ADM-to-BSSN reader/converter.
+and `t_final = 2300.0`. The spherical setup suppresses azimuthal derivatives
+only. Polar derivatives remain active on the coarse angular grid.
 
-The GRoovy workflow is a real GRHD evolution path. It registers GRHD
-gridfunctions, reconstruction, HLL fluxes, flux divergences, source terms,
-primitive/conservative conversion, stress-energy tensor computation, copy and
-outflow boundary conditions, basis transforms, and GRoovy diagnostics. Its
-spacetime RHS calls `Ricci_eval` and `rhs_eval`; its GRHD RHS calls
-`grhd_rhs_eval` with GRHayL parameter and EOS structs; after each RHS stage it
-enforces the BSSN determinant condition, converts conservatives back to
-primitives, applies hydrodynamic boundary handling, and recomputes
-stress-energy.
+The generator reads GRHayL headers under `include/ghl` and the shared
+library under `lib` in the prefix supplied by `--grhayl-prefix` or
+`GRHAYL_PREFIX`. Use Linux or macOS and a simple path without spaces.
+Importing the module leaves the project untouched. Generation refuses an
+existing project directory. Build and run the generated executable with
 
-GRHayL is a hard generated-project build dependency for the GRoovy TOV example.
-The generator adds `ghl.h`, reconstruction, atmosphere, and con2prim headers,
-passes `GRHayL/include/ghl/` as an include directory, links `-lghl` from
-`GRHayL/lib`, and embeds an rpath to that generated-project-local library
-directory. When run as `__main__`, it clones `https://github.com/GRHayL/GRHayL.git`
-into `project/groovy_TOV_BSSN__Spherical/GRHayL`, configures it with
-`--prefix=./ --buildtype=opt --disable-hdf5`, runs parallel `make`, and runs
-`make install` before instructing the user to build the BHaH executable:
-
-```bash
+```sh
 cd project/groovy_TOV_BSSN__Spherical
 make
 ./groovy_TOV_BSSN__Spherical
 ```
 
-This source-managed GRHayL clone means the module command itself needs Git,
-network access, GRHayL configure prerequisites, and a working C build toolchain.
-The generator deletes its project directory and then unconditionally runs
-`git clone https://github.com/GRHayL/GRHayL.git` without selecting a branch,
-tag, or commit; it immediately executes that checkout's `configure`, `make`,
-and `make install`. Results therefore depend on the remote default branch at
-run time. Treat this as unpinned remote-code execution: run it only when that
-repository state is trusted, and record the resolved GRHayL commit with any
-scientific result. The generator exposes no offline/preprovided-dependency
-switch. Unlike `tovola_neutron_star` and `hydro_without_hydro`, no checked-in
-CI or local-helper step invokes `groovy_TOV_BSSN.py`.
+Each run starts from fresh TOVola data. The runtime central density
+`initial_central_density` defaults to `1.28e-3`. TOVola and the GRHayL
+hybrid EOS share `poly_eos_Gamma` and `poly_eos_K`, which default to
+`2` and `100`. The driver requires double precision, evolving BSSN,
+precomputed reference-metric quantities and separate Ricci evaluation.
+It rejects tabulated evolution because TOVola provides a cold polytrope.
+Tabulated GRoovy runs need their own consistent initial data and EOS setup.
+
+Startup projects the metric before limiting the initial fluid. The RK
+stages use outgoing radiation for spacetime. After each stage, primitive
+recovery and copy/outflow boundary conditions precede the conversion back
+to conservatives, replacing temporary fluid ghost values. Nearest-point
+hydro diagnostics sample the resulting state.
 
 `manga_bhah_lib.py` writes `project/bhah_lib/` and must be read as library
 generation. It sets `project_name = "bhah_lib"`, uses spherical coordinates,
@@ -178,7 +167,7 @@ separate from executable run instructions.
 
 - [tovola_neutron_star.py](../../nrpy/examples/tovola_neutron_star.py) - `project_name`, `CoordSystem`, `IDtype`, `IDCoordSystem`; `register_CFunction_TOVola_interp`, `register_CFunction_TOVola_solve`, `register_CFunction_initial_data`; `BHaH.read_checkpoint.register_CFunction_read_checkpoint`, `BHaH.write_checkpoint.register_CFunction_write_checkpoint`, `BHaH.Makefile_helpers.output_CFunctions_function_prototypes_and_construct_Makefile`
 - [hydro_without_hydro.py](../../nrpy/examples/hydro_without_hydro.py) - `parser`, `parallelization`, `project_name`, `CoordSystem`, `IDtype`; `enable_T4munu`, `rhs_string`, `output_CFunctions_function_prototypes_and_construct_Makefile`
-- [groovy_TOV_BSSN.py](../../nrpy/examples/groovy_TOV_BSSN.py) - `project_name`, `IDType`, `grhayl_setup_str`; `register_all_grhd_gridfunctions`, `register_CFunction_grhd_rhs_eval`, `post_RHS_string`; `additional_includes`, `ghl_INC_FLAG`, `repo_url`
+- [groovy_TOV_BSSN.py](../../nrpy/examples/groovy_TOV_BSSN.py) - `project_name`, `IDType`, `grhayl_setup_str`; `register_all_grhd_gridfunctions`, `register_CFunction_grhd_rhs_eval`, `post_RHS_string`; `additional_includes`, `ghl_include`, `ghl_prefix`
 - [manga_bhah_lib.py](../../nrpy/examples/manga_bhah_lib.py) - `project_name`, `set_of_CoordSystems`, `IDtype`; `register_CFunctions_bhah_lib`, `create_lib=True`
 - [.github/workflows/main.yml](../../.github/workflows/main.yml) - `codegen-ubuntu`, `codegen-mac`
 - [README.md](../../README.md) - `Prerequisites by Workflow`

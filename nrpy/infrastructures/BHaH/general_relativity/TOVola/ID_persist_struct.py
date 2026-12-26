@@ -43,11 +43,11 @@ def ID_persist_str() -> str:
 
     return r"""
   // The following arrays store stellar information at all numpoints_arr radii:
-  REAL *restrict r_Schw_arr; // Stellar radial coordinate in units of Schwarzschild radius
+  REAL *restrict r_Schw_arr; // Schwarzschild areal radius
   REAL *restrict rho_baryon_arr; // Baryonic mass density
   REAL *restrict rho_energy_arr;    // Mass-energy density
   REAL *restrict P_arr;  // Pressure
-  REAL *restrict M_arr;  // Integrated rest mass
+  REAL *restrict M_arr;  // Enclosed gravitational mass from the integral of the energy density
   REAL *restrict expnu_arr;    // Metric quantity
   REAL *restrict exp4phi_arr;  // Metric quantity
   REAL *restrict r_iso_arr;  // Isotropic radial coordinate, in literature, sometimes called rbar
