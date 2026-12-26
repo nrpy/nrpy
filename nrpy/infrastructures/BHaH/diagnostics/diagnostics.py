@@ -12,10 +12,9 @@ step outside the diagnostics_output_every conditional and applies its own
 cce_output_every cadence. Hooks to free and later restore MoL scratch arrays are
 present but currently disabled in the emitted code.
 
-Preconditions / constraints (documentation only; not enforced here):
-- diagnostics_output_every > 0 (the scheduling rule divides by this value).
-- NUMGRIDS <= MAXNUMGRIDS (the generated driver uses a fixed-size pointer array
-  sized by MAXNUMGRIDS and loops over NUMGRIDS).
+The generated driver exits before the scheduling division if the runtime
+value of diagnostics_output_every is nonfinite or nonpositive. It assumes
+NUMGRIDS <= MAXNUMGRIDS for its fixed-size array of diagnostic_gfs pointers.
 
 Functions
 ---------
@@ -88,10 +87,9 @@ def _register_CFunction_diagnostics(  # pylint: disable=unused-argument
       gridfunctions from device to host prior to diagnostics that require host-side I/O,
       with additional optional transfers guarded by feature macros (e.g., T4UU00GF).
 
-    Preconditions / constraints (documentation only; not enforced here):
-    - diagnostics_output_every > 0 (the scheduling rule divides by this value).
-    - NUMGRIDS <= MAXNUMGRIDS (the driver uses a fixed-size pointer array sized by
-      MAXNUMGRIDS and loops over NUMGRIDS).
+    The generated driver exits before the scheduling division if the runtime
+    value of diagnostics_output_every is nonfinite or nonpositive. It assumes
+    NUMGRIDS <= MAXNUMGRIDS for its fixed-size array of diagnostic_gfs pointers.
 
     :param default_diagnostics_out_every: Default value for the commondata parameter
         "diagnostics_output_every", which controls the diagnostics output cadence.
@@ -209,10 +207,10 @@ def _register_CFunction_diagnostics(  # pylint: disable=unused-argument
     if parallelization == "cuda":
         params = "commondata_struct *restrict commondata, griddata_struct *restrict griddata_device, griddata_struct *restrict griddata"
     newline = "\n"  # Keep newline sequences as named constants to avoid escape/brace pitfalls inside f-strings.
-    body = f"""
+    body = rf"""
   const REAL currtime = commondata->time, currdt = commondata->dt, outevery = commondata->diagnostics_output_every;
   if (!isfinite(outevery) || outevery <= 0) {{
-    fprintf(stderr, "Invalid diagnostics_output_every %g\\n", (double)outevery);
+    fprintf(stderr, "Invalid diagnostics_output_every %g\n", (double)outevery);
     exit(EXIT_FAILURE);
   }}
   // Explanation of the if() below:

@@ -32,6 +32,29 @@ from nrpy.infrastructures import BHaH
 from nrpy.infrastructures.BHaH import inverse_fisheye
 
 
+def _gridfunction_index_checks(params: str) -> str:
+    """
+    Check signed point and field offsets before allocating gridfunctions.
+
+    :param params: C pointer to the unsplit or chare-local grid parameters.
+    :return: C code checking IDX3 and IDX4pt for positive ghosted lengths.
+    """
+    return rf"""
+if ({params}->Nxx_plus_2NGHOSTS0 > INT_MAX / {params}->Nxx_plus_2NGHOSTS1 / {params}->Nxx_plus_2NGHOSTS2) {{
+  fprintf(stderr, "Grid size exceeds the range of IDX3\n");
+  exit(EXIT_FAILURE);
+}}
+// IDX4pt uses signed integer offsets within each field group.
+#if defined(NUM_EVOL_GFS) && defined(NUM_AUXEVOL_GFS)
+const int points = {params}->Nxx_plus_2NGHOSTS0 * {params}->Nxx_plus_2NGHOSTS1 * {params}->Nxx_plus_2NGHOSTS2;
+if (NUM_EVOL_GFS > INT_MAX / points || NUM_AUXEVOL_GFS > INT_MAX / points) {{
+  fprintf(stderr, "Grid size exceeds the range of IDX4pt\n");
+  exit(EXIT_FAILURE);
+}}
+#endif
+"""
+
+
 def register_CFunction_numerical_grid_params_Nxx_dxx_xx(
     CoordSystem: str, Nxx_dict: Dict[str, List[int]], enable_CurviBCs: bool = False
 ) -> None:
@@ -116,41 +139,37 @@ if( Nx[0]!=-1 && Nx[1]!=-1 && Nx[2]!=-1 ) {
             minimum = "(axis == 1 ? 1 : 3)"
         else:
             minimum = "(axis == 0 ? 3 : 1)"
-    body += f"""}}
+    body += rf"""}}
 snprintf(params->CoordSystemName, 100, "{CoordSystem}");
 
 // Validate scaled lengths before converting them to grid indices.
 int *length[3] = {{&params->Nxx0, &params->Nxx1, &params->Nxx2}};
-int points = 1;
 for (int axis = 0; axis < 3; ++axis) {{
   const int n = *length[axis];
   // Round the product in REAL and preserve unscaled integer lengths exactly.
   const double scaled = apply_convergence_factor_and_set_xxminmax_defaults && n != 2
                         ? (REAL)(n * commondata->convergence_factor) : (double)n;
   if (n <= 0 || !isfinite(scaled) || scaled < {minimum} || scaled > {"SHRT_MAX + 1" if enable_CurviBCs else "INT_MAX"} - 2*NGHOSTS) {{
-    fprintf(stderr, "Invalid grid length %g along axis %d\\n", scaled, axis);
+    fprintf(stderr, "Invalid grid length %g along axis %d\n", scaled, axis);
     exit(EXIT_FAILURE);
   }}
   *length[axis] = (int)scaled;
-  const int full_length = *length[axis] + 2*NGHOSTS;
-  if (points > INT_MAX / full_length) {{
-    fprintf(stderr, "Grid size exceeds the range of IDX3\\n");
-    exit(EXIT_FAILURE);
-  }}
-  points *= full_length;
 }} // END LOOP: for axis over grid dimensions
-// IDX4pt uses signed integer offsets within each field group.
-#if defined(NUM_EVOL_GFS) && defined(NUM_AUXEVOL_GFS)
-if (NUM_EVOL_GFS > INT_MAX / points || NUM_AUXEVOL_GFS > INT_MAX / points) {{
-  fprintf(stderr, "Grid size exceeds the range of IDX4pt\\n");
-  exit(EXIT_FAILURE);
-}}
-#endif
 
 // Set the full grid size; including the ghostzones (of width NGHOSTS) on the boundaries.
 params->Nxx_plus_2NGHOSTS0 = params->Nxx0 + 2*NGHOSTS;
 params->Nxx_plus_2NGHOSTS1 = params->Nxx1 + 2*NGHOSTS;
 params->Nxx_plus_2NGHOSTS2 = params->Nxx2 + 2*NGHOSTS;
+
+#if defined(IDX3GENERAL_64)
+// superB maps global points in 64 bits and stores fields on each chare.
+if (params->Nxx_plus_2NGHOSTS0 > INT64_MAX / params->Nxx_plus_2NGHOSTS1 / params->Nxx_plus_2NGHOSTS2) {{
+  fprintf(stderr, "Grid size exceeds the range of IDX3GENERAL_64\n");
+  exit(EXIT_FAILURE);
+}}
+#else
+{_gridfunction_index_checks("params")}
+#endif
 
 """
     # Set grid_physical_size & grid_hole_radius

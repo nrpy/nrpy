@@ -325,6 +325,7 @@ def register_CFunction_bcstruct_chare_set_up(CoordSystem: str) -> None:
 """
     prefunc = ""
     if CoordSystem.startswith("GeneralRFM_inverse_fisheyeN"):
+        includes.append("limits.h")
         desc = """Initialize chare boundary data by intersecting global outer faces with the chare grid.
 
 Construct outer boundary points and their radial derivatives directly from
@@ -350,6 +351,10 @@ Initialize the nonlocal lookup arrays to -1 for serialization.
   *nonlocalinnerbcstruct = nonlocalinnerbc_struct{};
   const int nc[3] = {commondata->Nchare0, commondata->Nchare1, commondata->Nchare2};
   const int n[3] = {params_chare->Nxx0, params_chare->Nxx1, params_chare->Nxx2};
+  if (MAX3(n[0], n[1], n[2]) > SHRT_MAX + 1 - 2 * NGHOSTS) {
+    fprintf(stderr, "Local grid exceeds the range of short outer boundary indices\n");
+    exit(EXIT_FAILURE);
+  }
   const int nt[3] = {params->Nxx_plus_2NGHOSTS0, params->Nxx_plus_2NGHOSTS1, params->Nxx_plus_2NGHOSTS2};
   const int num_chares = nc[0]*nc[1]*nc[2];
   // PUP serializes these lookup arrays even when there are no inner boundaries.

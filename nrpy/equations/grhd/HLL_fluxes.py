@@ -149,7 +149,8 @@ def HLL_solver(
     # time and supplies normalized weights through calculate_HLL_fluxes.
     total = sp.sympify(cmax + cmin)
     if total == 0 or (total.is_Number and total.is_zero):
-        return (Fr + Fl - sp.Rational(1, 10**100) * (Ur - Ul)) / 2
+        dissipation: sp.Expr = sp.Rational(1, 10**100) * (Ur - Ul)
+        return (Fr + Fl - dissipation) / 2
     return (cmin * Fr + cmax * Fl - cmin * cmax * (Ur - Ul)) / total
 
 

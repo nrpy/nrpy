@@ -140,7 +140,7 @@ static bool TOVola_normalize(TOVola_data_struct *TOVdata, REAL *restrict exp4phi
   const REAL M = TOVdata->M_arr[last];
   const REAL r_iso_surface = TOVdata->r_iso_arr[last];
   const REAL nu_surface = TOVdata->nu_arr[last];
-  if (!(R > 2.0 * M) || !(M > 0.0)) return false;
+  if (!(M > 0.0)) return false;
   const REAL normalize = 0.5 * (sqrt(R * (R - 2.0 * M)) + R - M) / r_iso_surface;
   if (!(normalize > 0.0) || !isfinite(normalize)) return false;
   const REAL log_lapse_squared = log(1.0 - 2.0 * M / R);

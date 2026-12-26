@@ -65,7 +65,6 @@ void numerical_grid_params_Nxx_dxx_xx__rfm__HoleySinhSpherical(const commondata_
 
   // Validate scaled lengths before converting them to grid indices.
   int *length[3] = {&params->Nxx0, &params->Nxx1, &params->Nxx2};
-  int points = 1;
   for (int axis = 0; axis < 3; ++axis) {
     const int n = *length[axis];
     // Round the product in REAL and preserve unscaled integer lengths exactly.
@@ -75,25 +74,35 @@ void numerical_grid_params_Nxx_dxx_xx__rfm__HoleySinhSpherical(const commondata_
       exit(EXIT_FAILURE);
     }
     *length[axis] = (int)scaled;
-    const int full_length = *length[axis] + 2 * NGHOSTS;
-    if (points > INT_MAX / full_length) {
-      fprintf(stderr, "Grid size exceeds the range of IDX3\n");
-      exit(EXIT_FAILURE);
-    }
-    points *= full_length;
   } // END LOOP: for axis over grid dimensions
+
+  // Set the full grid size; including the ghostzones (of width NGHOSTS) on the boundaries.
+  params->Nxx_plus_2NGHOSTS0 = params->Nxx0 + 2 * NGHOSTS;
+  params->Nxx_plus_2NGHOSTS1 = params->Nxx1 + 2 * NGHOSTS;
+  params->Nxx_plus_2NGHOSTS2 = params->Nxx2 + 2 * NGHOSTS;
+
+#if defined(IDX3GENERAL_64)
+  // superB maps global points in 64 bits and stores fields on each chare.
+  if (params->Nxx_plus_2NGHOSTS0 > INT64_MAX / params->Nxx_plus_2NGHOSTS1 / params->Nxx_plus_2NGHOSTS2) {
+    fprintf(stderr, "Grid size exceeds the range of IDX3GENERAL_64\n");
+    exit(EXIT_FAILURE);
+  }
+#else
+
+  if (params->Nxx_plus_2NGHOSTS0 > INT_MAX / params->Nxx_plus_2NGHOSTS1 / params->Nxx_plus_2NGHOSTS2) {
+    fprintf(stderr, "Grid size exceeds the range of IDX3\n");
+    exit(EXIT_FAILURE);
+  }
 // IDX4pt uses signed integer offsets within each field group.
 #if defined(NUM_EVOL_GFS) && defined(NUM_AUXEVOL_GFS)
+  const int points = params->Nxx_plus_2NGHOSTS0 * params->Nxx_plus_2NGHOSTS1 * params->Nxx_plus_2NGHOSTS2;
   if (NUM_EVOL_GFS > INT_MAX / points || NUM_AUXEVOL_GFS > INT_MAX / points) {
     fprintf(stderr, "Grid size exceeds the range of IDX4pt\n");
     exit(EXIT_FAILURE);
   }
 #endif
 
-  // Set the full grid size; including the ghostzones (of width NGHOSTS) on the boundaries.
-  params->Nxx_plus_2NGHOSTS0 = params->Nxx0 + 2 * NGHOSTS;
-  params->Nxx_plus_2NGHOSTS1 = params->Nxx1 + 2 * NGHOSTS;
-  params->Nxx_plus_2NGHOSTS2 = params->Nxx2 + 2 * NGHOSTS;
+#endif
 
   {
 #include "set_CodeParameters.h"

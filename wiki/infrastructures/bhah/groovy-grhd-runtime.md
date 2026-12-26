@@ -99,6 +99,8 @@ symbolic expressions. The stress kernel fills the symmetric `T4UU` fields
 for BSSN. See [GRHD](../../equations/grhd.md#conserved-variables-fluxes-and-geometric-source-terms)
 for the hybrid and tabulated definitions of `S_star`.
 
+Evidence (descriptive behavior): `fluid.py::cell_thermodynamics`
+
 `conservatives_to_primitives_routine` selects `Hybrid`, `HybridEntropy`,
 `Tabulated` or `TabulatedEntropy`. Tabulated guesses use the transported
 electron fraction. Robust tabulated entropy recovery ranks admissible
@@ -148,6 +150,8 @@ Evidence (descriptive behavior): `apply_copy_and_outflow_bcs.py::register_CFunct
 `diagnostics_nearest` writes `out0d-hydro` samples of primitives and
 conservatives nearest the grid center, including the enabled temperature,
 entropy and leakage columns. The header occupies its own line.
+
+Evidence (descriptive behavior): `diagnostics_nearest.py::register_CFunction_diagnostics_nearest`
 
 `hybrid_EoS_TOV_initial_data` registers BHaH `initial_data` for a hybrid-EOS
 TOV run. It executes caller-provided GRHayL setup code, solves the TOV model

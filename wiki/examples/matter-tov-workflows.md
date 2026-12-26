@@ -125,11 +125,15 @@ precomputed reference-metric quantities and separate Ricci evaluation.
 It rejects tabulated evolution because TOVola provides a cold polytrope.
 Tabulated GRoovy runs need their own consistent initial data and EOS setup.
 
+Evidence (descriptive behavior): `groovy_TOV_BSSN.py::rho_baryon_central`, `groovy_TOV_BSSN.py::grhayl_setup_str`, `groovy_TOV_BSSN.py::evolving_temperature` and `groovy_TOV_BSSN.py::fp_type`
+
 Startup projects the metric before limiting the initial fluid. The RK
 stages use outgoing radiation for spacetime. After each stage, primitive
 recovery and copy/outflow boundary conditions precede the conversion back
 to conservatives, replacing temporary fluid ghost values. Nearest-point
 hydro diagnostics sample the resulting state.
+
+Evidence (descriptive behavior): `groovy_TOV_BSSN.py::post_initial`, `groovy_TOV_BSSN.py::post_RHS_string`, `groovy_TOV_BSSN.py::diagnostics_nearest` and `hybrid_EoS_TOV_initial_data.py::register_CFunction_hybrid_EoS_TOV_initial_data`
 
 `manga_bhah_lib.py` writes `project/bhah_lib/` and must be read as library
 generation. It sets `project_name = "bhah_lib"`, uses spherical coordinates,
@@ -173,7 +177,8 @@ separate from executable run instructions.
 
 - [tovola_neutron_star.py](../../nrpy/examples/tovola_neutron_star.py) - `project_name`, `CoordSystem`, `IDtype`, `IDCoordSystem`; `register_CFunction_TOVola_interp`, `register_CFunction_TOVola_solve`, `register_CFunction_initial_data`; `BHaH.read_checkpoint.register_CFunction_read_checkpoint`, `BHaH.write_checkpoint.register_CFunction_write_checkpoint`, `BHaH.Makefile_helpers.output_CFunctions_function_prototypes_and_construct_Makefile`
 - [hydro_without_hydro.py](../../nrpy/examples/hydro_without_hydro.py) - `parser`, `parallelization`, `project_name`, `CoordSystem`, `IDtype`; `enable_T4munu`, `rhs_string`, `output_CFunctions_function_prototypes_and_construct_Makefile`
-- [groovy_TOV_BSSN.py](../../nrpy/examples/groovy_TOV_BSSN.py) - `project_name`, `IDType`, `grhayl_setup_str`; `register_all_grhd_gridfunctions`, `register_CFunction_grhd_rhs_eval`, `post_RHS_string`; `additional_includes`, `ghl_prefix`
+- [groovy_TOV_BSSN.py](../../nrpy/examples/groovy_TOV_BSSN.py) - `project_name`, `IDType`, `rho_baryon_central`, `grhayl_setup_str`, `evolving_temperature`, `fp_type`, `register_all_grhd_gridfunctions`, `register_CFunction_grhd_rhs_eval`, `post_initial`, `post_RHS_string`, `diagnostics_nearest`, `additional_includes`, `ghl_prefix`
+- [hybrid_EoS_TOV_initial_data.py](../../nrpy/infrastructures/BHaH/GRoovy/hybrid_EoS_TOV_initial_data.py) - `register_CFunction_hybrid_EoS_TOV_initial_data`
 - [manga_bhah_lib.py](../../nrpy/examples/manga_bhah_lib.py) - `project_name`, `set_of_CoordSystems`, `IDtype`; `register_CFunctions_bhah_lib`, `create_lib=True`
 - [.github/workflows/main.yml](../../.github/workflows/main.yml) - `codegen-ubuntu`, `codegen-mac`
 - [README.md](../../README.md) - `Prerequisites by Workflow`

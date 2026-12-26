@@ -14,20 +14,6 @@ static inline bool c2p_complete_state(const ghl_conservative_quantities *c) {
   return c2p_common_inputs(c) && isfinite(c->tau) && (!c2p_entropy || isfinite(c->entropy));
 }
 
-static inline bool c2p_eligible(const ghl_con2prim_id_t method, const ghl_conservative_quantities *c, const bool fixed_T) {
-  const bool palenzuela_entropy = method == ghl_con2prim_id_Palenzuela1D_entropy;
-  if (fixed_T)
-    return method == ghl_con2prim_id_Palenzuela1D || palenzuela_entropy;
-  const bool noble_entropy = method == ghl_con2prim_id_Noble1D_entropy || method == ghl_con2prim_id_Noble1D_entropy2;
-  const bool newman_entropy = method == ghl_con2prim_id_Newman1D_entropy;
-  if (palenzuela_entropy || noble_entropy || newman_entropy) {
-    if (!c2p_entropy || !isfinite(c->entropy) || (c2p_table && !isfinite(c->entropy / c->rho)))
-      return false;
-  }
-  // Newman entropy uses both tau and entropy. Font uses neither.
-  return palenzuela_entropy || noble_entropy || method == ghl_con2prim_id_Font1D || isfinite(c->tau);
-} // END FUNCTION: c2p_eligible
-
 static inline bool c2p_valid_primitives(const ghl_primitive_quantities *p) {
   return isfinite(p->rho) && p->rho > 0 && c2p_finite_vector(p->vU) && isfinite(p->press) && isfinite(p->eps) && isfinite(p->u0) && p->u0 > 0 &&
          (!c2p_entropy || isfinite(p->entropy)) && (!c2p_table || (isfinite(p->Y_e) && isfinite(p->temperature) && p->temperature > 0));
@@ -260,8 +246,20 @@ void conservatives_to_primitives_routine__rfm__Spherical(const commondata_struct
           const bool try_nn = c2p_table && !c2p_rank && !fixed_T && isfinite(undens.tau) && eos->enable_neural_net_c2p;
           for (int m = font_retry ? 4 : 0; m < (font_retry ? 5 : nmethods); ++m) {
             const ghl_con2prim_id_t method = font_retry ? ghl_con2prim_id_Font1D : methods[m];
-            if (!c2p_eligible(method, &undens, fixed_T))
-              continue;
+            const bool palenzuela_entropy = method == ghl_con2prim_id_Palenzuela1D_entropy;
+            if (fixed_T) {
+              // Both Palenzuela variants use the prescribed temperature directly.
+              if (method != ghl_con2prim_id_Palenzuela1D && !palenzuela_entropy)
+                continue;
+            } else {
+              const bool entropy_only = palenzuela_entropy || method == ghl_con2prim_id_Noble1D_entropy || method == ghl_con2prim_id_Noble1D_entropy2;
+              // Newman entropy uses both tau and entropy. Font uses neither.
+              if ((entropy_only || method == ghl_con2prim_id_Newman1D_entropy) &&
+                  (!c2p_entropy || !isfinite(undens.entropy) || (c2p_table && !isfinite(undens.entropy / undens.rho))))
+                continue;
+              if (!entropy_only && method != ghl_con2prim_id_Font1D && !isfinite(undens.tau))
+                continue;
+            } // END ELSE: check method-specific conservative inputs
             for (int use_nn = 0; use_nn <= (int)try_nn; ++use_nn) {
               ghl_primitive_quantities candidate = guess;
               if (use_nn) {

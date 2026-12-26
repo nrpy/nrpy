@@ -242,7 +242,7 @@ def register_CFunction_calculate_HLL_flux_dirn_i(
     invalid_flux = " || ".join(f"!isfinite({output})" for output in vars_grid_access)
 
     # Step 6: Wrap the pointwise HLL solve in the BH@H loop.
-    body = f"""
+    body = rf"""
    #pragma omp parallel for
    LOOP_REGION(NGHOSTS, (Nxx_plus_2NGHOSTS0-NGHOSTS) + ({flux_dirn} == 0),
                NGHOSTS, (Nxx_plus_2NGHOSTS1-NGHOSTS) + ({flux_dirn} == 1),
@@ -260,7 +260,7 @@ def register_CFunction_calculate_HLL_flux_dirn_i(
    )}
    }} // END BLOCK: HLL fluxes
    if ({invalid_flux})
-     ghl_error("Nonfinite HLL flux at (%d,%d,%d), direction {flux_dirn}\\n", i0,i1,i2);
+     ghl_error("Nonfinite HLL flux at (%d,%d,%d), direction {flux_dirn}\n", i0,i1,i2);
    }} // END LOOP: HLL fluxes over cell faces
    """
 
