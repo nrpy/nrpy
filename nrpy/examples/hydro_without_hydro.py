@@ -32,14 +32,15 @@ parser.add_argument(
 )
 parser.add_argument(
     "--floating_point_precision",
-    type=str,
-    help="Floating point precision (e.g. float, double).",
+    type=str.lower,
+    choices=["double"],
+    help="TOVola requires double precision for GSL integration.",
     default="double",
 )
 args = parser.parse_args()
 
 # Code-generation-time parameters:
-fp_type = args.floating_point_precision.lower()
+fp_type = args.floating_point_precision
 # Default to openmp; override with cuda if --cuda is set
 parallelization = "cuda" if args.cuda else "openmp"
 if parallelization not in ["openmp", "cuda"]:

@@ -6,7 +6,6 @@ Author: Terrence Pierre Jacques
 """
 
 from inspect import currentframe as cfr
-from pathlib import Path
 from types import FrameType as FT
 from typing import Union, cast
 
@@ -19,6 +18,7 @@ import nrpy.helpers.parallel_codegen as pcg
 import nrpy.indexedexp as ixp
 import nrpy.infrastructures.BHaH.simple_loop as lp
 from nrpy.equations.grhd.GRHD_equations import GRHD_Equations
+from nrpy.infrastructures.BHaH.GRoovy import fluid
 
 
 def register_CFunction_calculate_all_source_terms(
@@ -33,7 +33,7 @@ def register_CFunction_calculate_all_source_terms(
     """
     Register C function to compute the source-term contributions to the GRHD right-hand sides.
 
-    This routine adds the geometric source and connection terms for the
+    This routine initializes the interior RHS with the geometric source and connection terms for the
     conserved GRHD variables. Optional electron-fraction and entropy channels
     are included when those variables are evolved.
 
@@ -49,16 +49,15 @@ def register_CFunction_calculate_all_source_terms(
     :return: None if in registration phase, else the updated NRPy environment.
     """
     # Step 1: Register the function with NRPy's parallel codegen infrastructure.
+    fluid.check_config(CoordSystem, simd=enable_intrinsics)
     if pcg.pcg_registration_phase():
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None
 
     # Step 2: Set up C function headers, signature, and parameters.
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
-    if enable_intrinsics:
-        includes += [str(Path("simd") / "simd_intrinsics.h")]
     desc = (
-        "Add source and connection terms to rho_star, tau_tilde, "
+        "Initialize interior RHSs with source and connection terms for rho_star, tau_tilde, "
         "rescaledStildeD, and optional composition variables"
     )
     cfunc_type = "void"
@@ -78,37 +77,13 @@ def register_CFunction_calculate_all_source_terms(
         )
 
     # Step 3: Initialize the primitive state needed to compute h and c_s^2.
-    entropy_arg = "auxevol_gfs[IDX4(SGF, i0, i1, i2)]" if evolving_entropy else "NAN"
-    ye_arg = "auxevol_gfs[IDX4(YEGF, i0, i1, i2)]" if evolving_temperature else "NAN"
-    temperature_arg = (
-        "auxevol_gfs[IDX4(TEMPERATUREGF, i0, i1, i2)]"
-        if evolving_temperature
-        else "NAN"
-    )
-    pre_body = f"""
-ghl_primitive_quantities prims;
-ghl_initialize_primitives(
-    auxevol_gfs[IDX4(RHOBGF, i0, i1, i2)],
-    auxevol_gfs[IDX4(PGF, i0, i1, i2)],
-    NAN,
-    NAN,
-    NAN,
-    NAN,
-    NAN,
-    NAN,
-    NAN,
-    {entropy_arg},
-    {ye_arg},
-    {temperature_arg},
-    &prims);
-
-double h, cs2;
-ghl_compute_h_and_cs2(eos, &prims, &h, &cs2);
-"""
+    pre_body = fluid.cell_thermodynamics(evolving_temperature, evolving_entropy)
 
     # Step 4: Build the symbolic source terms.
     grhd_eqs = GRHD_Equations(
-        CoordSystem=CoordSystem, enable_rfm_precompute=enable_rfm_precompute
+        evolving_temperature=evolving_temperature,
+        CoordSystem=CoordSystem,
+        enable_rfm_precompute=enable_rfm_precompute,
     )
     grhd_eqs.construct_all_equations()
 

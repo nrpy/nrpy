@@ -39,5 +39,11 @@ void cfl_limited_timestep(commondata_struct *restrict commondata, params_struct 
   REAL ds_min = 1e38;
   compute_ds_min_host(params, xx[0], xx[1], xx[2], &ds_min);
 
-  commondata->dt = NRPYMIN(commondata->dt, ds_min * commondata->CFL_FACTOR);
+  const REAL step = ds_min * commondata->CFL_FACTOR;
+  if (!isfinite(commondata->CFL_FACTOR) || commondata->CFL_FACTOR <= 0 || !isfinite(step) || step <= 0) {
+    fprintf(stderr, "Invalid CFL factor %g or grid spacing %g\n", (double)commondata->CFL_FACTOR, (double)ds_min);
+    exit(EXIT_FAILURE);
+  }
+  commondata->dt = NRPYMIN(commondata->dt, step);
+
 } // END FUNCTION: cfl_limited_timestep

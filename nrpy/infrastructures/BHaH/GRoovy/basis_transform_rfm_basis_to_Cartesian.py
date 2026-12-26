@@ -19,6 +19,7 @@ import nrpy.indexedexp as ixp
 import nrpy.reference_metric as refmetric
 from nrpy.equations.general_relativity.BSSN_quantities import BSSN_quantities
 from nrpy.equations.general_relativity.BSSN_to_ADM import BSSN_to_ADM
+from nrpy.infrastructures.BHaH.GRoovy import fluid
 
 
 def register_CFunction_basis_transform_rfm_basis_to_Cartesian(
@@ -42,14 +43,16 @@ def register_CFunction_basis_transform_rfm_basis_to_Cartesian(
     :return: None if in registration phase, else the updated NRPy environment.
     """
     # Step 1: Register the function with NRPy's parallel codegen infrastructure
+    fluid.check_config(CoordSystem)
     if pcg.pcg_registration_phase():
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None
 
     # Step 2: Set up C function headers, signature, and parameters
+    fluid.require_conservatives(evolving_temperature, evolving_entropy)
+    fluid.require_primitives(evolving_temperature, evolving_entropy)
+    fluid.metric_array()
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
-    # if enable_intrinsics:
-    #     includes += [str(Path("simd") / "simd_intrinsics.h")]
     cfunc_type = "void"
     desc = (
         """
@@ -134,9 +137,9 @@ def register_CFunction_basis_transform_rfm_basis_to_Cartesian(
     # Step 7: Prepare Code Generation
     # Read local coordinates to evaluate metric terms
     read_rfm_xx_arrays = r"""
-    const REAL xx0 = xx[0][i0];
-    const REAL xx1 = xx[1][i1];
-    const REAL xx2 = xx[2][i2];
+    MAYBE_UNUSED const REAL xx0 = xx[0][i0];
+    MAYBE_UNUSED const REAL xx1 = xx[1][i1];
+    MAYBE_UNUSED const REAL xx2 = xx[2][i2];
     """
 
     pre_body = read_rfm_xx_arrays
@@ -209,7 +212,7 @@ def register_CFunction_basis_transform_rfm_basis_to_Cartesian(
 
     # Step 8: Generate C Code for Assignments
     expr_body = ccg.c_codegen(
-        rhs,
+        [sp.factor_terms(sp.cancel(expr)) for expr in rhs],
         lhs,
         enable_simd=False,
         enable_fd_codegen=True,

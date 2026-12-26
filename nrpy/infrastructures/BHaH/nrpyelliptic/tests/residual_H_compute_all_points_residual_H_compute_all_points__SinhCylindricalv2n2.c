@@ -39,10 +39,10 @@ void residual_H_compute_all_points__rfm__SinhCylindricalv2n2(const commondata_st
 
     for (int i1 = NGHOSTS; i1 < Nxx_plus_2NGHOSTS1 - NGHOSTS; i1++) {
       for (int i0 = NGHOSTS; i0 < Nxx_plus_2NGHOSTS0 - NGHOSTS; i0 += SIMD_WIDTH) {
-        MAYBE_UNUSED const REAL_SIMD_ARRAY f0_of_xx0 = ReadSIMD(&rfmstruct->f0_of_xx0[i0]);
-        MAYBE_UNUSED const REAL_SIMD_ARRAY f0_of_xx0__D0 = ReadSIMD(&rfmstruct->f0_of_xx0__D0[i0]);
-        MAYBE_UNUSED const REAL_SIMD_ARRAY f0_of_xx0__DD00 = ReadSIMD(&rfmstruct->f0_of_xx0__DD00[i0]);
-        MAYBE_UNUSED const REAL_SIMD_ARRAY f0_of_xx0__DDD000 = ReadSIMD(&rfmstruct->f0_of_xx0__DDD000[i0]);
+        MAYBE_UNUSED const REAL_SIMD_ARRAY f0_of_xx0 = ReadSIMD_rfm(&rfmstruct->f0_of_xx0[i0], Nxx_plus_2NGHOSTS0 - i0);
+        MAYBE_UNUSED const REAL_SIMD_ARRAY f0_of_xx0__D0 = ReadSIMD_rfm(&rfmstruct->f0_of_xx0__D0[i0], Nxx_plus_2NGHOSTS0 - i0);
+        MAYBE_UNUSED const REAL_SIMD_ARRAY f0_of_xx0__DD00 = ReadSIMD_rfm(&rfmstruct->f0_of_xx0__DD00[i0], Nxx_plus_2NGHOSTS0 - i0);
+        MAYBE_UNUSED const REAL_SIMD_ARRAY f0_of_xx0__DDD000 = ReadSIMD_rfm(&rfmstruct->f0_of_xx0__DDD000[i0], Nxx_plus_2NGHOSTS0 - i0);
 
         static const double dblFDPart1_NegativeOne_ = -1.0;
         MAYBE_UNUSED const REAL_SIMD_ARRAY FDPart1_NegativeOne_ = ConstSIMD(dblFDPart1_NegativeOne_);

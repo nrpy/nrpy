@@ -6,7 +6,6 @@ Author: Terrence Pierre Jacques
 """
 
 from inspect import currentframe as cfr
-from pathlib import Path
 from types import FrameType as FT
 from typing import List, Union, cast
 
@@ -19,6 +18,7 @@ import nrpy.indexedexp as ixp
 import nrpy.infrastructures.BHaH.simple_loop as lp
 import nrpy.reference_metric as refmetric
 from nrpy.equations.grhd.GRHD_equations import GRHD_Equations
+from nrpy.infrastructures.BHaH.GRoovy import fluid
 
 
 def register_CFunction_calculate_flux_divergences(
@@ -45,14 +45,13 @@ def register_CFunction_calculate_flux_divergences(
     :return: None if in registration phase, else the updated NRPy environment.
     """
     # Step 1: Register the function with NRPy's parallel codegen infrastructure.
+    fluid.check_config(CoordSystem, simd=enable_intrinsics)
     if pcg.pcg_registration_phase():
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None
 
     # Step 2: Set up C function headers, signature, and parameters.
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
-    if enable_intrinsics:
-        includes += [str(Path("simd") / "simd_intrinsics.h")]
     desc = (
         "Compute flux divergences for rho_star, tau_tilde, rescaledStildeD, "
         "and optional composition variables."
@@ -87,11 +86,15 @@ def register_CFunction_calculate_flux_divergences(
     for i in range(3):
         for j in range(3):
             for k in range(3):
-                ReUDdD[i][j][k] = sp.diff(ReUD[i][j], rfm.xx[k])
+                ReUDdD[i][j][k] = (
+                    rfm.ReUdD[i][k] * rfm.ReU[j] - rfm.ReU[i] * rfm.ReUdD[j][k]
+                ) / rfm.ReU[j] ** 2
 
     # Step 4: Build the symbolic rescaled fluxes needed for the divergence.
     grhd_eqs = GRHD_Equations(
-        CoordSystem=CoordSystem, enable_rfm_precompute=enable_rfm_precompute
+        evolving_temperature=evolving_temperature,
+        CoordSystem=CoordSystem,
+        enable_rfm_precompute=enable_rfm_precompute,
     )
     grhd_eqs.compute_T4UU()
     grhd_eqs.compute_T4UD()
@@ -145,6 +148,8 @@ def register_CFunction_calculate_flux_divergences(
             c_codegen_rhs.append(grhd_eqs.rescaled_S_star_fluxU[i])
 
     pre_loop = r"""
+    if (flux_dirn < 0 || flux_dirn > 2)
+      ghl_error("Invalid GRHD flux direction %d\n", flux_dirn);
     const REAL invdxi[3] = {invdxx0, invdxx1, invdxx2};
     const REAL invdx = invdxi[flux_dirn];
 
@@ -154,14 +159,6 @@ def register_CFunction_calculate_flux_divergences(
 """
 
     # Step 5: Build the pointwise C code that evaluates the symbolic fluxes.
-    entropy_arg = "auxevol_gfs[IDX4(SGF, i0, i1, i2)]" if evolving_entropy else "NAN"
-    ye_arg = "auxevol_gfs[IDX4(YEGF, i0, i1, i2)]" if evolving_temperature else "NAN"
-    temperature_arg = (
-        "auxevol_gfs[IDX4(TEMPERATUREGF, i0, i1, i2)]"
-        if evolving_temperature
-        else "NAN"
-    )
-
     pre_body = r"""
     const int index = IDX3(i0, i1, i2);
     const int indexp1 = IDX3(i0 + xdir, i1 + ydir, i2 + zdir);
@@ -186,26 +183,7 @@ def register_CFunction_calculate_flux_divergences(
     REAL rescaledS_starfluxU[3];
 """
 
-    pre_body += f"""
-    ghl_primitive_quantities prims;
-    ghl_initialize_primitives(
-        auxevol_gfs[IDX4(RHOBGF, i0, i1, i2)],
-        auxevol_gfs[IDX4(PGF, i0, i1, i2)],
-        NAN,
-        NAN,
-        NAN,
-        NAN,
-        NAN,
-        NAN,
-        NAN,
-        {entropy_arg},
-        {ye_arg},
-        {temperature_arg},
-        &prims);
-
-    double h, cs2;
-    ghl_compute_h_and_cs2(eos, &prims, &h, &cs2);
-"""
+    pre_body += fluid.cell_thermodynamics(evolving_temperature, evolving_entropy)
 
     generated_flux_code = ccg.c_codegen(
         c_codegen_rhs,

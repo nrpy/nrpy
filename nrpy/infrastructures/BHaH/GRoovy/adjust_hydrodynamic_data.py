@@ -12,6 +12,7 @@ from typing import Union, cast
 import nrpy.c_function as cfc
 import nrpy.helpers.parallel_codegen as pcg
 import nrpy.infrastructures.BHaH.simple_loop as lp
+from nrpy.infrastructures.BHaH.GRoovy import fluid
 
 
 def register_CFunction_adjust_hydrodynamic_data(
@@ -23,13 +24,15 @@ def register_CFunction_adjust_hydrodynamic_data(
 
     This routine is intended for use after the spacetime data have been
     defined, so that the GRHayL primitive variables and stored `u^0` remain
-    consistent with the updated metric.
+    consistent with the updated metric. Initialize both gridfunction arrays
+    before calling. The routine rebuilds conservatives after limiting.
 
     :param CoordSystem: The coordinate system.
     :param OMP_collapse: Level of OpenMP loop collapsing.
     :return: None if in registration phase, else the updated NRPy environment.
     """
     # Step 1: Register the function with NRPy's parallel codegen infrastructure.
+    fluid.check_config(CoordSystem)
     if pcg.pcg_registration_phase():
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None
@@ -49,20 +52,35 @@ def register_CFunction_adjust_hydrodynamic_data(
 
     # Step 3: Define the pointwise hydrodynamic adjustment.
     loop_body = r"""
-      ghl_primitive_quantities prims;
-      ghl_metric_quantities metric;
-      ghl_conservative_quantities cons;
+      ghl_primitive_quantities prims = {0};
+      ghl_metric_quantities metric = {0};
+      ghl_conservative_quantities cons = {0};
 
       // Rebuild GRHayL structs from the current gridfunction data.
       basis_transform_rfm_basis_to_Cartesian(
           commondata, params, &prims, &cons, &metric, i0, i1, i2, xx,
           auxevol_gfs, evol_gfs);
 
-      bool speed_limited;
-      ghl_enforce_primitive_limits_and_compute_u0(
+      if (!isfinite(prims.rho) || prims.rho <= 0 ||
+          (commondata->eos.eos_type == ghl_eos_tabulated ?
+            (!isfinite(prims.Y_e) || !isfinite(prims.temperature)) : !isfinite(prims.press)))
+        ghl_error("Invalid primitive input at (%d,%d,%d)\n", i0,i1,i2);
+      bool speed_limited = false;
+      if (ghl_enforce_primitive_limits_and_compute_u0(
           &commondata->ghl_params, &commondata->eos, &metric, &prims,
-          &speed_limited);
+          &speed_limited) || !(prims.u0 > 0) || !isfinite(prims.u0)
+          || !(prims.rho > 0) || !isfinite(prims.rho) || !isfinite(prims.eps)
+          || !isfinite(prims.press) || (commondata->ghl_params.evolve_entropy && !isfinite(prims.entropy)))
+        ghl_error("Primitive limiting failed at (%d,%d,%d)\n", i0,i1,i2);
+      ghl_ADM_aux_quantities metric_aux;
+      ghl_compute_ADM_auxiliaries(&metric, &metric_aux);
+      ghl_compute_conservs(&metric, &metric_aux, &prims, &cons);
 
+      if (!isfinite(cons.rho) || !(cons.rho > 0) || !isfinite(cons.tau) ||
+          !isfinite(cons.SD[0]) || !isfinite(cons.SD[1]) || !isfinite(cons.SD[2]) ||
+          (commondata->eos.eos_type == ghl_eos_tabulated && !isfinite(cons.Y_e)) ||
+          (commondata->ghl_params.evolve_entropy && !isfinite(cons.entropy)))
+        ghl_error("Invalid conservative state at (%d,%d,%d)\n", i0,i1,i2);
       // Store the limited variables back in the native gridfunction basis.
       basis_transform_Cartesian_to_rfm_basis(
           commondata, params, &prims, &cons, i0, i1, i2, xx,

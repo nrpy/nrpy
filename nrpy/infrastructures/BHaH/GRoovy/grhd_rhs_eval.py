@@ -11,6 +11,7 @@ from typing import Union, cast
 
 import nrpy.c_function as cfc
 import nrpy.helpers.parallel_codegen as pcg
+from nrpy.infrastructures.BHaH.GRoovy import fluid
 
 
 def register_CFunction_grhd_rhs_eval(
@@ -36,6 +37,7 @@ def register_CFunction_grhd_rhs_eval(
     :return: None if in registration phase, else the updated NRPy environment.
     """
     # Step 1: Register the function with NRPy's parallel codegen infrastructure
+    fluid.check_config(CoordSystem)
     if pcg.pcg_registration_phase():
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None
@@ -93,15 +95,6 @@ REAL *restrict rhs_gfs"""
                                          auxevol_gfs);
 
 
-    //Reconstruct primitive variables (rho, P, etc.,) to cell faces.
-    //          This will be mc, PPM or WenoZ.
-    reconstruction_loop(commondata,
-                        params,
-                        ghl_params,
-                        flux_dir,
-                        eos,
-                        auxevol_gfs);
-
 """
     if evolving_entropy:
         body += r"""
@@ -115,38 +108,9 @@ REAL *restrict rhs_gfs"""
 """
     body += r"""
 
-    //Compute u^0 (time component of 4-velocity) at cell faces
-    //          We need this for the Riemann solver. We calculate it for both
-    //          Right (R) and Left (L) states at the interface.
-    #pragma omp parallel for
-    LOOP_REGION(NGHOSTS, (Nxx_plus_2NGHOSTS0-NGHOSTS) + (flux_dir == 0),
-                NGHOSTS, (Nxx_plus_2NGHOSTS1-NGHOSTS) + (flux_dir == 1),
-                NGHOSTS, (Nxx_plus_2NGHOSTS2-NGHOSTS) + (flux_dir == 2)){
-
-      const int index = IDX3(i0, i1, i2);
-
-      // Compute u^0 for the Right state
-      compute_up_index_velocity_time_component_pointwise(commondata, params, ghl_params,
-      auxevol_gfs[IDX4pt(ALPHA_FACEGF, index)], auxevol_gfs[IDX4pt(VET_FACEU0GF, index)],
-      auxevol_gfs[IDX4pt(VET_FACEU1GF, index)], auxevol_gfs[IDX4pt(VET_FACEU2GF, index)],
-      auxevol_gfs[IDX4pt(H_FACEDD00GF, index)], auxevol_gfs[IDX4pt(H_FACEDD01GF, index)],
-      auxevol_gfs[IDX4pt(H_FACEDD02GF, index)],
-      auxevol_gfs[IDX4pt(H_FACEDD11GF, index)], auxevol_gfs[IDX4pt(H_FACEDD12GF, index)],
-      auxevol_gfs[IDX4pt(H_FACEDD22GF, index)], auxevol_gfs[IDX4pt(CF_FACEGF, index)],
-      &auxevol_gfs[IDX4pt(RESCALEDVRU0GF, index)], &auxevol_gfs[IDX4pt(RESCALEDVRU1GF, index)],
-      &auxevol_gfs[IDX4pt(RESCALEDVRU2GF, index)], &auxevol_gfs[IDX4pt(U4RUTGF, index)]);
-
-      // Compute u^0 for the Left state
-      compute_up_index_velocity_time_component_pointwise(commondata, params, ghl_params,
-      auxevol_gfs[IDX4pt(ALPHA_FACEGF, index)], auxevol_gfs[IDX4pt(VET_FACEU0GF, index)],
-      auxevol_gfs[IDX4pt(VET_FACEU1GF, index)], auxevol_gfs[IDX4pt(VET_FACEU2GF, index)],
-      auxevol_gfs[IDX4pt(H_FACEDD00GF, index)], auxevol_gfs[IDX4pt(H_FACEDD01GF, index)],
-      auxevol_gfs[IDX4pt(H_FACEDD02GF, index)],
-      auxevol_gfs[IDX4pt(H_FACEDD11GF, index)], auxevol_gfs[IDX4pt(H_FACEDD12GF, index)],
-      auxevol_gfs[IDX4pt(H_FACEDD22GF, index)], auxevol_gfs[IDX4pt(CF_FACEGF, index)],
-      &auxevol_gfs[IDX4pt(RESCALEDVLU0GF, index)], &auxevol_gfs[IDX4pt(RESCALEDVLU1GF, index)],
-      &auxevol_gfs[IDX4pt(RESCALEDVLU2GF, index)], &auxevol_gfs[IDX4pt(U4LUTGF, index)]);
-    }
+    // Reconstruct WENO-Z or MC states. Limit each complete state, including
+    // any reconstructed entropy, and compute u^0 with the face metric.
+    reconstruction_loop(commondata, params, ghl_params, flux_dir, eos, auxevol_gfs);
 
     //Calculate HLL Fluxes at interfaces
     calculate_HLL_fluxes(commondata, params, eos, auxevol_gfs);

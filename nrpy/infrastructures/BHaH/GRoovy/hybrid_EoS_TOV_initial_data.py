@@ -17,6 +17,7 @@ import nrpy.grid as gri  # NRPy+: Functionality for handling numerical grids
 import nrpy.helpers.parallel_codegen as pcg
 import nrpy.indexedexp as ixp
 import nrpy.infrastructures.BHaH.simple_loop as lp
+from nrpy.infrastructures.BHaH.GRoovy import fluid
 
 
 def register_CFunction_hybrid_EoS_TOV_initial_data(
@@ -26,7 +27,11 @@ def register_CFunction_hybrid_EoS_TOV_initial_data(
     enable_GoldenKernels: bool = False,
 ) -> Union[None, pcg.NRPyEnv_type]:
     """
-    Register function to initialize grid functions with TOV initial data.
+    Initialize hybrid TOV data on an evolving BSSN grid with a precomputed reference metric.
+
+    The driver must register the spherical ADM converter, curvilinear boundary routines, BSSN
+    algebraic projection and both primitive/conservative basis transforms.
+    The caller must form conservatives after initialization.
 
     :param grhayl_setup_str: GRHayL EOS and parameter setup code.
     :param CoordSystem: The coordinate system.
@@ -35,6 +40,7 @@ def register_CFunction_hybrid_EoS_TOV_initial_data(
 
     :return: None if in registration phase, else the updated NRPy environment.
     """
+    fluid.check_config(CoordSystem)
     if pcg.pcg_registration_phase():
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None
@@ -70,12 +76,20 @@ for (int grid = 0; grid < commondata->NUMGRIDS; grid++) {
   REAL *restrict xx[3];
   for (int ww = 0; ww < 3; ww++)
     xx[ww] = griddata[grid].xx[ww];
-  REAL *restrict in_gfs = griddata[grid].gridfuncs.y_n_gfs;
-  REAL *restrict auxevol_gfs = griddata[grid].gridfuncs.auxevol_gfs;
+  REAL *in_gfs = griddata[grid].gridfuncs.y_n_gfs;
+  REAL *auxevol_gfs = griddata[grid].gridfuncs.auxevol_gfs;
 
+  // The ADM converter applies inner parity to all evolved fields. Initialize the
+  // conservative slots before that copy and the combined basis transforms.
+  const size_t num_points = (size_t)Nxx_plus_2NGHOSTS0 * Nxx_plus_2NGHOSTS1 * Nxx_plus_2NGHOSTS2;
+  memset(in_gfs, 0, sizeof(REAL) * NUM_EVOL_GFS * num_points);
   initial_data_reader__convert_ADM_Spherical_to_BSSN(
       commondata, params, (const REAL *restrict *)xx, bcstruct,
       &griddata[grid].gridfuncs, &ID_persist, TOVola_interp);
+
+  // Complete metric ghosts and enforce both BSSN constraints before computing u^0.
+  apply_bcs_outerextrap_and_inner(commondata, params, bcstruct, in_gfs);
+  enforce_detgbar_equals_detghat_trAzero(params, griddata[grid].rfmstruct, in_gfs, auxevol_gfs);
 """
 
     loop_body = r"""  // Interpolate through TOVola's public pointwise interface.
@@ -87,13 +101,17 @@ for (int grid = 0; grid < commondata->NUMGRIDS; grid++) {
   TOVola_interp(commondata, params, xCart, &ID_persist, &initial_data);
 
   // For a static perfect fluid, T^{rr} gamma_{rr} = P. Recover rho_b from the hybrid EOS.
-  // In the TOVola_interp function call we set: 
-  // initial_data->gammaSphorCartDD00 = exp4phi_val;
-  // initial_data->T4SphorCartUU11 = P_val / exp4phi_val;
-  // Thus, we can get P_val using:
   const REAL P_val = initial_data.T4SphorCartUU11 * initial_data.gammaSphorCartDD00;
+  if (!isfinite(P_val)) {
+    fprintf(stderr, "Invalid TOV pressure at (%d, %d, %d).\n", i0, i1, i2);
+    exit(EXIT_FAILURE);
+  }
   const REAL rho_baryon_val =
       ghl_hybrid_compute_rho_cold_from_P_cold(&commondata->eos, NRPYMAX(P_val, 0.0));
+  if (!(rho_baryon_val > 0.0) || !isfinite(rho_baryon_val)) {
+    fprintf(stderr, "Invalid TOV baryon density at (%d, %d, %d).\n", i0, i1, i2);
+    exit(EXIT_FAILURE);
+  }
 
 """
 
@@ -119,28 +137,24 @@ for (int grid = 0; grid < commondata->NUMGRIDS; grid++) {
 
     apply_grhayl_limits_str = r"""
 
-	ghl_primitive_quantities prims = {0};
-	ghl_metric_quantities metric = {0};
-	ghl_conservative_quantities cons = {0};
+  ghl_primitive_quantities prims = {0};
+  ghl_metric_quantities metric = {0};
+  ghl_conservative_quantities cons = {0};
+  basis_transform_rfm_basis_to_Cartesian(commondata, params, &prims, &cons, &metric,
+                                         i0, i1, i2, xx, auxevol_gfs, in_gfs);
 
-	basis_transform_rfm_basis_to_Cartesian(
-        commondata, params, &prims, &cons, &metric,
-        i0, i1, i2, xx, auxevol_gfs, in_gfs);
+  bool speed_limited = false;
+  const ghl_error_codes_t error = ghl_enforce_primitive_limits_and_compute_u0(
+      &commondata->ghl_params, &commondata->eos, &metric, &prims, &speed_limited);
+  if (error != ghl_success || !(prims.u0 > 0.0) || !isfinite(prims.u0) ||
+      !isfinite(prims.press) || !isfinite(prims.eps)) {
+    fprintf(stderr, "GRHayL primitive limiting failed in TOV initial data at (%d, %d, %d).\n", i0, i1, i2);
+    exit(EXIT_FAILURE);
+  }
 
-	bool speed_limited = false;
-	ghl_error_codes_t error = ghl_enforce_primitive_limits_and_compute_u0(
-			&commondata->ghl_params, &commondata->eos, &metric, &prims, &speed_limited);
-	if (error != ghl_success) {
-	fprintf(stderr,
-            "GRHayL primitive limiting failed in TOV initial data at (%d, %d, %d).\n",
-            i0, i1, i2);
-	exit(EXIT_FAILURE);
-	} // END IF: primitive limiting failed for TOV initial data
-
-	basis_transform_Cartesian_to_rfm_basis(commondata, params, &prims, &cons,
-																					i0, i1, i2, xx, auxevol_gfs, in_gfs);
-
-	auxevol_gfs[IDX4(U4UTGF, i0, i1, i2)] = prims.u0;
+  basis_transform_Cartesian_to_rfm_basis(commondata, params, &prims, &cons,
+                                         i0, i1, i2, xx, auxevol_gfs, in_gfs);
+  auxevol_gfs[IDX4(U4UTGF, i0, i1, i2)] = prims.u0;
 """
 
     body += lp.simple_loop(
@@ -161,16 +175,16 @@ for (int grid = 0; grid < commondata->NUMGRIDS; grid++) {
     )
 
     body += r"""
-	} // END LOOP: for grid over all numerical grids
+} // END LOOP over grids
 
-	free(ID_persist.r_Schw_arr);
-	free(ID_persist.rho_energy_arr);
-	free(ID_persist.rho_baryon_arr);
-	free(ID_persist.P_arr);
-	free(ID_persist.M_arr);
-	free(ID_persist.expnu_arr);
-	free(ID_persist.exp4phi_arr);
-	free(ID_persist.r_iso_arr);
+free(ID_persist.r_Schw_arr);
+free(ID_persist.rho_energy_arr);
+free(ID_persist.rho_baryon_arr);
+free(ID_persist.P_arr);
+free(ID_persist.M_arr);
+free(ID_persist.expnu_arr);
+free(ID_persist.exp4phi_arr);
+free(ID_persist.r_iso_arr);
    """
     cfc.register_CFunction(
         include_CodeParameters_h=False,

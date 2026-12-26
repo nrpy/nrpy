@@ -33,13 +33,14 @@ from nrpy.infrastructures.BHaH import inverse_fisheye
 
 
 def register_CFunction_numerical_grid_params_Nxx_dxx_xx(
-    CoordSystem: str, Nxx_dict: Dict[str, List[int]]
+    CoordSystem: str, Nxx_dict: Dict[str, List[int]], enable_CurviBCs: bool = False
 ) -> None:
     """
     Register a C function to set up a cell-centered grid of size grid_physical_size.
        Set params: Nxx, Nxx_plus_2NGHOSTS, dxx, invdxx, and xx.
 
     :param CoordSystem: The coordinate system used for the simulation.
+    :param enable_CurviBCs: Check the outer extrapolation stencil and short boundary indices.
     :param Nxx_dict: A dictionary that maps coordinate systems to lists containing the number of grid points along each direction.
 
     :raises ValueError: If CoordSystem is not in Nxx_dict.
@@ -66,7 +67,7 @@ def register_CFunction_numerical_grid_params_Nxx_dxx_xx(
             f"{CoordSystem} is not in Nxx_dict = {Nxx_dict}. Please add it."
         )
 
-    includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
+    includes = ["BHaH_defines.h", "BHaH_function_prototypes.h", "limits.h"]
     desc = """Initializes a cell-centered grid in the local coordinate system based on physical dimensions (grid_physical_size).
 
 Inputs:
@@ -99,16 +100,51 @@ if( Nx[0]!=-1 && Nx[1]!=-1 && Nx[2]!=-1 ) {
 """
     for dirn in range(3):
         body += f"params->Nxx{dirn} = Nx[{dirn}];\n"
+    rfm = refmetric.reference_metric[CoordSystem]
+    minimum = "1"
+    if enable_CurviBCs:
+        # Quadratic extrapolation needs three interior cells at outer faces.
+        # Wedges have Cartesian boundary topology. The ring also has outer
+        # theta faces and needs enough cells to keep theta ghosts off the poles.
+        if CoordSystem == "RingHoleySinhSpherical":
+            minimum = (
+                "(axis == 0 ? 3 : axis == 1 ? (2*NGHOSTS > 3 ? 2*NGHOSTS : 3) : 1)"
+            )
+        elif rfm.EigenCoord == "Cartesian":
+            minimum = "3"
+        elif rfm.EigenCoord == "Cylindrical":
+            minimum = "(axis == 1 ? 1 : 3)"
+        else:
+            minimum = "(axis == 0 ? 3 : 1)"
     body += f"""}}
 snprintf(params->CoordSystemName, 100, "{CoordSystem}");
 
-// Resize grid by convergence_factor; used for convergence testing.
-if (apply_convergence_factor_and_set_xxminmax_defaults) {{
-  // convergence_factor does not increase resolution across an axis of symmetry (Nxx == 2):
-  if(params->Nxx0 != 2) params->Nxx0 *= commondata->convergence_factor;
-  if(params->Nxx1 != 2) params->Nxx1 *= commondata->convergence_factor;
-  if(params->Nxx2 != 2) params->Nxx2 *= commondata->convergence_factor;
+// Validate scaled lengths before converting them to grid indices.
+int *length[3] = {{&params->Nxx0, &params->Nxx1, &params->Nxx2}};
+int points = 1;
+for (int axis = 0; axis < 3; ++axis) {{
+  const int n = *length[axis];
+  const double scaled = apply_convergence_factor_and_set_xxminmax_defaults && n != 2
+                        ? n * (double)commondata->convergence_factor : n;
+  if (n <= 0 || !isfinite(scaled) || scaled < {minimum} || scaled > {"SHRT_MAX + 1" if enable_CurviBCs else "INT_MAX"} - 2*NGHOSTS) {{
+    fprintf(stderr, "Invalid grid length %g along axis %d\\n", scaled, axis);
+    exit(EXIT_FAILURE);
+  }}
+  *length[axis] = (int)scaled;
+  const int full_length = *length[axis] + 2*NGHOSTS;
+  if (points > INT_MAX / full_length) {{
+    fprintf(stderr, "Grid size exceeds the range of IDX3\\n");
+    exit(EXIT_FAILURE);
+  }}
+  points *= full_length;
 }}
+// IDX4pt uses signed integer offsets within each field group.
+#if defined(NUM_EVOL_GFS) && defined(NUM_AUXEVOL_GFS)
+if (NUM_EVOL_GFS > INT_MAX / points || NUM_AUXEVOL_GFS > INT_MAX / points) {{
+  fprintf(stderr, "Grid size exceeds the range of IDX4pt\\n");
+  exit(EXIT_FAILURE);
+}}
+#endif
 
 // Set the full grid size; including the ghostzones (of width NGHOSTS) on the boundaries.
 params->Nxx_plus_2NGHOSTS0 = params->Nxx0 + 2*NGHOSTS;
@@ -116,7 +152,6 @@ params->Nxx_plus_2NGHOSTS1 = params->Nxx1 + 2*NGHOSTS;
 params->Nxx_plus_2NGHOSTS2 = params->Nxx2 + 2*NGHOSTS;
 
 """
-    rfm = refmetric.reference_metric[CoordSystem]
     # Set grid_physical_size & grid_hole_radius
     body += """{
 #include "set_CodeParameters.h"
@@ -593,9 +628,16 @@ def register_CFunction_cfl_limited_timestep() -> None:
         body += rf"""REAL ds_min = 1e38;
         {ds_min_launch.replace(", ds_min", ", &ds_min")}
     """
-    body += (
-        "commondata->dt = NRPYMIN(commondata->dt, ds_min * commondata->CFL_FACTOR);\n"
-    )
+    body += r"""
+    const REAL step = ds_min * commondata->CFL_FACTOR;
+    if (!isfinite(commondata->CFL_FACTOR) || commondata->CFL_FACTOR <= 0 ||
+        !isfinite(step) || step <= 0) {
+      fprintf(stderr, "Invalid CFL factor %g or grid spacing %g\n",
+              (double)commondata->CFL_FACTOR, (double)ds_min);
+      exit(EXIT_FAILURE);
+    }
+    commondata->dt = NRPYMIN(commondata->dt, step);
+    """
 
     if par.parval_from_str("parallelization") in ["cuda"]:
         body += "BHAH_FREE_DEVICE(ds_min_device);\n"
@@ -866,6 +908,7 @@ def register_CFunctions(
         register_CFunction_numerical_grid_params_Nxx_dxx_xx(
             CoordSystem=CoordSystem,
             Nxx_dict=Nxx_dict,
+            enable_CurviBCs=enable_CurviBCs,
         )
     if enable_set_cfl_timestep:
         if use_inverse_fisheye_cfl_bound:

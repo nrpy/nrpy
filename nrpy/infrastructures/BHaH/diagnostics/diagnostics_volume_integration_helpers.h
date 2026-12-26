@@ -46,7 +46,7 @@ enum {
   DIAGS_INTEGRATION_MAX_INTEGRANDS = 16 // Maximum number of integrands per recipe.
 };
 
-// Special GF index indicating the unit integrand (proper volume element).
+// Special GF index indicating the unit integrand (reference-metric volume element).
 #define diags_integration_UNIT_INTEGRAND_GFINDEX (-1)
 
 // ======================== Rule / Recipe types ========================
@@ -81,7 +81,7 @@ typedef struct {
 
 // Specifies the type of value to extract from integration results.
 typedef enum {
-  DIAGS_EXTRACT_VOLUME,   // Remaining proper volume after rule application
+  DIAGS_EXTRACT_VOLUME,   // Remaining reference-metric volume after rule application
   DIAGS_EXTRACT_INTEGRAL, // Raw integral: integral of f dV or integral of f^2 dV
   DIAGS_EXTRACT_L2,       // L2 norm: sqrt(integral of f^2 dV), requires is_squared=1
   DIAGS_EXTRACT_RMS       // RMS: sqrt(integral of f^2 dV / V), requires is_squared=1
@@ -102,7 +102,7 @@ typedef struct {
 // Results for one recipe execution.
 typedef struct {
   const char *recipe_name;   // Name of the recipe (pointer to user's string)
-  REAL proper_volume;        // Remaining volume after applying all rules
+  REAL proper_volume;        // Remaining reference-metric volume after applying all rules
   int num_integrand_results; // Number of valid integrand results
   diags_integration_integrand_result_t integrand_results[DIAGS_INTEGRATION_MAX_INTEGRANDS];
 } diags_integration_recipe_result_t;
@@ -231,7 +231,7 @@ static inline void diags_integration_write_header(FILE *file_ptr, int recipe_ind
   // ---------------------------------------------------------------------------
   int col = 1;
   fprintf(file_ptr, "#   %3d: time                    (current simulation time; commondata->time)\n", col++);
-  fprintf(file_ptr, "#   %3d: remaining_volume        (proper volume after applying the prefix rules)\n", col++);
+  fprintf(file_ptr, "#   %3d: remaining_volume        (reference-metric volume after applying the prefix rules)\n", col++);
 
   // Prepare compact one-liners (without recipe_idx and rules_applied):
   char compact_columns[8192];
@@ -322,7 +322,7 @@ static inline void diags_integration_write_header(FILE *file_ptr, int recipe_ind
  *
  * @param[in] file_ptr      Open file pointer.
  * @param[in] time          Simulation time (printed with `%.17g`).
- * @param[in] volume        Remaining proper volume after applying the prefix rules.
+ * @param[in] volume        Remaining reference-metric volume after applying the prefix rules.
  * @param[in] specs         Integrand specifications for column labeling and `L2`/`RMS` logic.
  * @param[in] integrals     Per-integrand integrals (`integral of f dV` or `integral of f^2 dV` depending on `is_squared`).
  * @param[in] num_specs     Number of entries in @p specs and @p integrals.
@@ -347,10 +347,10 @@ static inline void diags_integration_write_row(FILE *file_ptr, double time, doub
  * @brief Apply a prefix of spherical rules and integrate requested integrands.
  *
  * @details For each grid and each in-domain cell, this function:
- *  1) Computes the proper volume element dV via sqrt_detgammahat_d3xx_volume_element.
+ *  1) Computes the reference-metric volume element dV via sqrt_detgammahat_d3xx_volume_element.
  *  2) Converts curvilinear coordinates xx to Cartesian xCart for rule tests.
  *  3) Optionally skips points excluded by the rule prefix.
- *  4) Accumulates proper volume and per-integrand integrals (squaring f if requested).
+ *  4) Accumulates reference-metric volume and per-integrand integrals (squaring f if requested).
  *
  * OpenMP parallelizes the outermost 3D loop with array-section reductions.
  *
@@ -361,7 +361,7 @@ static inline void diags_integration_write_row(FILE *file_ptr, double time, doub
  * @param[in]  prefix_rule_count  Number of leading rules from @p rules to apply as an exclusion prefix.
  * @param[in]  integrands         Array of integrand specifications (gf indices and square flags).
  * @param[in]  num_integrands     Number of entries in @p integrands.
- * @param[out] proper_volume_out  Remaining proper volume after applying the rules.
+ * @param[out] proper_volume_out  Remaining reference-metric volume after applying the rules.
  * @param[out] integrals_out      Output array (size >= num_integrands) receiving integral of (f or f^2) dV.
  * @return void
  */
@@ -674,7 +674,7 @@ static inline void diags_integration_print_all_results(const diags_integration_r
   for (int i0 = 0; i0 < results->num_recipe_results; i0++) {
     const diags_integration_recipe_result_t *recipe = &results->recipe_results[i0];
     fprintf(file_ptr, "Recipe[%d]: %s\n", i0, recipe->recipe_name);
-    fprintf(file_ptr, "  Volume: %.15e\n", (double)recipe->proper_volume);
+    fprintf(file_ptr, "  Reference-metric volume: %.15e\n", (double)recipe->proper_volume);
     fprintf(file_ptr, "  Integrands: %d\n", recipe->num_integrand_results);
 
     for (int j0 = 0; j0 < recipe->num_integrand_results; j0++) {

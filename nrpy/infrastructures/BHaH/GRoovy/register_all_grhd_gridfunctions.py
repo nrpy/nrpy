@@ -9,6 +9,7 @@ Author: Terrence Pierre Jacques
 
 import nrpy.grid as gri  # NRPy+: Functionality for handling numerical grids
 from nrpy.equations.general_relativity.BSSN_quantities import BSSN_quantities
+from nrpy.infrastructures.BHaH.GRoovy import fluid
 
 
 def register_all_grhd_gridfunctions(
@@ -30,10 +31,15 @@ def register_all_grhd_gridfunctions(
     # ==========================================================================
     # Spacetime / Metric Gridfunctions
     # ==========================================================================
+    fluid.check_config(CoordSystem)
     if evolving_spacetime:
         # If the metric evolves, we register the full BSSN set (alpha, trK, cf, aDD, etc.)
         # as EVOL gridfunctions via the standard BSSN module.
         _ = BSSN_quantities[CoordSystem]
+        fluid.require_metric("EVOL")
+        fluid.require_fields(
+            ["trK", "aDD00", "aDD01", "aDD02", "aDD11", "aDD12", "aDD22"], "EVOL"
+        )
 
     else:
         # If the spacetime is static (Cowling approximation) or fixed background,
