@@ -133,16 +133,14 @@ optionally records coordinate-table and axisymmetry metadata, then atomically
 writes a read-only combined container. It copies stage-1 point records; it does
 not recompute metrics, Christoffels, transforms, or a true spatial index.
 
-`progress_indicator` registers `start_wallclock_time` and
-`output_progress_every`. Generated C initializes the wall-clock reference at
-`nn_0`, returns early unless progress output is enabled and `nn` is on the
-requested cadence, and computes the ETA only after the iteration and
-wall clock have advanced. It checks the estimate before converting to
-integer seconds and writes the
-default single-line stderr status with iteration, time, percent complete,
-inverse timestep, physical time per hour, and ETA. `diagnostics()` calls it
-after the diagnostics-output conditional, so progress cadence is independent of
-diagnostics cadence.
+By default, `progress_indicator` sets `start_wallclock_time` at `nn_0`. A positive
+`output_progress_every` sets the step interval independently of diagnostics.
+The default stderr line gives iteration, time, percent complete, inverse
+timestep, physical time per hour and ETA. ETA stays zero unless the iteration
+and wall clock advance, the rate is finite and positive, and the estimate
+lies in `(0, INT_MAX]` seconds.
+
+Evidence (descriptive behavior): `progress_indicator.py::register_CFunction_progress_indicator`
 
 ### Binary Checkpointing And Restart Validation
 

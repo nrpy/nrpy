@@ -69,7 +69,7 @@ static bool TOVola_evaluate_densities(const REAL P, TOVola_data_struct *TOVdata)
   TOVdata->rho_baryon = pow(P / TOVdata->commondata->poly_eos_K, 1.0 / Gamma);
   TOVdata->rho_energy = TOVdata->rho_baryon + P / (Gamma - 1.0);
   return TOVdata->rho_baryon > 0.0 && isfinite(TOVdata->rho_energy);
-}
+} // END FUNCTION: TOVola_evaluate_densities
 
 static int TOVola_ODE(REAL r_Schw, const REAL trial[], REAL dydr_Schw[], void *params) {
   TOVola_data_struct *TOVdata = (TOVola_data_struct *)params;
@@ -104,13 +104,13 @@ static int TOVola_ODE(REAL r_Schw, const REAL trial[], REAL dydr_Schw[], void *p
         ],
     )
     prefunc += r"""
-  }
+  } // END BLOCK: evaluate trial TOV derivatives
   for (int k = 0; k < ODE_SOLVER_DIM; ++k)
     if (!isfinite(dydr_Schw[k])) return GSL_EBADFUNC;
   if (trial[TOVOLA_R_ISO] > 0 && fabs(dydr_Schw[TOVOLA_R_ISO]) > 0)
     TOVdata->r_lengthscale = fabs(trial[TOVOLA_R_ISO] / dydr_Schw[TOVOLA_R_ISO]);
   return GSL_SUCCESS;
-}
+} // END FUNCTION: TOVola_ODE
 
 // Grow each radial array without losing its original pointer on failure.
 static bool resize_tovola_data(TOVola_data_struct *TOVdata, const size_t capacity) {
@@ -124,7 +124,7 @@ static bool resize_tovola_data(TOVola_data_struct *TOVdata, const size_t capacit
   }
   TOVdata->numels_alloced_TOV_arr = (int)capacity;
   return true;
-}
+} // END FUNCTION: resize_tovola_data
 
 /* Free TOVola_data_struct structure */
 static void free_tovola_data(TOVola_data_struct *TOVdata) {
@@ -158,9 +158,9 @@ static bool TOVola_normalize(TOVola_data_struct *TOVdata, REAL *restrict exp4phi
     exp4phi[i] = ratio * ratio;
     if (!(exp4phi[i] > 0.0) || !isfinite(exp4phi[i]) ||
         !(TOVdata->nu_arr[i] > 0.0) || !isfinite(TOVdata->nu_arr[i])) return false;
-  }
+  } // END LOOP: for i over radial samples
   return true;
-}
+} // END FUNCTION: TOVola_normalize
 
 /* Extend data to r<0, to ensure we can interpolate to r=0 */
 static void extend_to_negative_r(REAL *restrict arr, const REAL parity, REAL *restrict tmp, const TOVola_data_struct *restrict TOVdata) {
@@ -249,7 +249,7 @@ static void extend_to_negative_r(REAL *restrict arr, const REAL parity, REAL *re
     TOVdata->r_iso_arr[i] = y[TOVOLA_R_ISO];
     TOVdata->numpoints_actually_saved++;
     if (reached_surface) break;
-  }
+  } // END LOOP: for i over TOV steps
 
   if (!reached_surface || TOVdata->numpoints_actually_saved < NEGATIVE_R_INTERP_BUFFER ||
       TOVdata->numpoints_actually_saved + NEGATIVE_R_INTERP_BUFFER < commondata->interpolation_stencil_size) {
@@ -257,7 +257,7 @@ static void extend_to_negative_r(REAL *restrict arr, const REAL parity, REAL *re
                     "(saved %d, last P = %g, ode_max_steps = %d).\n",
             TOVdata->numpoints_actually_saved, y[TOVOLA_PRESSURE], commondata->ode_max_steps);
     goto fail;
-  }
+  } // END IF: missing surface or radial samples
   printf("Finished Integration at position %.6e with Mass %.14e\n", current_position, y[TOVOLA_MASS]);
 
   {
@@ -276,7 +276,7 @@ static void extend_to_negative_r(REAL *restrict arr, const REAL parity, REAL *re
 
     free(tmp);
     TOVdata->numpoints_actually_saved += NEGATIVE_R_INTERP_BUFFER;
-  }
+  } // END BLOCK: reflect TOV data across center
 
   exp4phi = (REAL *)malloc(sizeof(REAL) * TOVdata->numpoints_actually_saved);
   if (!exp4phi || !TOVola_normalize(TOVdata, exp4phi)) {

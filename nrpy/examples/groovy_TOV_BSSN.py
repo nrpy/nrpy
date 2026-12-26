@@ -1,9 +1,9 @@
 """
 Generate a fresh GRoovy project for a polytropic TOV star.
 
-Run python -m nrpy.examples.groovy_TOV_BSSN --grhayl-prefix /path/to/install
-or set GRHAYL_PREFIX to an installed GRHayL prefix. Build with make in the
-printed directory. GSL and gsl-config are required for the TOV solve.
+Run python -m nrpy.examples.groovy_TOV_BSSN in a fresh working directory.
+Build with make GRHAYL_PREFIX=/path/to/install in the printed project directory.
+The build needs GRHayL, GSL and gsl-config.
 This example evolves the spacetime with radiation boundaries and fills
 fluid ghosts by copy and outflow. Each run starts from fresh initial data.
 
@@ -13,9 +13,6 @@ Author: Terrence Pierre Jacques
 
 import argparse
 import os
-import re
-import subprocess
-import sys
 from pathlib import Path
 
 if __name__ == "__main__":
@@ -109,55 +106,7 @@ if __name__ == "__main__":
     par.set_parval_from_str("fp_type", fp_type)
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--grhayl-prefix",
-        default=os.environ.get("GRHAYL_PREFIX"),
-        help="GRHayL installation prefix (defaults to GRHAYL_PREFIX)",
-    )
-    args = parser.parse_args()
-    if not args.grhayl_prefix:
-        parser.error("Provide --grhayl-prefix or set GRHAYL_PREFIX.")
-    ghl_prefix = Path(args.grhayl_prefix).expanduser().resolve()
-    if not re.fullmatch(r"[a-zA-Z0-9_./+-]+", str(ghl_prefix)):
-        parser.error(
-            "The GRHayL prefix must be a simple Makefile path without spaces or shell metacharacters."
-        )
-    ghl_include = ghl_prefix / "include" / "ghl"
-    additional_includes = [
-        "ghl.h",
-        "ghl_reconstruction.h",
-        "ghl_atmosphere.h",
-        "ghl_con2prim.h",
-    ]
-    for header in additional_includes:
-        if not (ghl_include / header).is_file():
-            parser.error(f"Missing GRHayL header {ghl_include / header}")
-    ghl_lib = ghl_prefix / "lib"
-    if sys.platform not in ("linux", "darwin"):
-        parser.error("This example supports Linux and macOS shared libraries.")
-    ghl_library = ghl_lib / (
-        "libghl.dylib" if sys.platform == "darwin" else "libghl.so"
-    )
-    if not ghl_library.is_file():
-        parser.error(f"Missing GRHayL shared library {ghl_library}")
-    if sys.platform == "darwin":
-        # dyld resolves the recorded install name even when the link uses an absolute path.
-        install_names = subprocess.check_output(
-            ["otool", "-D", str(ghl_library)], text=True
-        ).splitlines()
-        for install_name in install_names[1:]:
-            if install_name.endswith(":"):
-                continue
-            dylib = Path(install_name.replace("@rpath/", f"{ghl_lib}/", 1))
-            if (
-                not dylib.is_absolute()
-                or not dylib.is_file()
-                or not dylib.samefile(ghl_library)
-            ):
-                parser.error(
-                    f"GRHayL dylib install name {install_name!r} must resolve to {ghl_library} via @rpath or an absolute path."
-                )
-
+    parser.parse_args()
     project_dir = os.path.join("project", project_name)
     try:
         Path(project_dir).mkdir(parents=True, exist_ok=False)
@@ -299,7 +248,6 @@ if __name__ == "__main__":
     BHaH.GRoovy.calculate_all_source_terms.register_CFunction_calculate_all_source_terms(
         CoordSystem=CoordSystem,
         enable_rfm_precompute=False,
-        enable_intrinsics=False,
         OMP_collapse=OMP_collapse,
         enable_GoldenKernels=True,
         evolving_temperature=evolving_temperature,
@@ -308,7 +256,6 @@ if __name__ == "__main__":
     for flux_dirn in range(3):
         BHaH.GRoovy.calculate_HLL_flux_dirn_i.register_CFunction_calculate_HLL_flux_dirn_i(
             flux_dirn=flux_dirn,
-            enable_intrinsics=False,
             enable_GoldenKernels=True,
             evolving_temperature=evolving_temperature,
         )
@@ -321,11 +268,7 @@ if __name__ == "__main__":
         evolving_temperature=evolving_temperature,
     )
 
-    BHaH.GRoovy.compute_up_index_velocity_time_component_pointwise.register_CFunction_compute_up_index_velocity_time_component_pointwise(
-        CoordSystem=CoordSystem,
-        enable_rfm_precompute=False,
-        enable_GoldenKernels=True,
-    )
+    BHaH.GRoovy.compute_up_index_velocity_time_component_pointwise.register_CFunction_compute_up_index_velocity_time_component_pointwise()
 
     BHaH.GRoovy.reconstruction_loop.register_CFunction_reconstruction_loop_wenoz(
         evolving_temperature=evolving_temperature,
@@ -340,7 +283,6 @@ if __name__ == "__main__":
         evolving_temperature=evolving_temperature,
         CoordSystem=CoordSystem,
         enable_rfm_precompute=False,
-        enable_intrinsics=False,
         OMP_collapse=OMP_collapse,
         enable_GoldenKernels=True,
     )
@@ -417,7 +359,6 @@ if __name__ == "__main__":
     BHaH.GRoovy.compute_stress_energy_tensor.register_CFunction_compute_stress_energy_tensor(
         CoordSystem=CoordSystem,
         enable_rfm_precompute=False,
-        enable_intrinsics=False,
         OMP_collapse=OMP_collapse,
         enable_GoldenKernels=True,
         evolving_temperature=evolving_temperature,
@@ -516,6 +457,12 @@ if __name__ == "__main__":
         subdirectory="intrinsics",
     )
 
+    additional_includes = [
+        "ghl.h",
+        "ghl_reconstruction.h",
+        "ghl_atmosphere.h",
+        "ghl_con2prim.h",
+    ]
     BHaH.BHaH_defines_h.output_BHaH_defines_h(
         project_dir=project_dir,
         additional_includes=additional_includes,
@@ -553,18 +500,21 @@ if __name__ == "__main__":
         enable_rfm_precompute=enable_rfm_precompute, enable_CurviBCs=True
     )
 
+    # Resolve the GRHayL installation on the build host. Use an absolute
+    # runtime search path even if make receives a relative prefix.
+    ghl_prefix = "$(abspath $(if $(GRHAYL_PREFIX),$(GRHAYL_PREFIX),GRHayL))"
     BHaH.Makefile_helpers.output_CFunctions_function_prototypes_and_construct_Makefile(
         project_dir=project_dir,
         project_name=project_name,
         exec_or_library_name=project_name,
         compiler_opt_option="debug",
-        include_dirs=[str(ghl_include)],
+        include_dirs=[f"{ghl_prefix}/include/ghl"],
         addl_libraries=[
-            f"{ghl_library} -Wl,-rpath,{ghl_lib}",
+            f"-L{ghl_prefix}/lib -Wl,-rpath,{ghl_prefix}/lib -lghl",
             "$(shell gsl-config --libs)",
         ],
         addl_CFLAGS=["$(shell gsl-config --cflags)"],
     )
     print(
-        f"Run make in {project_dir}, then launch ./{project_name} there with {project_name}.par."
+        f"Run make GRHAYL_PREFIX=/path/to/install in {project_dir}, then launch ./{project_name} there with {project_name}.par."
     )

@@ -263,7 +263,7 @@ static inline REAL_SIMD_ARRAY ReadSIMD_rfm(const double *values, const int remai
     tail[i] = values[i < remaining ? i : 0];
   return ReadSIMD(tail);
 #endif
-}
+} // END FUNCTION: ReadSIMD_rfm
 #endif // SIMD_WIDTH == 1
 
 #endif // __SIMD_INTRINSICS_H__

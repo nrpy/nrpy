@@ -21,7 +21,6 @@ from nrpy.infrastructures.BHaH.GRoovy import fluid
 def register_CFunction_primitives_to_conservatives_routine(
     CoordSystem: str,
     enable_rfm_precompute: bool,
-    enable_intrinsics: bool,
     OMP_collapse: int,
     enable_GoldenKernels: bool = False,
     evolving_temperature: bool = False,
@@ -32,7 +31,6 @@ def register_CFunction_primitives_to_conservatives_routine(
 
     :param CoordSystem: The coordinate system.
     :param enable_rfm_precompute: Whether to enable reference metric precomputation.
-    :param enable_intrinsics: Whether to enable SIMD.
     :param OMP_collapse: Level of OpenMP loop collapsing.
     :param enable_GoldenKernels: Boolean to enable Golden Kernels.
     :param evolving_temperature: If True, assume temperature and electron fraction are evolved primitives and also compute the corresponding densitized Ye_star.
@@ -40,7 +38,7 @@ def register_CFunction_primitives_to_conservatives_routine(
 
     :return: An NRPyEnv_type object if registration is successful, otherwise None.
     """
-    fluid.check_config(CoordSystem, simd=enable_intrinsics)
+    fluid.check_config(CoordSystem)
     if pcg.pcg_registration_phase():
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None
@@ -104,11 +102,11 @@ def register_CFunction_primitives_to_conservatives_routine(
             output_vars,
             vars_grid_access,
             enable_fd_codegen=True,
-            enable_simd=enable_intrinsics,
+            enable_simd=False,
             enable_GoldenKernels=enable_GoldenKernels,
         ),
         loop_region="all points",
-        enable_intrinsics=enable_intrinsics,
+        enable_intrinsics=False,
         CoordSystem=CoordSystem,
         enable_rfm_precompute=enable_rfm_precompute,
         read_xxs=not enable_rfm_precompute,
@@ -124,6 +122,6 @@ def register_CFunction_primitives_to_conservatives_routine(
         name=name,
         params=params,
         body=body,
-        enable_simd=enable_intrinsics,
+        enable_simd=False,
     )
     return pcg.NRPyEnv()

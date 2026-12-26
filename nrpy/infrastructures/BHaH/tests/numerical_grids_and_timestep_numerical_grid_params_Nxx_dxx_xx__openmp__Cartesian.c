@@ -80,7 +80,7 @@ void numerical_grid_params_Nxx_dxx_xx__rfm__Cartesian(const commondata_struct *r
       exit(EXIT_FAILURE);
     }
     points *= full_length;
-  }
+  } // END LOOP: for axis over grid dimensions
 // IDX4pt uses signed integer offsets within each field group.
 #if defined(NUM_EVOL_GFS) && defined(NUM_AUXEVOL_GFS)
   if (NUM_EVOL_GFS > INT_MAX / points || NUM_AUXEVOL_GFS > INT_MAX / points) {

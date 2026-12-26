@@ -14,11 +14,10 @@ from typing_extensions import Literal
 
 import nrpy.c_codegen as ccg
 import nrpy.c_function as cfc
-import nrpy.equations.basis_transforms.jacobians as bt
 import nrpy.helpers.parallel_codegen as pcg
-import nrpy.indexedexp as ixp
 import nrpy.params as par
 import nrpy.reference_metric as refmetric
+from nrpy.equations.rotation.SO3_rotations import SO3Expressions
 from nrpy.infrastructures.BHaH.GRoovy import fluid
 
 
@@ -61,17 +60,10 @@ def _build_store_recovered_primitives_code(
     :param evolving_entropy: Whether entropy is evolved.
     :return: The generated C code snippet.
     """
-    # Step 1: Build the symbolic Cartesian-to-rfm velocity transform.
-    rfm = refmetric.reference_metric[CoordSystem]
-    basis_transforms = bt.basis_transforms[CoordSystem]
-
-    vx, vy, vz = sp.symbols("vx vy vz", real=True)
-    vU_Cart = [vx, vy, vz]
-    vU = basis_transforms.basis_transform_vectorU_from_Cartesian_to_rfmbasis(vU_Cart)
-
-    rescaledvU = ixp.zerorank1()
-    for i in range(3):
-        rescaledvU[i] = sp.together(vU[i] / rfm.ReU[i])
+    # Step 1: Project onto the same orthonormal basis as the rewrite pass.
+    Q = refmetric.reference_metric[CoordSystem].UnitVectors
+    vU_Cart = list(sp.symbols("vx vy vz", real=True))
+    rescaledvU = SO3Expressions.apply_R_to_vector(Q, vU_Cart)
 
     # Step 2: Check the transformed velocity before writing any fields.
     body = r"""
@@ -86,7 +78,7 @@ REAL velocity[3];
         ["velocity[0]", "velocity[1]", "velocity[2]"],
         enable_simd=False,
         enable_fd_codegen=False,
-        include_braces=True,
+        include_braces=False,
     )
     body += r"""
 if (!c2p_finite_vector(velocity)) {
@@ -109,128 +101,6 @@ auxevol_gfs[IDX4pt(TEMPERATUREGF, index)] = prims.temperature;
 auxevol_gfs[IDX4pt(SGF, index)] = prims.entropy;
 """
     return body
-
-
-def _build_recovery_helpers(
-    evolving_temperature: bool, evolving_entropy: bool, tabulated_entropy_robust: bool
-) -> str:
-    """
-    Generate checks shared by the recovery and conservative rewrite passes.
-
-    :param evolving_temperature: Whether the grid contains tabulated EOS fields.
-    :param evolving_entropy: Whether the grid contains entropy.
-    :param tabulated_entropy_robust: Whether to rank tabulated candidates.
-    :return: File-local C functions.
-    """
-    return (
-        f"""
-enum {{
-  c2p_table = {int(evolving_temperature)},
-  c2p_entropy = {int(evolving_entropy)},
-  c2p_rank = {int(tabulated_entropy_robust)}
-}};
-"""
-        + r"""
-static inline bool c2p_finite_vector(const double v[3]) {
-  return isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2]);
-}
-
-// Energy and entropy requirements depend on the method.
-static inline bool c2p_common_inputs(const ghl_conservative_quantities *c) {
-  return isfinite(c->rho) && c->rho > 0 && c2p_finite_vector(c->SD)
-         && (!c2p_table || (isfinite(c->Y_e) && isfinite(c->Y_e / c->rho)));
-}
-
-static inline bool c2p_complete_state(const ghl_conservative_quantities *c) {
-  return c2p_common_inputs(c) && isfinite(c->tau)
-         && (!c2p_entropy || isfinite(c->entropy));
-}
-
-static inline bool c2p_eligible(const ghl_con2prim_id_t method,
-                                const ghl_conservative_quantities *c,
-                                const bool fixed_T) {
-  const bool palenzuela_entropy = method == ghl_con2prim_id_Palenzuela1D_entropy;
-  if (fixed_T)
-    return method == ghl_con2prim_id_Palenzuela1D || palenzuela_entropy;
-  const bool noble_entropy = method == ghl_con2prim_id_Noble1D_entropy
-                          || method == ghl_con2prim_id_Noble1D_entropy2;
-  const bool newman_entropy = method == ghl_con2prim_id_Newman1D_entropy;
-  if (palenzuela_entropy || noble_entropy || newman_entropy) {
-    if (!c2p_entropy || !isfinite(c->entropy)
-        || (c2p_table && !isfinite(c->entropy / c->rho)))
-      return false;
-  }
-  // Newman entropy uses both tau and entropy. Font uses neither.
-  return palenzuela_entropy || noble_entropy || method == ghl_con2prim_id_Font1D
-         || isfinite(c->tau);
-}
-
-static inline bool c2p_valid_primitives(const ghl_primitive_quantities *p) {
-  return isfinite(p->rho) && p->rho > 0 && c2p_finite_vector(p->vU)
-         && isfinite(p->press) && isfinite(p->eps)
-         && isfinite(p->u0) && p->u0 > 0
-         && (!c2p_entropy || isfinite(p->entropy))
-         && (!c2p_table || (isfinite(p->Y_e) && isfinite(p->temperature)
-                            && p->temperature > 0));
-}
-
-// The grid reader leaves eps and u0 unset. GRHayL computes both, using
-// (rho, Y_e, T) for a table or (rho, P) for a hybrid or simple EOS.
-static inline bool c2p_limit(const ghl_parameters *params, const ghl_eos_parameters *eos,
-                             const ghl_metric_quantities *metric,
-                             ghl_primitive_quantities *p, bool *speed_limited) {
-  if (!isfinite(p->rho) || p->rho <= 0 || !c2p_finite_vector(p->vU))
-    return false;
-  if (c2p_table) {
-    if (!isfinite(p->Y_e) || !isfinite(p->temperature) || p->temperature <= 0)
-      return false;
-  } else if (!isfinite(p->press)) {
-    return false;
-  }
-  return ghl_enforce_primitive_limits_and_compute_u0(
-             params, eos, metric, p, speed_limited) == ghl_success
-         && c2p_valid_primitives(p);
-}
-
-static inline bool c2p_limit_and_convert(
-    const ghl_parameters *params, const ghl_eos_parameters *eos,
-    const ghl_metric_quantities *metric, const ghl_ADM_aux_quantities *aux,
-    ghl_primitive_quantities *p, bool *speed_limited, ghl_conservative_quantities *c) {
-  if (!c2p_limit(params, eos, metric, p, speed_limited))
-    return false;
-  ghl_compute_conservs(metric, aux, p, c);
-  return c2p_complete_state(c);
-}
-
-static inline void c2p_atmosphere(
-    const ghl_parameters *params, const ghl_eos_parameters *eos,
-    const ghl_metric_quantities *metric, const ghl_ADM_aux_quantities *aux,
-    ghl_primitive_quantities *p, bool *speed_limited, ghl_conservative_quantities *c,
-    const double prescribed_T, const int pass, const int i, const int j, const int k) {
-  ghl_set_prims_to_constant_atm(eos, p);
-  if (c2p_table && !params->evolve_temp)
-    p->temperature = prescribed_T;
-  *speed_limited = false;
-  if (!c2p_limit_and_convert(params, eos, metric, aux, p, speed_limited, c)) {
-    fprintf(stderr, "C2P pass %d failed to initialize atmosphere at (%d,%d,%d)\n",
-            pass, i, j, k);
-    exit(EXIT_FAILURE);
-  }
-}
-
-static inline void c2p_report_change(const char *field, const long double change,
-                                     const long double reference, const int skipped) {
-  printf("  %s L1 change %.3Le, reference %.3Le, skipped nonfinite inputs %d, ",
-         field, change, reference, skipped);
-  if (reference == 0)
-    printf("relative change undefined (zero reference)\n");
-  else if (!isfinite(change) || !isfinite(reference))
-    printf("relative change undefined (overflow)\n");
-  else
-    printf("relative change %.3Le\n", change / reference);
-}
-"""
-    )
 
 
 def _build_conservatives_to_primitives_routine_body(
@@ -318,7 +188,7 @@ def _build_conservatives_to_primitives_routine_body(
       fprintf(stderr, "C2P at fixed temperature requires a Palenzuela1D method\n");
       exit(EXIT_FAILURE);
     }
-  }
+  } // END IF: prescribed temperature requires Palenzuela
 """
     body += r"""
   // Step 1. Recover only primitives. Separate calls to the GRHayL selectors
@@ -375,18 +245,19 @@ def _build_conservatives_to_primitives_routine_body(
         body += f"                  mean.{field} += neighbor.{field};\n"
     body += r"""
                   n_avg++;
-                }
-              }
-            }
+                } // END LOOP: for ia over neighboring cells
+              } // END LOOP: for ja over neighboring rows
+            } // END LOOP: for ka over neighboring planes
             if (n_avg > 0 && c2p_complete_state(&mean)) {
 """
     for field in fields:
         body += f"              mean.{field} /= n_avg;\n"
     body += r"""
-            } else {
+            } // END IF: normalize valid neighbor sum
+            else {
               n_avg = 0;
             }
-          }
+          } // END IF: accumulate neighbors on first retry
           if (weight >= 1 && weight <= 4) {
             if (!n_avg || !c2p_complete_state(&mean))
               continue;
@@ -400,8 +271,8 @@ def _build_conservatives_to_primitives_routine_body(
     for field in fields:
         body += f"              target.{field} = w * mean.{field} + (1-w) * cons_orig.{field};\n"
     body += r"""
-            }
-          }
+            } // END IF: blend center and neighbor mean
+          } // END IF: retry with averaged conservatives
           if (!c2p_common_inputs(&target))
             continue;
 
@@ -437,7 +308,7 @@ def _build_conservatives_to_primitives_routine_body(
             guess_limited = false;
             if (!c2p_limit(ghl_params, eos, &ADM_metric, &guess, &guess_limited))
               continue;
-          }
+          } // END IF: replace invalid guess with atmosphere
 
           const bool font_retry = weight == 5;
           const bool try_nn = c2p_table && !c2p_rank && !fixed_T
@@ -455,7 +326,7 @@ def _build_conservatives_to_primitives_routine_body(
                 if (!c2p_limit(ghl_params, eos, &ADM_metric, &candidate, &guess_limited))
                   continue;
                 nn_calls++;
-              }
+              } // END IF: neural network primitive guess
               ghl_con2prim_diagnostics diag = limits;
               calls[m]++;
 """
@@ -492,11 +363,11 @@ def _build_conservatives_to_primitives_routine_body(
               prims = candidate;
               selected = diag;
               break;
-            }
+            } // END LOOP: for use_nn over initial guesses
             if (!c2p_rank && winner >= 0)
               break;
-          }
-        }
+          } // END LOOP: for m over recovery methods
+        } // END LOOP: for weight over recovery attempts
 
         if (winner < 0) {
           density_resets += reset_density;
@@ -505,21 +376,22 @@ def _build_conservatives_to_primitives_routine_body(
           ghl_conservative_quantities atm_cons = {0};
           c2p_atmosphere(ghl_params, eos, &ADM_metric, &metric_aux, &prims,
                          &selected.speed_limited, &atm_cons, prescribed_T, 1, i,j,k);
-        } else {
+        } // END IF: reset unrecovered primitives to atmosphere
+        else {
           accepted[winner]++;
           accepted_iterations += selected.n_iter;
           tau_limits += selected.tau_fix;
           momentum_limits += selected.Stilde_fix;
-        }
+        } // END ELSE: count accepted recovery
         velocity_limits += selected.speed_limited;
 """
     body += _build_store_recovered_primitives_code(
         CoordSystem, evolving_temperature, evolving_entropy
     )
     body += r"""
-      }
-    }
-  }
+      } // END LOOP: recover primitives along i
+    } // END LOOP: recover primitives across j
+  } // END LOOP: recover primitives across k
 
   // Step 2. No neighboring point can still be reading the old conservatives.
   int rewrite_failures = 0, rewrite_limits = 0;
@@ -559,10 +431,10 @@ def _build_conservatives_to_primitives_routine_body(
           } else {
             skipped[f]++;
           }
-        }
-      }
-    }
-  }
+        } // END LOOP: for f over conserved fields
+      } // END LOOP: rewrite conservatives along i
+    } // END LOOP: rewrite conservatives across j
+  } // END LOOP: rewrite conservatives across k
 
   if (rewrite_failures)
     fprintf(stderr, "C2P conservative rewrite reset %d points to atmosphere\n", rewrite_failures);
@@ -580,7 +452,7 @@ def _build_conservatives_to_primitives_routine_body(
       printf("  %s %s calls= %lld, accepted= %lld\n",
              c2p_rank ? "candidate" : (m == 0 ? "main" : "backup"),
              method_name ? method_name : "unknown", calls[m], accepted[m]);
-    }
+    } // END LOOP: for m over method statistics
     if (eos->eos_type == ghl_eos_hybrid)
       printf("  Final Font1D calls= %lld, accepted= %lld\n", calls[4], accepted[4]);
     if (nn_calls)
@@ -588,7 +460,7 @@ def _build_conservatives_to_primitives_routine_body(
 """
     for idx, field in enumerate(fields):
         body += f'    c2p_report_change("{field}", change[{idx}], reference[{idx}], skipped[{idx}]);\n'
-    return body + "  }\n"
+    return body + "  } // END IF: report recovery diagnostics\n"
 
 
 def register_CFunction_conservatives_to_primitives_routine(
@@ -693,6 +565,117 @@ Finish interior neighbor retries before rewriting conservatives.
         tabulated_entropy_robust,
     )
 
+    # File-local checks shared by recovery and the conservative rewrite.
+    prefunc = (
+        f"""
+enum {{
+  c2p_table = {int(evolving_temperature)},
+  c2p_entropy = {int(evolving_entropy)},
+  c2p_rank = {int(tabulated_entropy_robust)}
+}};
+"""
+        + r"""
+static inline bool c2p_finite_vector(const double v[3]) {
+  return isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2]);
+}
+
+// Energy and entropy requirements depend on the method.
+static inline bool c2p_common_inputs(const ghl_conservative_quantities *c) {
+  return isfinite(c->rho) && c->rho > 0 && c2p_finite_vector(c->SD)
+         && (!c2p_table || (isfinite(c->Y_e) && isfinite(c->Y_e / c->rho)));
+}
+
+static inline bool c2p_complete_state(const ghl_conservative_quantities *c) {
+  return c2p_common_inputs(c) && isfinite(c->tau)
+         && (!c2p_entropy || isfinite(c->entropy));
+}
+
+static inline bool c2p_eligible(const ghl_con2prim_id_t method,
+                                const ghl_conservative_quantities *c,
+                                const bool fixed_T) {
+  const bool palenzuela_entropy = method == ghl_con2prim_id_Palenzuela1D_entropy;
+  if (fixed_T)
+    return method == ghl_con2prim_id_Palenzuela1D || palenzuela_entropy;
+  const bool noble_entropy = method == ghl_con2prim_id_Noble1D_entropy
+                          || method == ghl_con2prim_id_Noble1D_entropy2;
+  const bool newman_entropy = method == ghl_con2prim_id_Newman1D_entropy;
+  if (palenzuela_entropy || noble_entropy || newman_entropy) {
+    if (!c2p_entropy || !isfinite(c->entropy)
+        || (c2p_table && !isfinite(c->entropy / c->rho)))
+      return false;
+  }
+  // Newman entropy uses both tau and entropy. Font uses neither.
+  return palenzuela_entropy || noble_entropy || method == ghl_con2prim_id_Font1D
+         || isfinite(c->tau);
+} // END FUNCTION: c2p_eligible
+
+static inline bool c2p_valid_primitives(const ghl_primitive_quantities *p) {
+  return isfinite(p->rho) && p->rho > 0 && c2p_finite_vector(p->vU)
+         && isfinite(p->press) && isfinite(p->eps)
+         && isfinite(p->u0) && p->u0 > 0
+         && (!c2p_entropy || isfinite(p->entropy))
+         && (!c2p_table || (isfinite(p->Y_e) && isfinite(p->temperature)
+                            && p->temperature > 0));
+}
+
+// The grid reader leaves eps and u0 unset. GRHayL computes both, using
+// (rho, Y_e, T) for a table or (rho, P) for a hybrid or simple EOS.
+static inline bool c2p_limit(const ghl_parameters *params, const ghl_eos_parameters *eos,
+                             const ghl_metric_quantities *metric,
+                             ghl_primitive_quantities *p, bool *speed_limited) {
+  if (!isfinite(p->rho) || p->rho <= 0 || !c2p_finite_vector(p->vU))
+    return false;
+  if (c2p_table) {
+    if (!isfinite(p->Y_e) || !isfinite(p->temperature) || p->temperature <= 0)
+      return false;
+  } else if (!isfinite(p->press)) {
+    return false;
+  }
+  return ghl_enforce_primitive_limits_and_compute_u0(
+             params, eos, metric, p, speed_limited) == ghl_success
+         && c2p_valid_primitives(p);
+} // END FUNCTION: c2p_limit
+
+static inline bool c2p_limit_and_convert(
+    const ghl_parameters *params, const ghl_eos_parameters *eos,
+    const ghl_metric_quantities *metric, const ghl_ADM_aux_quantities *aux,
+    ghl_primitive_quantities *p, bool *speed_limited, ghl_conservative_quantities *c) {
+  if (!c2p_limit(params, eos, metric, p, speed_limited))
+    return false;
+  ghl_compute_conservs(metric, aux, p, c);
+  return c2p_complete_state(c);
+}
+
+static inline void c2p_atmosphere(
+    const ghl_parameters *params, const ghl_eos_parameters *eos,
+    const ghl_metric_quantities *metric, const ghl_ADM_aux_quantities *aux,
+    ghl_primitive_quantities *p, bool *speed_limited, ghl_conservative_quantities *c,
+    const double prescribed_T, const int pass, const int i, const int j, const int k) {
+  ghl_set_prims_to_constant_atm(eos, p);
+  if (c2p_table && !params->evolve_temp)
+    p->temperature = prescribed_T;
+  *speed_limited = false;
+  if (!c2p_limit_and_convert(params, eos, metric, aux, p, speed_limited, c)) {
+    fprintf(stderr, "C2P pass %d failed to initialize atmosphere at (%d,%d,%d)\n",
+            pass, i, j, k);
+    exit(EXIT_FAILURE);
+  }
+} // END FUNCTION: c2p_atmosphere
+
+static inline void c2p_report_change(const char *field, const long double change,
+                                     const long double reference, const int skipped) {
+  printf("  %s L1 change %.3Le, reference %.3Le, skipped nonfinite inputs %d, ",
+         field, change, reference, skipped);
+  if (reference == 0)
+    printf("relative change undefined (zero reference)\n");
+  else if (!isfinite(change) || !isfinite(reference))
+    printf("relative change undefined (overflow)\n");
+  else
+    printf("relative change %.3Le\n", change / reference);
+} // END FUNCTION: c2p_report_change
+"""
+    )
+
     # Step 5: Register the final C function.
     cfunc_type = "void"
     name = "conservatives_to_primitives_routine"
@@ -709,9 +692,7 @@ Finish interior neighbor retries before rewriting conservatives.
     cfc.register_CFunction(
         include_CodeParameters_h=True,
         includes=includes,
-        prefunc=_build_recovery_helpers(
-            evolving_temperature, evolving_entropy, tabulated_entropy_robust
-        ),
+        prefunc=prefunc,
         desc=desc,
         cfunc_type=cfunc_type,
         CoordSystem_for_wrapper_func=CoordSystem,

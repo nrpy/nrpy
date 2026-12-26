@@ -13,10 +13,6 @@ from typing import Sequence, Tuple, Union, cast
 import nrpy.c_function as cfc
 import nrpy.helpers.parallel_codegen as pcg
 from nrpy.infrastructures.BHaH.GRoovy import fluid
-from nrpy.infrastructures.BHaH.GRoovy.interpolate_metric_gfs_to_cell_faces import (
-    read_face_metric,
-    rescaled_metric_prefunc,
-)
 
 _INCLUDES = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
 _PARAMS = "const commondata_struct *restrict commondata, const params_struct *restrict params, const ghl_parameters *restrict ghl_params, "
@@ -37,99 +33,6 @@ _LOOP_PREAMBLE = r"""
   const int kmin = NGHOSTS;
   const int kmax = Nxx_plus_2NGHOSTS2 - (NGHOSTS - zdir);
 """
-
-
-def _limit_face_states(evolving_temperature: bool, evolving_entropy: bool) -> str:
-    """
-    Prepare both face states with the same metric and GRHayL primitive limits.
-
-    :param evolving_temperature: Supply density, composition and temperature to the table.
-    :param evolving_entropy: Retain reconstructed entropy unless thermodynamics change.
-    :return: C code to limit the states or retry with adjacent cell data.
-    """
-    fields = {
-        "rho": "RHOB",
-        "vU[0]": "RESCALEDV0",
-        "vU[1]": "RESCALEDV1",
-        "vU[2]": "RESCALEDV2",
-    }
-    if evolving_temperature:
-        fields.update(Y_e="YE", temperature="TEMPERATURE")
-    else:
-        fields.update(press="P")
-    if evolving_entropy:
-        fields.update(entropy="S")
-
-    body = read_face_metric()
-    for side, cell in (("R", "index"), ("L", "IDX3(i-xdir, j-ydir, k-zdir)")):
-        body += rf"""
-        {{
-          const int adjacent = {cell};
-          bool valid = false;
-          for (int retry = 0; retry < 2 && !valid; ++retry) {{
-            ghl_primitive_quantities state = {{0}};
-"""
-        stores = ""
-        for member, field in fields.items():
-            if field.startswith("RESCALEDV"):
-                centered = f"RESCALEDVU{field[-1]}GF"
-                face = f"RESCALEDV{side}U{field[-1]}GF"
-            else:
-                centered = f"{field}GF"
-                face = f"{field}_{side}GF"
-            body += f"""
-            state.{member} = retry ? auxevol_gfs[IDX4pt({centered}, adjacent)]
-                                   : auxevol_gfs[IDX4pt({face}, index)];
-            if (!isfinite(state.{member})) continue;
-"""
-            stores += f"auxevol_gfs[IDX4pt({face}, index)] = state.{member};\n"
-        body += """
-            if (state.rho <= 0.0) continue;
-"""
-        if evolving_temperature:
-            body += "if (state.temperature <= 0.0) continue;\n"
-            stores += f"auxevol_gfs[IDX4pt(P_{side}GF, index)] = state.press;\n"
-        else:
-            body += "if (state.press < 0.0) continue;\n"
-        if evolving_entropy:
-            body += "const ghl_primitive_quantities original = state;\n"
-        body += """
-            bool limited = false;
-            if (ghl_enforce_primitive_limits_and_compute_u0(ghl_params, eos, &metric, &state, &limited) != ghl_success ||
-                !isfinite(state.rho) || state.rho <= 0.0 ||
-                !isfinite(state.press) || state.press < 0.0 || !isfinite(state.eps) ||
-                !isfinite(state.u0) || state.u0 <= 0.0 ||
-                !isfinite(state.vU[0]) || !isfinite(state.vU[1]) || !isfinite(state.vU[2]))
-              continue;
-"""
-        if evolving_entropy:
-            unchanged = (
-                "state.Y_e == original.Y_e && state.temperature == original.temperature"
-                if evolving_temperature
-                else "state.press == original.press"
-            )
-            body += f"""
-            // Keep the advected entropy for an unchanged thermodynamic state.
-            if (state.rho == original.rho && {unchanged})
-              state.entropy = original.entropy;
-            if (!isfinite(state.entropy)) continue;
-"""
-            if evolving_temperature:
-                body += """
-            ghl_tabulated_enforce_bounds_rho_Ye_S(eos, &state.rho, &state.Y_e, &state.entropy);
-"""
-            else:
-                body += "if (state.entropy < 0.0) continue;\n"
-        body += rf"""
-            {stores}
-            auxevol_gfs[IDX4pt(U4{side}UTGF, index)] = state.u0;
-            valid = true;
-          }}
-          if (!valid)
-            ghl_error("Invalid {side} state at (%d,%d,%d), direction %d after first-order retry\n", i,j,k,flux_dir);
-        }}
-"""
-    return body
 
 
 def _scheme_settings(reconstruction_scheme: str) -> Tuple[str, int, int]:
@@ -241,7 +144,6 @@ def _register_reconstruction_cfunc(
         CoordSystem_for_wrapper_func=CoordSystem,
         name=name,
         params=_PARAMS,
-        prefunc=rescaled_metric_prefunc() if name == "reconstruction_loop" else "",
         body=body,
     )
 
@@ -288,12 +190,97 @@ def _register_reconstruction_loops(
     if (!ghl_params->evolve_entropy)
       ghl_error("Entropy reconstruction requires GRHayL entropy evolution\n");
 """
+    # Limit both reconstructed states in the same face metric.
+    fields = {
+        "rho": "RHOB",
+        "vU[0]": "RESCALEDV0",
+        "vU[1]": "RESCALEDV1",
+        "vU[2]": "RESCALEDV2",
+    }
+    if evolving_temperature:
+        fields.update(Y_e="YE", temperature="TEMPERATURE")
+    else:
+        fields.update(press="P")
+    if evolving_entropy:
+        fields.update(entropy="S")
+
+    fluid.register_rescaled_metric()
+    face_limits = fluid.read_face_metric()
+    for side, cell in (("R", "index"), ("L", "IDX3(i-xdir, j-ydir, k-zdir)")):
+        face_limits += rf"""
+        {{
+          const int adjacent = {cell};
+          bool valid = false;
+          for (int retry = 0; retry < 2 && !valid; ++retry) {{
+            ghl_primitive_quantities state = {{0}};
+"""
+        stores = ""
+        for member, field in fields.items():
+            if field.startswith("RESCALEDV"):
+                centered = f"RESCALEDVU{field[-1]}GF"
+                face = f"RESCALEDV{side}U{field[-1]}GF"
+            else:
+                centered = f"{field}GF"
+                face = f"{field}_{side}GF"
+            face_limits += f"""
+            state.{member} = retry ? auxevol_gfs[IDX4pt({centered}, adjacent)]
+                                   : auxevol_gfs[IDX4pt({face}, index)];
+            if (!isfinite(state.{member})) continue;
+"""
+            stores += f"auxevol_gfs[IDX4pt({face}, index)] = state.{member};\n"
+        face_limits += """
+            if (state.rho <= 0.0) continue;
+"""
+        if evolving_temperature:
+            face_limits += "if (state.temperature <= 0.0) continue;\n"
+            stores += f"auxevol_gfs[IDX4pt(P_{side}GF, index)] = state.press;\n"
+        else:
+            face_limits += "if (state.press < 0.0) continue;\n"
+        if evolving_entropy:
+            face_limits += "const ghl_primitive_quantities original = state;\n"
+        face_limits += """
+            bool limited = false;
+            if (ghl_enforce_primitive_limits_and_compute_u0(ghl_params, eos, &metric, &state, &limited) != ghl_success ||
+                !isfinite(state.rho) || state.rho <= 0.0 ||
+                !isfinite(state.press) || state.press < 0.0 || !isfinite(state.eps) ||
+                !isfinite(state.u0) || state.u0 <= 0.0 ||
+                !isfinite(state.vU[0]) || !isfinite(state.vU[1]) || !isfinite(state.vU[2]))
+              continue;
+"""
+        if evolving_entropy:
+            unchanged = (
+                "state.Y_e == original.Y_e && state.temperature == original.temperature"
+                if evolving_temperature
+                else "state.press == original.press"
+            )
+            face_limits += f"""
+            // Keep the advected entropy for an unchanged thermodynamic state.
+            if (state.rho == original.rho && {unchanged})
+              state.entropy = original.entropy;
+            if (!isfinite(state.entropy)) continue;
+"""
+            if evolving_temperature:
+                face_limits += """
+            ghl_tabulated_enforce_bounds_rho_Ye_S(eos, &state.rho, &state.Y_e, &state.entropy);
+"""
+            else:
+                face_limits += "if (state.entropy < 0.0) continue;\n"
+        face_limits += rf"""
+            {stores}
+            auxevol_gfs[IDX4pt(U4{side}UTGF, index)] = state.u0;
+            valid = true;
+          }} // END LOOP: retry with adjacent cell data
+          if (!valid)
+            ghl_error("Invalid {side} state at (%d,%d,%d), direction %d after first-order retry\n", i,j,k,flux_dir);
+        }} // END BLOCK: limit {side} face state
+"""
+
     primitive_body += _build_reconstruction_body(
         reconstruction_scheme,
         primitive_V,
         primitive_VR,
         primitive_VL,
-        _limit_face_states(evolving_temperature, evolving_entropy),
+        face_limits,
     )
     _register_reconstruction_cfunc(
         CoordSystem=CoordSystem,

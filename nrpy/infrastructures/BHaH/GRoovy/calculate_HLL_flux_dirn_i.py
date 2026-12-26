@@ -19,15 +19,10 @@ import nrpy.indexedexp as ixp
 from nrpy.equations.grhd.characteristic_speeds import find_cmax_cmin
 from nrpy.equations.grhd.HLL_fluxes import calculate_HLL_fluxes
 from nrpy.infrastructures.BHaH.GRoovy import fluid
-from nrpy.infrastructures.BHaH.GRoovy.interpolate_metric_gfs_to_cell_faces import (
-    read_face_metric,
-    rescaled_metric_prefunc,
-)
 
 
 def register_CFunction_calculate_HLL_flux_dirn_i(
     flux_dirn: int,
-    enable_intrinsics: bool,
     enable_GoldenKernels: bool = False,
     evolving_temperature: bool = False,
     evolving_entropy: bool = False,
@@ -36,7 +31,6 @@ def register_CFunction_calculate_HLL_flux_dirn_i(
     Register the HLL flux routine for one flux direction.
 
     :param flux_dirn: Flux direction.
-    :param enable_intrinsics: Whether to enable SIMD.
     :param enable_GoldenKernels: Boolean to enable Golden Kernels.
     :param evolving_temperature: Whether temperature and electron fraction are
         evolved.
@@ -55,7 +49,7 @@ def register_CFunction_calculate_HLL_flux_dirn_i(
     C functions, since we don't need to compute scale factors.
     """
     # Step 1: Register the function with NRPy's parallel codegen infrastructure.
-    fluid.check_config(simd=enable_intrinsics)
+    fluid.check_config()
     if pcg.pcg_registration_phase():
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None
@@ -77,7 +71,8 @@ def register_CFunction_calculate_HLL_flux_dirn_i(
     )
 
     # Step 3: Use the EOS-corrected local state throughout the Riemann solve.
-    pre_body = "const int index = IDX3(i0,i1,i2);\n" + read_face_metric()
+    fluid.register_rescaled_metric()
+    pre_body = "const int index = IDX3(i0,i1,i2);\n" + fluid.read_face_metric()
     for side in ("R", "L"):
         suffix = side.lower()
         state = f"prims_{suffix}"
@@ -143,13 +138,15 @@ def register_CFunction_calculate_HLL_flux_dirn_i(
     speeds = find_cmax_cmin(
         flux_dirn, gamma_faceDD, beta_faceU, alpha_face, u4rU, u4lU, cs2_r, cs2_l
     )
-    pre_body += "double cmin, cmax;\n" + ccg.c_codegen(
+    pre_body += "double cmin, cmax;\n{\n" + ccg.c_codegen(
         list(speeds),
         ["cmin", "cmax"],
+        include_braces=False,
         verbose=False,
         enable_GoldenKernels=enable_GoldenKernels,
     )
     pre_body += r"""
+    } // END BLOCK: HLL characteristic speeds
     const double scale = fmax(1.0, fmax(fabs(cmin), fabs(cmax)));
     if (!isfinite(cmin) || !isfinite(cmax) ||
         cmin < -DBL_EPSILON*scale || cmax < -DBL_EPSILON*scale)
@@ -252,17 +249,21 @@ def register_CFunction_calculate_HLL_flux_dirn_i(
    LOOP_REGION(NGHOSTS, (Nxx_plus_2NGHOSTS0-NGHOSTS) + ({flux_dirn} == 0),
                NGHOSTS, (Nxx_plus_2NGHOSTS1-NGHOSTS) + ({flux_dirn} == 1),
                NGHOSTS, (Nxx_plus_2NGHOSTS2-NGHOSTS) + ({flux_dirn} == 2)) {{
-   {pre_body}{ccg.c_codegen(
+   {pre_body}
+   {{
+   {ccg.c_codegen(
        output_vars,
        vars_grid_access,
+       include_braces=False,
        enable_fd_codegen=False,
        verbose=False,
-       enable_simd=enable_intrinsics,
+       enable_simd=False,
        enable_GoldenKernels=enable_GoldenKernels,
    )}
+   }} // END BLOCK: HLL fluxes
    if ({invalid_flux})
      ghl_error("Nonfinite HLL flux at (%d,%d,%d), direction {flux_dirn}\\n", i0,i1,i2);
-   }}
+   }} // END LOOP: HLL fluxes over cell faces
    """
 
     # Step 7: Register the final C function.
@@ -273,9 +274,8 @@ def register_CFunction_calculate_HLL_flux_dirn_i(
         cfunc_type=cfunc_type,
         name=name,
         params=params,
-        prefunc=rescaled_metric_prefunc(),
         body=body,
-        enable_simd=enable_intrinsics,
+        enable_simd=False,
     )
     return pcg.NRPyEnv()
 

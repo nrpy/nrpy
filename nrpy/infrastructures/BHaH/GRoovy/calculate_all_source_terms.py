@@ -24,7 +24,6 @@ from nrpy.infrastructures.BHaH.GRoovy import fluid
 def register_CFunction_calculate_all_source_terms(
     CoordSystem: str,
     enable_rfm_precompute: bool,
-    enable_intrinsics: bool,
     OMP_collapse: int,
     enable_GoldenKernels: bool = False,
     evolving_temperature: bool = False,
@@ -40,7 +39,6 @@ def register_CFunction_calculate_all_source_terms(
     :param CoordSystem: The coordinate system.
     :param enable_rfm_precompute: Whether to enable reference metric
         precomputation.
-    :param enable_intrinsics: Whether to enable SIMD.
     :param OMP_collapse: Level of OpenMP loop collapsing.
     :param enable_GoldenKernels: Boolean to enable Golden Kernels.
     :param evolving_temperature: Whether temperature and electron fraction are
@@ -49,7 +47,7 @@ def register_CFunction_calculate_all_source_terms(
     :return: None if in registration phase, else the updated NRPy environment.
     """
     # Step 1: Register the function with NRPy's parallel codegen infrastructure.
-    fluid.check_config(CoordSystem, simd=enable_intrinsics)
+    fluid.check_config(CoordSystem)
     if pcg.pcg_registration_phase():
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None
@@ -132,11 +130,11 @@ def register_CFunction_calculate_all_source_terms(
             output_vars,
             vars_grid_access,
             enable_fd_codegen=True,
-            enable_simd=enable_intrinsics,
+            enable_simd=False,
             enable_GoldenKernels=enable_GoldenKernels,
         ),
         loop_region="interior",
-        enable_intrinsics=enable_intrinsics,
+        enable_intrinsics=False,
         CoordSystem=CoordSystem,
         enable_rfm_precompute=enable_rfm_precompute,
         read_xxs=not enable_rfm_precompute,
@@ -153,7 +151,7 @@ def register_CFunction_calculate_all_source_terms(
         name=name,
         params=params,
         body=body,
-        enable_simd=enable_intrinsics,
+        enable_simd=False,
     )
     return pcg.NRPyEnv()
 

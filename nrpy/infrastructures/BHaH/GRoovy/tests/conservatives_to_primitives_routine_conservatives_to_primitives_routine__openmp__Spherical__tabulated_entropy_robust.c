@@ -26,7 +26,7 @@ static inline bool c2p_eligible(const ghl_con2prim_id_t method, const ghl_conser
   }
   // Newman entropy uses both tau and entropy. Font uses neither.
   return palenzuela_entropy || noble_entropy || method == ghl_con2prim_id_Font1D || isfinite(c->tau);
-}
+} // END FUNCTION: c2p_eligible
 
 static inline bool c2p_valid_primitives(const ghl_primitive_quantities *p) {
   return isfinite(p->rho) && p->rho > 0 && c2p_finite_vector(p->vU) && isfinite(p->press) && isfinite(p->eps) && isfinite(p->u0) && p->u0 > 0 &&
@@ -46,7 +46,7 @@ static inline bool c2p_limit(const ghl_parameters *params, const ghl_eos_paramet
     return false;
   }
   return ghl_enforce_primitive_limits_and_compute_u0(params, eos, metric, p, speed_limited) == ghl_success && c2p_valid_primitives(p);
-}
+} // END FUNCTION: c2p_limit
 
 static inline bool c2p_limit_and_convert(const ghl_parameters *params, const ghl_eos_parameters *eos, const ghl_metric_quantities *metric,
                                          const ghl_ADM_aux_quantities *aux, ghl_primitive_quantities *p, bool *speed_limited,
@@ -68,7 +68,7 @@ static inline void c2p_atmosphere(const ghl_parameters *params, const ghl_eos_pa
     fprintf(stderr, "C2P pass %d failed to initialize atmosphere at (%d,%d,%d)\n", pass, i, j, k);
     exit(EXIT_FAILURE);
   }
-}
+} // END FUNCTION: c2p_atmosphere
 
 static inline void c2p_report_change(const char *field, const long double change, const long double reference, const int skipped) {
   printf("  %s L1 change %.3Le, reference %.3Le, skipped nonfinite inputs %d, ", field, change, reference, skipped);
@@ -78,7 +78,7 @@ static inline void c2p_report_change(const char *field, const long double change
     printf("relative change undefined (overflow)\n");
   else
     printf("relative change %.3Le\n", change / reference);
-}
+} // END FUNCTION: c2p_report_change
 
 /**
  * Recover TabulatedEntropy primitives from GRHD conservatives using GRHayL.
@@ -186,9 +186,9 @@ void conservatives_to_primitives_routine__rfm__Spherical(const commondata_struct
                   mean.entropy += neighbor.entropy;
 
                   n_avg++;
-                }
-              }
-            }
+                } // END LOOP: for ia over neighboring cells
+              } // END LOOP: for ja over neighboring rows
+            } // END LOOP: for ka over neighboring planes
             if (n_avg > 0 && c2p_complete_state(&mean)) {
               mean.rho /= n_avg;
               mean.tau /= n_avg;
@@ -198,10 +198,11 @@ void conservatives_to_primitives_routine__rfm__Spherical(const commondata_struct
               mean.Y_e /= n_avg;
               mean.entropy /= n_avg;
 
-            } else {
+            } // END IF: normalize valid neighbor sum
+            else {
               n_avg = 0;
             }
-          }
+          } // END IF: accumulate neighbors on first retry
           if (weight >= 1 && weight <= 4) {
             if (!n_avg || !c2p_complete_state(&mean))
               continue;
@@ -218,8 +219,9 @@ void conservatives_to_primitives_routine__rfm__Spherical(const commondata_struct
               target.SD[2] = w * mean.SD[2] + (1 - w) * cons_orig.SD[2];
               target.Y_e = w * mean.Y_e + (1 - w) * cons_orig.Y_e;
               target.entropy = w * mean.entropy + (1 - w) * cons_orig.entropy;
-            }
-          }
+
+            } // END IF: blend center and neighbor mean
+          } // END IF: retry with averaged conservatives
           if (!c2p_common_inputs(&target))
             continue;
 
@@ -252,7 +254,7 @@ void conservatives_to_primitives_routine__rfm__Spherical(const commondata_struct
             guess_limited = false;
             if (!c2p_limit(ghl_params, eos, &ADM_metric, &guess, &guess_limited))
               continue;
-          }
+          } // END IF: replace invalid guess with atmosphere
 
           const bool font_retry = weight == 5;
           const bool try_nn = c2p_table && !c2p_rank && !fixed_T && isfinite(undens.tau) && eos->enable_neural_net_c2p;
@@ -269,7 +271,7 @@ void conservatives_to_primitives_routine__rfm__Spherical(const commondata_struct
                 if (!c2p_limit(ghl_params, eos, &ADM_metric, &candidate, &guess_limited))
                   continue;
                 nn_calls++;
-              }
+              } // END IF: neural network primitive guess
               ghl_con2prim_diagnostics diag = limits;
               calls[m]++;
               const ghl_error_codes_t error = ghl_con2prim_tabulated_select_method(
@@ -298,11 +300,11 @@ void conservatives_to_primitives_routine__rfm__Spherical(const commondata_struct
               prims = candidate;
               selected = diag;
               break;
-            }
+            } // END LOOP: for use_nn over initial guesses
             if (!c2p_rank && winner >= 0)
               break;
-          }
-        }
+          } // END LOOP: for m over recovery methods
+        } // END LOOP: for weight over recovery attempts
 
         if (winner < 0) {
           density_resets += reset_density;
@@ -310,12 +312,13 @@ void conservatives_to_primitives_routine__rfm__Spherical(const commondata_struct
           failures_inhoriz += !reset_density && in_horizon;
           ghl_conservative_quantities atm_cons = {0};
           c2p_atmosphere(ghl_params, eos, &ADM_metric, &metric_aux, &prims, &selected.speed_limited, &atm_cons, prescribed_T, 1, i, j, k);
-        } else {
+        } // END IF: reset unrecovered primitives to atmosphere
+        else {
           accepted[winner]++;
           accepted_iterations += selected.n_iter;
           tau_limits += selected.tau_fix;
           momentum_limits += selected.Stilde_fix;
-        }
+        } // END ELSE: count accepted recovery
         velocity_limits += selected.speed_limited;
 
         MAYBE_UNUSED const REAL xx0 = xx[0][i];
@@ -325,27 +328,17 @@ void conservatives_to_primitives_routine__rfm__Spherical(const commondata_struct
         REAL velocity[3];
         /*
          *  Original SymPy expressions:
-         *  "[velocity[0] = (vx*sin(xx1)*cos(xx2) + vy*sin(xx1)*sin(xx2) + vz*(sin(xx2)**2 + cos(xx2)**2)*cos(xx1))/(sin(xx1)**2*sin(xx2)**2 +
-         * sin(xx1)**2*cos(xx2)**2 + sin(xx2)**2*cos(xx1)**2 + cos(xx1)**2*cos(xx2)**2)]"
-         *  "[velocity[1] = (vx*cos(xx1)*cos(xx2) + vy*sin(xx2)*cos(xx1) + vz*(-sin(xx2)**2 - cos(xx2)**2)*sin(xx1))/(sin(xx1)**2*sin(xx2)**2 +
-         * sin(xx1)**2*cos(xx2)**2 + sin(xx2)**2*cos(xx1)**2 + cos(xx1)**2*cos(xx2)**2)]"
-         *  "[velocity[2] = (vx*(-sin(xx1)**2 - cos(xx1)**2)*sin(xx2) + vy*(sin(xx1)**2 + cos(xx1)**2)*cos(xx2))/(sin(xx1)**2*sin(xx2)**2 +
-         * sin(xx1)**2*cos(xx2)**2 + sin(xx2)**2*cos(xx1)**2 + cos(xx1)**2*cos(xx2)**2)]"
+         *  "[velocity[0] = vx*sin(xx1)*cos(xx2) + vy*sin(xx1)*sin(xx2) + vz*cos(xx1)]"
+         *  "[velocity[1] = vx*cos(xx1)*cos(xx2) + vy*sin(xx2)*cos(xx1) - vz*sin(xx1)]"
+         *  "[velocity[2] = -vx*sin(xx2) + vy*cos(xx2)]"
          */
-        {
-          const REAL tmp0 = sin(xx1);
-          const REAL tmp1 = cos(xx2);
-          const REAL tmp3 = sin(xx2);
-          const REAL tmp5 = cos(xx1);
-          const REAL tmp6 = ((tmp3) * (tmp3));
-          const REAL tmp7 = ((tmp1) * (tmp1));
-          const REAL tmp9 = ((tmp0) * (tmp0));
-          const REAL tmp10 = ((tmp5) * (tmp5));
-          const REAL tmp11 = (1.0 / (tmp10 * tmp6 + tmp10 * tmp7 + tmp6 * tmp9 + tmp7 * tmp9));
-          velocity[0] = tmp11 * (tmp0 * tmp1 * vx + tmp0 * tmp3 * vy + tmp5 * vz * (tmp6 + tmp7));
-          velocity[1] = tmp11 * (-tmp0 * vz * (tmp6 + tmp7) + tmp1 * tmp5 * vx + tmp3 * tmp5 * vy);
-          velocity[2] = tmp11 * (tmp1 * vy * (tmp10 + tmp9) - tmp3 * vx * (tmp10 + tmp9));
-        }
+        const REAL tmp0 = cos(xx1);
+        const REAL tmp1 = sin(xx1);
+        const REAL tmp2 = cos(xx2);
+        const REAL tmp4 = sin(xx2);
+        velocity[0] = tmp0 * vz + tmp1 * tmp2 * vx + tmp1 * tmp4 * vy;
+        velocity[1] = tmp0 * tmp2 * vx + tmp0 * tmp4 * vy - tmp1 * vz;
+        velocity[2] = tmp2 * vy - tmp4 * vx;
 
         if (!c2p_finite_vector(velocity)) {
           fprintf(stderr, "C2P failed to transform velocity at (%d,%d,%d)\n", i, j, k);
@@ -361,9 +354,10 @@ void conservatives_to_primitives_routine__rfm__Spherical(const commondata_struct
         auxevol_gfs[IDX4pt(TEMPERATUREGF, index)] = prims.temperature;
 
         auxevol_gfs[IDX4pt(SGF, index)] = prims.entropy;
-      }
-    }
-  }
+
+      } // END LOOP: recover primitives along i
+    } // END LOOP: recover primitives across j
+  } // END LOOP: recover primitives across k
 
   // Step 2. No neighboring point can still be reading the old conservatives.
   int rewrite_failures = 0, rewrite_limits = 0;
@@ -415,10 +409,10 @@ void conservatives_to_primitives_routine__rfm__Spherical(const commondata_struct
           } else {
             skipped[f]++;
           }
-        }
-      }
-    }
-  }
+        } // END LOOP: for f over conserved fields
+      } // END LOOP: rewrite conservatives along i
+    } // END LOOP: rewrite conservatives across j
+  } // END LOOP: rewrite conservatives across k
 
   if (rewrite_failures)
     fprintf(stderr, "C2P conservative rewrite reset %d points to atmosphere\n", rewrite_failures);
@@ -433,7 +427,7 @@ void conservatives_to_primitives_routine__rfm__Spherical(const commondata_struct
       const char *method_name = ghl_get_con2prim_routine_name(methods[m]);
       printf("  %s %s calls= %lld, accepted= %lld\n", c2p_rank ? "candidate" : (m == 0 ? "main" : "backup"), method_name ? method_name : "unknown",
              calls[m], accepted[m]);
-    }
+    } // END LOOP: for m over method statistics
     if (eos->eos_type == ghl_eos_hybrid)
       printf("  Final Font1D calls= %lld, accepted= %lld\n", calls[4], accepted[4]);
     if (nn_calls)
@@ -445,5 +439,5 @@ void conservatives_to_primitives_routine__rfm__Spherical(const commondata_struct
     c2p_report_change("SD[2]", change[4], reference[4], skipped[4]);
     c2p_report_change("Y_e", change[5], reference[5], skipped[5]);
     c2p_report_change("entropy", change[6], reference[6], skipped[6]);
-  }
+  } // END IF: report recovery diagnostics
 } // END FUNCTION: conservatives_to_primitives_routine__rfm__Spherical

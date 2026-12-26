@@ -9,8 +9,10 @@ from inspect import currentframe as cfr
 from types import FrameType as FT
 from typing import Union, cast
 
+import nrpy.c_codegen as ccg
 import nrpy.c_function as cfc
 import nrpy.helpers.parallel_codegen as pcg
+import nrpy.reference_metric as refmetric
 from nrpy.infrastructures.BHaH.GRoovy import fluid
 
 
@@ -25,9 +27,10 @@ def register_CFunction_apply_copy_and_outflow_bcs(
     """
     Register the outer-boundary update routine for primitive hydrodynamic data.
 
-    Primitives are copied from the first interior point, and the
-    velocity is projected to prevent inflow through the outer boundary. Inner
-    boundary points are then populated from the precomputed parity map. Register auxiliary parity with set_parity_on_auxevol=True.
+    Copy primitives from the first interior point and remove inward transport.
+    If limiting the Lorentz factor restores inflow, limit the tangential
+    Eulerian velocity at zero normal transport. Fill the inner boundary from
+    the precomputed parity map. Register auxiliary parity with set_parity_on_auxevol=True.
 
     :param CoordSystem: The coordinate system.
     :param enable_GoldenKernels: Boolean to enable Golden Kernels.
@@ -65,6 +68,7 @@ def register_CFunction_apply_copy_and_outflow_bcs(
     fluid.require_metric("EVOL" if evolving_spacetime else "AUXEVOL")
     fluid.require_primitives(evolving_temperature, evolving_entropy)
     fluid.require_fields(["u4Ut"], "AUXEVOL")
+    fluid.register_rescaled_metric()
     fields = [
         "RHOBGF",
         "PGF",
@@ -135,48 +139,91 @@ def register_CFunction_apply_copy_and_outflow_bcs(
     body += r"""
 
           // Update all velocity components together before recomputing u^t.
-"""
-    body += r"""
         MAYBE_UNUSED const REAL xx0 = xx[0][i0];
         MAYBE_UNUSED const REAL xx1 = xx[1][i1];
         MAYBE_UNUSED const REAL xx2 = xx[2][i2];
+        double scale[3];
 """
-    body += fluid.coordinate_scales(CoordSystem, enable_GoldenKernels)
+    body += ccg.c_codegen(
+        refmetric.reference_metric[CoordSystem].ReD,
+        [f"scale[{i}]" for i in range(3)],
+        enable_fd_codegen=False,
+        include_braces=False,
+        enable_GoldenKernels=enable_GoldenKernels,
+    )
+    reads = ", ".join(f"{metric}[IDX4pt({gf},idx)]" for gf in fluid.CELL_METRIC_GFS)
+    body += f"const double cell[11] = {{{reads}}};\n"
     body += r"""
-          // FACEX points into the domain. The scale converts rescaled
-          // velocity to coordinate transport across the selected face.
+          // FACEX points into the domain. Use only the sign of the conversion
+          // to outward transport so a tiny inward component cannot underflow.
           const int inward[3] = {FACEX0,FACEX1,FACEX2};
           const int vel[3] = {RESCALEDVU0GF,RESCALEDVU1GF,RESCALEDVU2GF};
-          const int k = dirn, a = (k+1)%3, b = (k+2)%3;
-          const double outward = -inward[k] / scale[k];
-          double *vk = &auxevol_gfs[IDX4pt(vel[k],idx)];
-          if (outward * *vk < 0) {
-            // Project along gamma^{ik}/gamma^{kk}. The conformal
-            // factor and determinant cancel in this ratio.
-            const int hgf[3][3] = {{HDD00GF,HDD01GF,HDD02GF},
-                                   {HDD01GF,HDD11GF,HDD12GF},
-                                   {HDD02GF,HDD12GF,HDD22GF}};
-            const double aa = 1 + METRIC[IDX4pt(hgf[a][a],idx)];
-            const double bb = 1 + METRIC[IDX4pt(hgf[b][b],idx)];
-            const double ab = METRIC[IDX4pt(hgf[a][b],idx)];
-            const double ak = METRIC[IDX4pt(hgf[a][k],idx)];
-            const double bk = METRIC[IDX4pt(hgf[b][k],idx)];
-            const double minor = aa*bb - ab*ab;
-            if (!(minor > 0) || !isfinite(minor))
-              ghl_error("Invalid boundary metric at (%d,%d,%d)\n",i0,i1,i2);
-            auxevol_gfs[IDX4pt(vel[a],idx)] += *vk * (bb*ak-ab*bk)/minor;
-            auxevol_gfs[IDX4pt(vel[b],idx)] += *vk * (aa*bk-ab*ak)/minor;
-            *vk = 0;
-          }
-""".replace("METRIC", metric)
-    body += fluid.normalize_velocity(metric, "ghl_params")
-    body += r"""
-          if (!isfinite(outward * *vk) || outward * *vk < 0)
-            ghl_error("Speed limiting produced inflow at (%d,%d,%d)\n",i0,i1,i2);
-        }
-      }
-    }
-  }
+          const int k = dirn;
+          const double outward = -inward[k] * copysign(1.0, scale[k]);
+          ghl_metric_quantities metric;
+          if (!groovy_rescaled_metric(cell, &metric) || !(metric.gammaUU[k][k] > 0.0))
+            ghl_error("Invalid boundary metric at (%d,%d,%d)\n",i0,i1,i2);
+
+          ghl_primitive_quantities prims = {0};
+          for (int i = 0; i < 3; ++i)
+            prims.vU[i] = auxevol_gfs[IDX4pt(vel[i],idx)];
+          const double vk = prims.vU[k];
+          if (outward * vk < 0) {
+            // Project along the metric dual of the face covector.
+            const double projection = vk / metric.gammaUU[k][k];
+            for (int i = 0; i < 3; ++i)
+              prims.vU[i] -= projection * metric.gammaUU[i][k];
+            prims.vU[k] = 0.0;
+          } // END IF: remove inward transport
+
+          bool limited = false;
+          if (ghl_limit_v_and_compute_u0(ghl_params, &metric, &prims, &limited) != ghl_success)
+            ghl_error("Velocity normalization failed at (%d,%d,%d)\n",i0,i1,i2);
+
+          if (outward * prims.vU[k] < 0) {
+            // GRHayL scales v + beta. With an outward shift, this can restore inflow.
+            // At v^k = 0 the minimum-norm v + beta is beta^k gamma^{ik}/gamma^{kk}.
+            // Keep that normal part and scale only the copied tangential part.
+            const double *beta = metric.betaU;
+            double normal[3], tangent[3];
+            for (int i = 0; i < 3; ++i) {
+              const double n = metric.gammaUU[i][k] / metric.gammaUU[k][k];
+              normal[i] = beta[k] * n;
+              tangent[i] = (auxevol_gfs[IDX4pt(vel[i],idx)] + beta[i]) - (vk + beta[k]) * n;
+            } // END LOOP: split shifted velocity components
+            const double beta_over_lapse = beta[k] * metric.lapseinv;
+            const double qn = beta_over_lapse * beta_over_lapse / metric.gammaUU[k][k];
+            const double qt = ghl_compute_vec2_from_vec3D(metric.gammaDD, tangent) * metric.lapseinv2;
+            const double cap = 1.0 - ghl_params->inv_sq_max_Lorentz_factor;
+            if (!isfinite(qn) || !isfinite(qt))
+              ghl_error("Nonfinite boundary speed at (%d,%d,%d)\n",i0,i1,i2);
+
+            // Check the rounded velocity with GRHayL. Doubling the margin spans
+            // the full cap in at most 54 retries, ending at zero tangent.
+            double budget = fmax(0.0, cap - qn);
+            for (double step = cap - nextafter(cap, 0.0); ; step *= 2.0) {
+              const double factor = qt > 0.0 ? sqrt(fmin(1.0, budget / qt)) : 0.0;
+              for (int i = 0; i < 3; ++i)
+                prims.vU[i] = (normal[i] + factor * tangent[i]) - beta[i];
+              prims.vU[k] = 0.0;
+              limited = false;
+              if (ghl_limit_v_and_compute_u0(ghl_params, &metric, &prims, &limited) == ghl_success && !limited)
+                break;
+              if (budget == 0.0)
+                ghl_error("Cannot satisfy outflow and the Lorentz limit at (%d,%d,%d), direction %d (normal speed squared=%.17g, cap=%.17g)\n",
+                          i0,i1,i2,k,qn,cap);
+              budget = fmax(0.0, budget - step);
+            } // END LOOP: reduce tangential speed for roundoff
+          } // END IF: limiting restored inward transport
+          if (!isfinite(outward * prims.vU[k]) || outward * prims.vU[k] < 0 || !(prims.u0 > 0.0))
+            ghl_error("Invalid outflow velocity at (%d,%d,%d)\n",i0,i1,i2);
+          for (int i = 0; i < 3; ++i)
+            auxevol_gfs[IDX4pt(vel[i],idx)] = prims.vU[i];
+          auxevol_gfs[IDX4pt(U4UTGF,idx)] = prims.u0;
+        } // END LOOP: for idx2d over outer points
+      } // END IF: face contains outer points
+    } // END LOOP: for dirn over outer faces
+  } // END OMP PARALLEL: fill outer ghost layers
 
   ///////////////////////////////////////////////////////
   // Step 2 of 2: Populate inner-boundary points from

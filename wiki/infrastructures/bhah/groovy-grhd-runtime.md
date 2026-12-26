@@ -43,6 +43,12 @@ the NRPyLeakage optical depths, opacities and luminosities `lum_nue`,
 `lum_anue` and `lum_nux`. GRoovy uses scalar double-precision CPU kernels,
 orthogonal reference metrics and nonsingular cell centers. Register the
 fields in their required storage groups before generating dependent kernels.
+The scalar GRoovy registrars have no SIMD switch. The spacetime kernels
+can still use SIMD. Supply `ghl.h` when writing `BHaH_defines.h` so the inline
+`groovy_rescaled_metric` definition can initialize a `ghl_metric_quantities`
+for face and cell calculations.
+
+Evidence (descriptive behavior): `fluid.py::register_rescaled_metric`; corroboration: `calculate_HLL_flux_dirn_i.py::register_CFunction_calculate_HLL_flux_dirn_i`
 
 `grhd_rhs_eval` first calls `calculate_all_source_terms` to initialize the
 interior RHS by assignment, including the reference-metric connection terms.
@@ -99,27 +105,37 @@ rewrites the conservatives, so all neighbors see the same input.
 The spherical robust recovery reference checks generated C text. It does
 not run GRHayL or measure recovery errors.
 
-`basis_transform_rfm_basis_to_Cartesian` and
-`basis_transform_rfm_basis_to_Cartesian__read_cons_only` form the inbound GRHayL
-conversion routines: they read NRPy gridfunctions in the current reference-metric basis,
-transform velocities and conserved momentum into Cartesian components, and
-initialize GRHayL metric/conservative/primitive structs. The
-`basis_transform_Cartesian_to_rfm_basis` routine writes GRHayL primitive and
-conservative data back into the NRPy reference-metric basis. These helpers mark
-the boundary between generated NRPy storage conventions and GRHayL's Cartesian
-struct API.
+`basis_transform_rfm_basis_to_Cartesian` reads primitives, conservatives
+and the metric for GRHayL. The neighbor reader
+`basis_transform_rfm_basis_to_Cartesian__read_cons_only` omits primitives.
+Each row of `Q = rfm.UnitVectors` gives a reference unit vector in Cartesian
+components. Both readers apply `Q^T` to rescaled momentum and shift and
+form the Cartesian spatial metric as `exp(4 phi) (I + Q^T h Q)`.
+The full reader also rotates velocity. The first recovery pass and
+`basis_transform_Cartesian_to_rfm_basis` use `Q` for the inverse rotation.
+
+Evidence (descriptive behavior): `basis_transform_rfm_basis_to_Cartesian.py::register_CFunction_basis_transform_rfm_basis_to_Cartesian`; corroboration: `conservatives_to_primitives_routine.py::_build_store_recovered_primitives_code`
 
 `compute_up_index_velocity_time_component_pointwise` uses GRHayL to limit
-the Lorentz factor and update the velocity and `u4Ut`.
+the Lorentz factor and update the velocity and `u4Ut`. Its registrar takes
+no arguments. The same C function serves every orthogonal coordinate system.
+
+Evidence (descriptive behavior): `compute_up_index_velocity_time_component_pointwise.py::register_CFunction_compute_up_index_velocity_time_component_pointwise`
+
 `adjust_hydrodynamic_data` limits primitives and rebuilds conservatives.
 `compute_entropy` uses tabulated temperature or hybrid density and pressure.
 
 `apply_copy_and_outflow_bcs` copies scalar primitives from the nearest
 interior point, zeros optional optical depths and opacities and removes inward transport
-through each outer face using the metric dual of its normal covector. It
-checks outflow after velocity limiting. Inner boundaries require
-`set_parity_on_auxevol=True` to fill primitive fields including `u4Ut` and
-optional optical depths and opacities through the parity map.
+through each outer face using the metric dual of its normal covector.
+If limiting the shifted velocity restores inflow, the kernel fixes
+`v^k = 0` for the face direction `k`. It reduces only the tangential part
+of `v + beta` and recomputes `u4Ut` with GRHayL. If even the minimum speed
+exceeds the Lorentz limit, the kernel reports the incompatible conditions.
+Inner boundaries require `set_parity_on_auxevol=True` to fill primitive fields
+including `u4Ut` and optional optical depths and opacities through the parity map.
+
+Evidence (descriptive behavior): `apply_copy_and_outflow_bcs.py::register_CFunction_apply_copy_and_outflow_bcs`
 
 `diagnostics_nearest` writes `out0d-hydro` samples of primitives and
 conservatives nearest the grid center, including the enabled temperature,
@@ -138,7 +154,7 @@ arrays.
 
 - [diagnostics_nearest.py](../../../nrpy/infrastructures/BHaH/GRoovy/diagnostics_nearest.py) - `register_CFunction_diagnostics_nearest`
 - [compute_stress_energy_tensor.py](../../../nrpy/infrastructures/BHaH/GRoovy/compute_stress_energy_tensor.py) - `register_CFunction_compute_stress_energy_tensor`
-- [fluid.py](../../../nrpy/infrastructures/BHaH/GRoovy/fluid.py) - `check_config`, `cell_thermodynamics`, `normalize_velocity`
+- [fluid.py](../../../nrpy/infrastructures/BHaH/GRoovy/fluid.py) - `check_config`, `register_rescaled_metric`, `read_face_metric`, `cell_thermodynamics`, `normalize_velocity`
 - [register_all_grhd_gridfunctions.py](../../../nrpy/infrastructures/BHaH/GRoovy/register_all_grhd_gridfunctions.py) - `register_all_grhd_gridfunctions`
 - [grhd_rhs_eval.py](../../../nrpy/infrastructures/BHaH/GRoovy/grhd_rhs_eval.py) - `register_CFunction_grhd_rhs_eval`, `grhd_rhs_eval`
 - [calculate_all_source_terms.py](../../../nrpy/infrastructures/BHaH/GRoovy/calculate_all_source_terms.py) - `register_CFunction_calculate_all_source_terms`, `calculate_all_source_terms`
@@ -147,7 +163,7 @@ arrays.
 - [calculate_HLL_flux_dirn_i.py](../../../nrpy/infrastructures/BHaH/GRoovy/calculate_HLL_flux_dirn_i.py) - `register_CFunction_calculate_HLL_flux_dirn_i`, `calculate_HLL_fluxes`
 - [calculate_flux_divergences.py](../../../nrpy/infrastructures/BHaH/GRoovy/calculate_flux_divergences.py) - `register_CFunction_calculate_flux_divergences`, `calculate_flux_divergences`
 - [primitives_to_conservatives_routine.py](../../../nrpy/infrastructures/BHaH/GRoovy/primitives_to_conservatives_routine.py) - `register_CFunction_primitives_to_conservatives_routine`, `primitives_to_conservatives_routine`
-- [conservatives_to_primitives_routine.py](../../../nrpy/infrastructures/BHaH/GRoovy/conservatives_to_primitives_routine.py) - `_select_recovery_mode`, `_build_recovery_helpers`, `register_CFunction_conservatives_to_primitives_routine`, `conservatives_to_primitives_routine`
+- [conservatives_to_primitives_routine.py](../../../nrpy/infrastructures/BHaH/GRoovy/conservatives_to_primitives_routine.py) - `_select_recovery_mode`, `register_CFunction_conservatives_to_primitives_routine`, `conservatives_to_primitives_routine`
 - [basis_transform_rfm_basis_to_Cartesian.py](../../../nrpy/infrastructures/BHaH/GRoovy/basis_transform_rfm_basis_to_Cartesian.py) - `register_CFunction_basis_transform_rfm_basis_to_Cartesian`, `basis_transform_rfm_basis_to_Cartesian`
 - [basis_transform_rfm_basis_to_Cartesian__read_cons_only.py](../../../nrpy/infrastructures/BHaH/GRoovy/basis_transform_rfm_basis_to_Cartesian__read_cons_only.py) - `register_CFunction_basis_transform_rfm_basis_to_Cartesian__read_cons_only`, `basis_transform_rfm_basis_to_Cartesian__read_cons_only`
 - [basis_transform_Cartesian_to_rfm_basis.py](../../../nrpy/infrastructures/BHaH/GRoovy/basis_transform_Cartesian_to_rfm_basis.py) - `register_CFunction_basis_transform_Cartesian_to_rfm_basis`, `basis_transform_Cartesian_to_rfm_basis`

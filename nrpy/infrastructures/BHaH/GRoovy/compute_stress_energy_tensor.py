@@ -21,7 +21,6 @@ from nrpy.infrastructures.BHaH.GRoovy import fluid
 def register_CFunction_compute_stress_energy_tensor(
     CoordSystem: str,
     enable_rfm_precompute: bool,
-    enable_intrinsics: bool,
     OMP_collapse: int,
     enable_GoldenKernels: bool = False,
     evolving_temperature: bool = False,
@@ -35,7 +34,6 @@ def register_CFunction_compute_stress_energy_tensor(
 
     :param CoordSystem: The coordinate system (e.g., "Cartesian", "Spherical").
     :param enable_rfm_precompute: Whether to enable reference metric precomputation.
-    :param enable_intrinsics: Whether to enable SIMD intrinsics for performance.
     :param OMP_collapse: Level of OpenMP loop collapsing.
     :param enable_GoldenKernels: Boolean to enable Golden Kernels (optimized kernels).
     :param evolving_temperature: Whether we're using GRHayL to evolve temperature or not.
@@ -43,7 +41,7 @@ def register_CFunction_compute_stress_energy_tensor(
     :return: None if in registration phase, else the updated NRPy environment.
     """
     # Step 1: Register the function with NRPy's parallel codegen infrastructure
-    fluid.check_config(CoordSystem, simd=enable_intrinsics)
+    fluid.check_config(CoordSystem)
     if pcg.pcg_registration_phase():
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None
@@ -110,18 +108,18 @@ def register_CFunction_compute_stress_energy_tensor(
         gri.BHaHGridFunction.access_gf("T4UU33", gf_array_name="auxevol_gfs"),
     ]
 
-    # Step 9: Generate C code (with SIMD/Golden Kernel support) and wrap in a loop
+    # Step 9: Generate the scalar stress-energy calculation and its grid loop.
     body = lp.simple_loop(
         loop_body=pre_body_str
         + ccg.c_codegen(
             output_vars,
             vars_grid_access,
             enable_fd_codegen=True,
-            enable_simd=enable_intrinsics,
+            enable_simd=False,
             enable_GoldenKernels=enable_GoldenKernels,
         ),
         loop_region="all points",
-        enable_intrinsics=enable_intrinsics,
+        enable_intrinsics=False,
         CoordSystem=CoordSystem,
         enable_rfm_precompute=enable_rfm_precompute,
         read_xxs=not enable_rfm_precompute,
@@ -138,6 +136,6 @@ def register_CFunction_compute_stress_energy_tensor(
         name=name,
         params=params,
         body=body,
-        enable_simd=enable_intrinsics,
+        enable_simd=False,
     )
     return pcg.NRPyEnv()

@@ -1,22 +1,40 @@
-"""Shared checks for GRoovy gridfunctions and cell-centered fluid states."""
+"""
+Check GRoovy gridfunctions and generate metric, velocity and thermodynamic calculations.
+
+Author: Zachariah B. Etienne
+        zachetie **at** gmail **dot* com
+"""
 
 from typing import List
 
-import nrpy.c_codegen as ccg
 import nrpy.grid as gri
 import nrpy.params as par
-import nrpy.reference_metric as refmetric
+from nrpy.infrastructures.BHaH.BHaH_defines_h import register_BHaH_defines
+
+FACE_METRIC_GFS = (
+    "ALPHA_FACEGF",
+    "VET_FACEU0GF",
+    "VET_FACEU1GF",
+    "VET_FACEU2GF",
+    "H_FACEDD00GF",
+    "H_FACEDD01GF",
+    "H_FACEDD02GF",
+    "H_FACEDD11GF",
+    "H_FACEDD12GF",
+    "H_FACEDD22GF",
+    "CF_FACEGF",
+)
+CELL_METRIC_GFS = tuple(gf.replace("_FACE", "") for gf in FACE_METRIC_GFS)
 
 
-def check_config(coords: str = "", simd: bool = False) -> None:
+def check_config(coords: str = "") -> None:
     """
     Check the scalar GRHayL interface before registering a kernel.
 
     :param coords: Coordinate system, if the kernel depends on it.
-    :param simd: Whether the caller requested vectorized fluid operations.
     :raises ValueError: For unsupported precision, geometry or execution modes.
     """
-    if simd or par.parval_from_str("parallelization") == "cuda":
+    if par.parval_from_str("parallelization") == "cuda":
         raise ValueError("GRoovy requires scalar CPU kernels")
     if par.parval_from_str("fp_type") != "double":
         raise ValueError("GRoovy requires double precision for GRHayL")
@@ -112,51 +130,83 @@ def require_primitives(temperature: bool, entropy: bool) -> None:
     require_fields(names, "AUXEVOL")
 
 
-def coordinate_scales(coords: str, golden: bool = False) -> str:
+def register_rescaled_metric() -> None:
     """
-    Evaluate the scale factors for boundary transport.
+    Define the inline GRHayL metric initializer once in BHaH_defines.h.
 
-    :param coords: Orthogonal reference coordinate system.
-    :param golden: Enable Golden Kernels for the scale factors.
-    :return: C code evaluating the coordinate scale factors.
+    Call after parallel registration. The project's additional includes supply
+    ghl.h before BHaH emits the GRoovy definitions.
     """
-    rfm = refmetric.reference_metric[coords]
-    code = ccg.c_codegen(
-        rfm.ReD,
-        [f"scale[{i}]" for i in range(3)],
-        enable_fd_codegen=False,
-        enable_GoldenKernels=golden,
-    )
-    return "double scale[3];\n" + code
+    if __name__ in par.glb_extras_dict.get("BHaH_defines", {}):
+        return
+
+    cf_choice = par.parval_from_str("EvolvedConformalFactor_cf")
+    exp4phi = {"W": "1.0/(cf*cf)", "chi": "1.0/cf", "phi": "exp(4.0*cf)"}[cf_choice]
+    cf_check = "" if cf_choice == "phi" else "if (cf <= 0.0) return false;"
+    definition = rf"""
+/**
+ * Construct the ADM metric in the rescaled orthogonal basis.
+ *
+ * @param[in] q Lapse, rescaled shift, six independent hDD components and conformal variable.
+ * @param[out] metric GRHayL metric and inverse on success.
+ * @return True for a finite positive lapse, positive-definite spatial metric and finite inverse.
+ */
+static inline bool groovy_rescaled_metric(const double q[11], ghl_metric_quantities *metric) {{
+  for (int n = 0; n < 11; ++n)
+    if (!isfinite(q[n])) return false;
+
+  const double alpha = q[0], cf = q[10];
+  if (alpha <= 0.0) return false;
+  {cf_check}
+  const double scale = {exp4phi};
+  if (!isfinite(scale) || scale <= 0.0) return false;
+
+  // gamma_ij = exp(4 phi) (delta_ij + h_ij) in the rescaled basis.
+  const double xx = scale*(1.0 + q[4]), xy = scale*q[5], xz = scale*q[6];
+  const double yy = scale*(1.0 + q[7]), yz = scale*q[8], zz = scale*(1.0 + q[9]);
+  const double minor = xx*yy - xy*xy;
+  const double det = xx*(yy*zz - yz*yz) + xy*(yz*xz - xy*zz) + xz*(xy*yz - yy*xz);
+  if (xx <= 0.0 || !isfinite(minor) || minor <= 0.0 || !isfinite(det) || det <= 0.0)
+    return false;
+
+  ghl_initialize_metric(alpha, q[1], q[2], q[3], xx, xy, xz, yy, yz, zz, metric);
+  for (int i = 0; i < 3; ++i)
+    for (int j = i; j < 3; ++j)
+      if (!isfinite(metric->gammaUU[i][j])) return false;
+  return isfinite(metric->lapseinv2) && metric->lapseinv2 > 0.0;
+}} // END FUNCTION: groovy_rescaled_metric
+"""
+    register_BHaH_defines(__name__, definition)
 
 
-def normalize_velocity(metric: str, parameters: str = "&commondata->ghl_params") -> str:
+def read_face_metric() -> str:
+    """
+    Read the interpolated face fields at the current grid index.
+
+    :return: C declarations of the face data and checked GRHayL metric.
+    """
+    reads = ", ".join(f"auxevol_gfs[IDX4pt({gf}, index)]" for gf in FACE_METRIC_GFS)
+    return rf"""
+    const double face[11] = {{{reads}}};
+    ghl_metric_quantities metric;
+    if (!groovy_rescaled_metric(face, &metric))
+      ghl_error("Invalid face metric at index %d\n", index);
+"""
+
+
+def normalize_velocity(metric: str) -> str:
     """
     Limit the transport velocity and refresh u^0 using the current metric.
 
     :param metric: Array holding metric fields.
-    :param parameters: Pointer to the GRHayL parameters.
     :return: C call in the rescaled basis.
     """
-    fields = [
-        "ALPHA",
-        "VETU0",
-        "VETU1",
-        "VETU2",
-        "HDD00",
-        "HDD01",
-        "HDD02",
-        "HDD11",
-        "HDD12",
-        "HDD22",
-        "CF",
-    ]
-    args = [f"{metric}[IDX4({name}GF,i0,i1,i2)]" for name in fields]
+    args = [f"{metric}[IDX4({gf},i0,i1,i2)]" for gf in CELL_METRIC_GFS]
     args.extend(
         f"&auxevol_gfs[IDX4({name}GF,i0,i1,i2)]"
         for name in ["RESCALEDVU0", "RESCALEDVU1", "RESCALEDVU2", "U4UT"]
     )
-    return f"compute_up_index_velocity_time_component_pointwise(commondata, params, {parameters}, {', '.join(args)});\n"
+    return f"compute_up_index_velocity_time_component_pointwise(&commondata->ghl_params, {', '.join(args)});\n"
 
 
 def cell_thermodynamics(temperature: bool, entropy: bool) -> str:

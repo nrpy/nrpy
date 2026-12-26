@@ -13,10 +13,9 @@ import sympy as sp
 
 import nrpy.c_codegen as ccg
 import nrpy.c_function as cfc
-import nrpy.equations.basis_transforms.jacobians as bt
 import nrpy.helpers.parallel_codegen as pcg
-import nrpy.indexedexp as ixp
 import nrpy.reference_metric as refmetric
+from nrpy.equations.rotation.SO3_rotations import SO3Expressions
 from nrpy.infrastructures.BHaH.GRoovy import fluid
 
 
@@ -59,38 +58,15 @@ def register_CFunction_basis_transform_Cartesian_to_rfm_basis(
     params += "const int i0, const int i1, const int i2, REAL *restrict xx[3], "
     params += "REAL *restrict auxevol_gfs, REAL *restrict evol_gfs"
 
-    # Step 3: Define reference metric and symbolic variables
-    # GRHayL typically works with Cartesian components,
-    # so we define symbols for Cartesian velocity (v) and momentum (S).
-    rfm = refmetric.reference_metric[CoordSystem]
+    # Step 3: Each row of Q is a reference unit vector in Cartesian components.
+    # The same rotation maps velocity and covariant momentum to rescaled components.
+    Q = refmetric.reference_metric[CoordSystem].UnitVectors
+    vU_Cart = list(sp.symbols("vx vy vz", real=True))
+    StildeD_Cart = list(sp.symbols("S_x S_y S_z", real=True))
+    rescaledvU = SO3Expressions.apply_R_to_vector(Q, vU_Cart)
+    rescaledStildeD = SO3Expressions.apply_R_to_vector(Q, StildeD_Cart)
 
-    vx, vy, vz = sp.symbols("vx vy vz")
-    S_x, S_y, S_z = sp.symbols("S_x S_y S_z")
-    vU_Cart = [vx, vy, vz]
-    StildeD_Cart = [S_x, S_y, S_z]
-    basis_transforms = bt.basis_transforms[CoordSystem]
-
-    # Step 4: Perform Symbolic Basis Transformations
-    # Convert vectors from Cartesian basis to the specific reference metric basis (e.g., Spherical)
-    # using Jacobian matrices.
-    vU = basis_transforms.basis_transform_vectorU_from_Cartesian_to_rfmbasis(vU_Cart)
-
-    StildeD = basis_transforms.basis_transform_vectorD_from_Cartesian_to_rfmbasis(
-        StildeD_Cart
-    )
-
-    # Step 5: Rescale vectors
-    # NRPy+ typically rescales vectors by reference metric scale factors (rfm.ReU)
-    # to cancel scale factors on regular coordinate charts.
-    # v^i_rescaled = v^i / ReU[i]
-    # S_i_rescaled = S_i * ReU[i] (Covariant vectors scale inversely to Contravariant)
-    rescaledvU = ixp.zerorank1()
-    rescaledStildeD = ixp.zerorank1()
-    for i in range(3):
-        rescaledvU[i] = vU[i] / rfm.ReU[i]
-        rescaledStildeD[i] = StildeD[i] * rfm.ReU[i]
-
-    # Step 6: Generate C code to read coordinates and copy Scalar quantities
+    # Step 4: Generate C code to read coordinates and copy scalar quantities
     # Scalars (Density, Pressure, Entropy, etc.) do not require basis transforms.
     read_rfm_xx_arrays = r"""
     MAYBE_UNUSED const REAL xx0 = xx[0][i0];
@@ -142,7 +118,7 @@ def register_CFunction_basis_transform_Cartesian_to_rfm_basis(
 
 """
 
-    # Step 7: Generate C code for vector quantities
+    # Step 5: Generate C code for vector quantities
     # Map the symbolically transformed and rescaled variables to the output grid functions.
     lhs = [
         "auxevol_gfs[IDX4(RESCALEDVU0GF, i0, i1, i2)]",
@@ -162,14 +138,15 @@ def register_CFunction_basis_transform_Cartesian_to_rfm_basis(
     ]
 
     expr_body = ccg.c_codegen(
-        [sp.factor_terms(sp.cancel(expr)) for expr in rhs],
+        rhs,
         lhs,
         enable_simd=False,
         enable_fd_codegen=False,
+        include_braces=False,
         enable_GoldenKernels=enable_GoldenKernels,
     )
 
-    # Step 8: Register the final C function
+    # Step 6: Register the final C function
     cfc.register_CFunction(
         include_CodeParameters_h=True,
         includes=includes,

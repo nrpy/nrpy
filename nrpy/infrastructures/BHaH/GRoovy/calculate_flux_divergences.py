@@ -25,7 +25,6 @@ def register_CFunction_calculate_flux_divergences(
     CoordSystem: str,
     enable_rfm_precompute: bool,
     OMP_collapse: int,
-    enable_intrinsics: bool = False,
     enable_GoldenKernels: bool = False,
     evolving_temperature: bool = False,
     evolving_entropy: bool = False,
@@ -37,7 +36,6 @@ def register_CFunction_calculate_flux_divergences(
     :param enable_rfm_precompute: Whether to enable reference metric
         precomputation.
     :param OMP_collapse: Level of OpenMP loop collapsing.
-    :param enable_intrinsics: Whether to enable SIMD.
     :param enable_GoldenKernels: Boolean to enable Golden Kernels.
     :param evolving_temperature: Whether temperature and electron fraction are
         evolved.
@@ -45,7 +43,7 @@ def register_CFunction_calculate_flux_divergences(
     :return: None if in registration phase, else the updated NRPy environment.
     """
     # Step 1: Register the function with NRPy's parallel codegen infrastructure.
-    fluid.check_config(CoordSystem, simd=enable_intrinsics)
+    fluid.check_config(CoordSystem)
     if pcg.pcg_registration_phase():
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None
@@ -191,7 +189,7 @@ def register_CFunction_calculate_flux_divergences(
         verbose=False,
         include_braces=False,
         enable_fd_codegen=True,
-        enable_simd=enable_intrinsics,
+        enable_simd=False,
         enable_GoldenKernels=enable_GoldenKernels,
     )
 
@@ -263,7 +261,7 @@ def register_CFunction_calculate_flux_divergences(
     loop_body = lp.simple_loop(
         loop_body=full_body,
         loop_region="interior",
-        enable_intrinsics=enable_intrinsics,
+        enable_intrinsics=False,
         CoordSystem=CoordSystem,
         enable_rfm_precompute=enable_rfm_precompute,
         read_xxs=not enable_rfm_precompute,
@@ -280,7 +278,7 @@ def register_CFunction_calculate_flux_divergences(
         name=name,
         params=params,
         body=pre_loop + loop_body,
-        enable_simd=enable_intrinsics,
+        enable_simd=False,
     )
     return pcg.NRPyEnv()
 

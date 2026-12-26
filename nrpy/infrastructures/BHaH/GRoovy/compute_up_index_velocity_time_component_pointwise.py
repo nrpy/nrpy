@@ -12,45 +12,30 @@ from typing import Union, cast
 import nrpy.c_function as cfc
 import nrpy.helpers.parallel_codegen as pcg
 from nrpy.infrastructures.BHaH.GRoovy import fluid
-from nrpy.infrastructures.BHaH.GRoovy.interpolate_metric_gfs_to_cell_faces import (
-    rescaled_metric_prefunc,
-)
 
 
-def register_CFunction_compute_up_index_velocity_time_component_pointwise(
-    CoordSystem: str,
-    enable_rfm_precompute: bool,
-    enable_GoldenKernels: bool = False,
-) -> Union[None, pcg.NRPyEnv_type]:
+def register_CFunction_compute_up_index_velocity_time_component_pointwise() -> (
+    Union[None, pcg.NRPyEnv_type]
+):
     """
-    Register function to compute the time-component of the four-velocity, in a point-wise fashion.
+    Register the GRHayL velocity limiter and u^0 calculation in the rescaled basis.
 
-    This function calculates u^0 based on the 3-velocity and metric. It also enforces
-    a physical speed limit (gamma cap) by rescaling the velocity if the Lorentz factor
-    exceeds a maximum value.
-
-    :param CoordSystem: The coordinate system.
-    :param enable_rfm_precompute: Whether to enable reference metric precomputation.
-    :param enable_GoldenKernels: Boolean to enable Golden Kernels.
-
-    :return: None if in registration phase, else the updated NRPy environment.
+    :return: None during parallel registration, otherwise the updated NRPy environment.
     """
-    # Step 1: Register the function with NRPy's parallel codegen infrastructure
-    fluid.check_config(CoordSystem)
+    # Step 1: Register the coordinate-independent kernel.
+    fluid.check_config()
     if pcg.pcg_registration_phase():
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None
 
-    # The public options do not affect the GRHayL pointwise call.
-    del enable_rfm_precompute, enable_GoldenKernels
-
     # Step 2: Set up C function headers and signature
+    fluid.register_rescaled_metric()
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
 
     desc = "Limit the rescaled transport velocity and compute u^0 in the same basis"
     cfunc_type = "void"
     name = "compute_up_index_velocity_time_component_pointwise"
-    params = "const commondata_struct *restrict commondata, const params_struct *restrict params, const ghl_parameters *restrict ghl_params, "
+    params = "const ghl_parameters *restrict ghl_params, "
     params += "const double alpha, const double vetU0, const double vetU1, const double vetU2, "
     params += "const double hDD00, const double hDD01, const double hDD02, "
     params += (
@@ -86,10 +71,8 @@ def register_CFunction_compute_up_index_velocity_time_component_pointwise(
         includes=includes,
         desc=desc,
         cfunc_type=cfunc_type,
-        CoordSystem_for_wrapper_func=CoordSystem,
         name=name,
         params=params,
-        prefunc=rescaled_metric_prefunc(),
         body=body,
         enable_simd=False,
     )

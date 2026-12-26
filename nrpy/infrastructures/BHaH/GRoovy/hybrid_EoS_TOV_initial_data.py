@@ -175,7 +175,7 @@ for (int grid = 0; grid < commondata->NUMGRIDS; grid++) {
     )
 
     body += r"""
-} // END LOOP over grids
+} // END LOOP: for grid over TOV grids
 
 free(ID_persist.r_Schw_arr);
 free(ID_persist.rho_energy_arr);

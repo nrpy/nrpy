@@ -12,6 +12,7 @@ from . import (
     compute_up_index_velocity_time_component_pointwise,
     conservatives_to_primitives_routine,
     diagnostics_nearest,
+    fluid,
     grhd_rhs_eval,
     hybrid_EoS_TOV_initial_data,
     interpolate_metric_gfs_to_cell_faces,

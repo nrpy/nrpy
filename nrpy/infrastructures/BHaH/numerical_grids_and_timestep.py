@@ -137,7 +137,7 @@ for (int axis = 0; axis < 3; ++axis) {{
     exit(EXIT_FAILURE);
   }}
   points *= full_length;
-}}
+}} // END LOOP: for axis over grid dimensions
 // IDX4pt uses signed integer offsets within each field group.
 #if defined(NUM_EVOL_GFS) && defined(NUM_AUXEVOL_GFS)
 if (NUM_EVOL_GFS > INT_MAX / points || NUM_AUXEVOL_GFS > INT_MAX / points) {{
