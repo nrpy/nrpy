@@ -102,7 +102,7 @@ def register_CFunction_progress_indicator(
       const double eta = (commondata->t_final - commondata->time) / rate;
       if (isfinite(eta) && eta > 0 && eta <= INT_MAX)
         remaining = (int)eta;
-    }
+    } // END IF: finite positive evolution rate
   } // END IF: elapsed time and iteration advanced
   const int time_remaining__hrs = remaining / 3600;
   const int time_remaining__mins = remaining / 60 % 60;

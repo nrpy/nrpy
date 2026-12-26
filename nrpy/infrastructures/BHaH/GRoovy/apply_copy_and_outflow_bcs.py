@@ -81,7 +81,7 @@ def register_CFunction_apply_copy_and_outflow_bcs(
         fields.extend(["YEGF", "TEMPERATUREGF"])
     if evolving_entropy:
         fields.append("SGF")
-    body = f"""
+    body = rf"""
   const bc_info_struct *bc_info = &bcstruct->bc_info;
   const int NUM_PRIM_GFs = {len(fields)};
   const int prims_gfs[] = {{{", ".join(fields)}}};

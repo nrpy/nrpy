@@ -55,7 +55,7 @@ static inline bool c2p_limit_and_convert(const ghl_parameters *params, const ghl
     return false;
   ghl_compute_conservs(metric, aux, p, c);
   return c2p_complete_state(c);
-}
+} // END FUNCTION: c2p_limit_and_convert
 
 static inline void c2p_atmosphere(const ghl_parameters *params, const ghl_eos_parameters *eos, const ghl_metric_quantities *metric,
                                   const ghl_ADM_aux_quantities *aux, ghl_primitive_quantities *p, bool *speed_limited, ghl_conservative_quantities *c,

@@ -62,6 +62,8 @@ accuracy for smooth point values. Each thread keeps its own face data. The
 kernel retries with a linear interpolant if the lapse, conformal factor,
 shift or spatial metric fails validation. A second failure stops the run.
 
+Evidence (descriptive behavior): `interpolate_metric_gfs_to_cell_faces.py::register_CFunction_interpolate_metric_gfs_to_cell_faces`
+
 `reconstruction_loop` uses WENO-Z or MC, requiring at least three or two ghost
 layers respectively. The metric interpolant needs two layers. GRHayL limits
 each face state and computes its velocity and `u^0`. If necessary, the kernel
@@ -69,12 +71,16 @@ retries with the adjacent cell state. Only temperature evolution uses table
 bounds on reconstructed density, electron fraction and entropy. Hybrid
 entropy must be nonnegative.
 
+Evidence (descriptive behavior): `reconstruction_loop.py::_register_reconstruction_loops` and `reconstruction_loop.py::_scheme_settings`
+
 `calculate_HLL_flux_dirn_i` registers `calculate_HLL_fluxes_direction_0`,
 `calculate_HLL_fluxes_direction_1` and `calculate_HLL_fluxes_direction_2`.
 Each kernel checks the EOS results on both sides, computes the characteristic
 speeds and supplies normalized weights and dissipation to `calculate_HLL_fluxes`.
 For a speed sum below `1e-100` it uses equal speeds of `1e-100`, except when
 exactly one speed is positive and the flux is purely upwind.
+
+Evidence (descriptive behavior): `calculate_HLL_flux_dirn_i.py::register_CFunction_calculate_HLL_flux_dirn_i`
 
 `calculate_flux_divergences` adds the flux-difference contribution back to the
 RHS. It computes the reference-metric rescaling factors and their derivatives,
@@ -90,8 +96,8 @@ rescaled back into the evolved `rescaledstildeD` basis.
 Temperature evolution evaluates the table at the supplied temperature and
 stores bounded inputs and the resulting pressure before evaluating the
 symbolic expressions. The stress kernel fills the symmetric `T4UU` fields
-for BSSN. For tabulated entropy per baryon, `S_star = rho_star * S`.
-Hybrid entropy uses `S_star = alpha * e6phi * u^0 * S`.
+for BSSN. See [GRHD](../../equations/grhd.md#conserved-variables-fluxes-and-geometric-source-terms)
+for the hybrid and tabulated definitions of `S_star`.
 
 `conservatives_to_primitives_routine` selects `Hybrid`, `HybridEntropy`,
 `Tabulated` or `TabulatedEntropy`. Tabulated guesses use the transported
@@ -101,6 +107,8 @@ recomputed conservatives after limiting. Fixed-temperature recovery uses
 Palenzuela. Failed local recoveries can retry with valid interior neighbor
 data or reset to atmosphere. Recovery finishes before a separate pass
 rewrites the conservatives, so all neighbors see the same input.
+
+Evidence (descriptive behavior): `conservatives_to_primitives_routine.py::_build_conservatives_to_primitives_routine_body` and `conservatives_to_primitives_routine.py::register_CFunction_conservatives_to_primitives_routine`
 
 The spherical robust recovery reference checks generated C text. It does
 not run GRHayL or measure recovery errors.
@@ -159,11 +167,11 @@ arrays.
 - [grhd_rhs_eval.py](../../../nrpy/infrastructures/BHaH/GRoovy/grhd_rhs_eval.py) - `register_CFunction_grhd_rhs_eval`, `grhd_rhs_eval`
 - [calculate_all_source_terms.py](../../../nrpy/infrastructures/BHaH/GRoovy/calculate_all_source_terms.py) - `register_CFunction_calculate_all_source_terms`, `calculate_all_source_terms`
 - [interpolate_metric_gfs_to_cell_faces.py](../../../nrpy/infrastructures/BHaH/GRoovy/interpolate_metric_gfs_to_cell_faces.py) - `register_CFunction_interpolate_metric_gfs_to_cell_faces`, `interpolate_metric_gfs_to_cell_faces`
-- [reconstruction_loop.py](../../../nrpy/infrastructures/BHaH/GRoovy/reconstruction_loop.py) - `_scheme_settings`, `_build_reconstruction_body`, `reconstruction_loop`, `reconstruction_entropy_loop`
+- [reconstruction_loop.py](../../../nrpy/infrastructures/BHaH/GRoovy/reconstruction_loop.py) - `_scheme_settings`, `_build_reconstruction_body`, `_register_reconstruction_loops`, `reconstruction_loop`, `reconstruction_entropy_loop`
 - [calculate_HLL_flux_dirn_i.py](../../../nrpy/infrastructures/BHaH/GRoovy/calculate_HLL_flux_dirn_i.py) - `register_CFunction_calculate_HLL_flux_dirn_i`, `calculate_HLL_fluxes`
 - [calculate_flux_divergences.py](../../../nrpy/infrastructures/BHaH/GRoovy/calculate_flux_divergences.py) - `register_CFunction_calculate_flux_divergences`, `calculate_flux_divergences`
 - [primitives_to_conservatives_routine.py](../../../nrpy/infrastructures/BHaH/GRoovy/primitives_to_conservatives_routine.py) - `register_CFunction_primitives_to_conservatives_routine`, `primitives_to_conservatives_routine`
-- [conservatives_to_primitives_routine.py](../../../nrpy/infrastructures/BHaH/GRoovy/conservatives_to_primitives_routine.py) - `_select_recovery_mode`, `register_CFunction_conservatives_to_primitives_routine`, `conservatives_to_primitives_routine`
+- [conservatives_to_primitives_routine.py](../../../nrpy/infrastructures/BHaH/GRoovy/conservatives_to_primitives_routine.py) - `_select_recovery_mode`, `_build_conservatives_to_primitives_routine_body`, `register_CFunction_conservatives_to_primitives_routine`, `conservatives_to_primitives_routine`
 - [basis_transform_rfm_basis_to_Cartesian.py](../../../nrpy/infrastructures/BHaH/GRoovy/basis_transform_rfm_basis_to_Cartesian.py) - `register_CFunction_basis_transform_rfm_basis_to_Cartesian`, `basis_transform_rfm_basis_to_Cartesian`
 - [basis_transform_rfm_basis_to_Cartesian__read_cons_only.py](../../../nrpy/infrastructures/BHaH/GRoovy/basis_transform_rfm_basis_to_Cartesian__read_cons_only.py) - `register_CFunction_basis_transform_rfm_basis_to_Cartesian__read_cons_only`, `basis_transform_rfm_basis_to_Cartesian__read_cons_only`
 - [basis_transform_Cartesian_to_rfm_basis.py](../../../nrpy/infrastructures/BHaH/GRoovy/basis_transform_Cartesian_to_rfm_basis.py) - `register_CFunction_basis_transform_Cartesian_to_rfm_basis`, `basis_transform_Cartesian_to_rfm_basis`

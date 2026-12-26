@@ -222,13 +222,13 @@ def _register_reconstruction_loops(
             else:
                 centered = f"{field}GF"
                 face = f"{field}_{side}GF"
-            face_limits += f"""
+            face_limits += rf"""
             state.{member} = retry ? auxevol_gfs[IDX4pt({centered}, adjacent)]
                                    : auxevol_gfs[IDX4pt({face}, index)];
             if (!isfinite(state.{member})) continue;
 """
             stores += f"auxevol_gfs[IDX4pt({face}, index)] = state.{member};\n"
-        face_limits += """
+        face_limits += r"""
             if (state.rho <= 0.0) continue;
 """
         if evolving_temperature:
@@ -238,7 +238,7 @@ def _register_reconstruction_loops(
             face_limits += "if (state.press < 0.0) continue;\n"
         if evolving_entropy:
             face_limits += "const ghl_primitive_quantities original = state;\n"
-        face_limits += """
+        face_limits += r"""
             bool limited = false;
             if (ghl_enforce_primitive_limits_and_compute_u0(ghl_params, eos, &metric, &state, &limited) != ghl_success ||
                 !isfinite(state.rho) || state.rho <= 0.0 ||
@@ -253,14 +253,14 @@ def _register_reconstruction_loops(
                 if evolving_temperature
                 else "state.press == original.press"
             )
-            face_limits += f"""
+            face_limits += rf"""
             // Keep the advected entropy for an unchanged thermodynamic state.
             if (state.rho == original.rho && {unchanged})
               state.entropy = original.entropy;
             if (!isfinite(state.entropy)) continue;
 """
             if evolving_temperature:
-                face_limits += """
+                face_limits += r"""
             ghl_tabulated_enforce_bounds_rho_Ye_S(eos, &state.rho, &state.Y_e, &state.entropy);
 """
             else:

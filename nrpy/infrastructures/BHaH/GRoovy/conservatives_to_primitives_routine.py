@@ -567,7 +567,7 @@ Finish interior neighbor retries before rewriting conservatives.
 
     # File-local checks shared by recovery and the conservative rewrite.
     prefunc = (
-        f"""
+        rf"""
 enum {{
   c2p_table = {int(evolving_temperature)},
   c2p_entropy = {int(evolving_entropy)},
@@ -644,7 +644,7 @@ static inline bool c2p_limit_and_convert(
     return false;
   ghl_compute_conservs(metric, aux, p, c);
   return c2p_complete_state(c);
-}
+} // END FUNCTION: c2p_limit_and_convert
 
 static inline void c2p_atmosphere(
     const ghl_parameters *params, const ghl_eos_parameters *eos,

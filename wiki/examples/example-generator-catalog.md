@@ -24,7 +24,7 @@ Run `python -m nrpy.examples.<module> [flags]` from the repository root ([Build 
 | `dendro_bssn.py` | `[--project-dir D] [--fd-order {4,6,8}] [--conformal-factor {W,chi}] [--ybs-{gamma,momentum}]` | `dendro-validation`, `dendrolib-canary` | [Dendro BSSN](../infrastructures/dendro/bssn-application-wiring.md) |
 | `dendro_fccz4.py` | `[--project-dir D] [--fd-order {4,6,8}] [--conformal-factor {W,chi}] [--ybs-{gamma,momentum}]` | `dendro-validation`, `dendrolib-canary` | [Dendro fCCZ4](../infrastructures/dendro/fccz4-application-wiring.md) |
 | `groovy_TOV_BSSN.py` | none (Ev: `groovy_TOV_BSSN.py::parser`) | manual only; not invoked in CI | [Matter TOV Workflows](matter-tov-workflows.md) |
-| `hydro_without_hydro.py` | `[--cuda] [--floating_point_precision double]` | Ubuntu/macOS OpenMP `make` build (`--cuda` in local script only) | [Matter TOV Workflows](matter-tov-workflows.md) |
+| `hydro_without_hydro.py` | `[--cuda] [--floating_point_precision double]` (Ev: `hydro_without_hydro.py::parser`) | Ubuntu/macOS OpenMP `make` build (`--cuda` in local script only) | [Matter TOV Workflows](matter-tov-workflows.md) |
 | `kasner_exact_evolution.py` | `[--floating_point_precision TYPE]` (`--cuda` rejected by `GeneralRFM`) | manual OpenMP route; not invoked in CI | [Standalone GR/BHaH](standalone-gr-bhah.md) |
 | `manga_bhah_lib.py` | none (`create_lib=True`) | commented out in `main.yml` | [Matter TOV Workflows](matter-tov-workflows.md) |
 | `mass_geodesic_integrator.py` | none (requires GSL) | manual single-ray route | [Geodesic Raytracing](geodesic-raytracing.md) |

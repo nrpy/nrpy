@@ -247,11 +247,13 @@
 #endif // ifdef/elif block to determine which style, if any, SIMD is applicable
 
 #if SIMD_WIDTH == 1
-#define ReadSIMD_rfm(values, remaining) ReadSIMD(values)
+#define READ_SIMD_RFM(values, remaining) ReadSIMD((values))
 #else
+#define READ_SIMD_RFM(values, remaining) read_simd_rfm((values), (remaining))
+
 // A vector may straddle the end of a precomputed reference-metric row.
 // Repeat the first valid value in unused lanes to avoid singular factors.
-static inline REAL_SIMD_ARRAY ReadSIMD_rfm(const double *values, const int remaining) {
+static inline REAL_SIMD_ARRAY read_simd_rfm(const double *values, const int remaining) {
   if (remaining >= SIMD_WIDTH)
     return ReadSIMD(values);
 #if defined(__AVX512F__)
@@ -263,7 +265,7 @@ static inline REAL_SIMD_ARRAY ReadSIMD_rfm(const double *values, const int remai
     tail[i] = values[i < remaining ? i : 0];
   return ReadSIMD(tail);
 #endif
-} // END FUNCTION: ReadSIMD_rfm
+} // END FUNCTION: read_simd_rfm
 #endif // SIMD_WIDTH == 1
 
 #endif // __SIMD_INTRINSICS_H__

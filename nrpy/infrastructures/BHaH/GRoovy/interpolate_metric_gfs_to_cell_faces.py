@@ -28,6 +28,11 @@ def register_CFunction_interpolate_metric_gfs_to_cell_faces(
         pcg.register_func_call(f"{__name__}.{cast(FT, cfr()).f_code.co_name}", locals())
         return None
 
+    desc = "Interpolate metric point values to cell faces"
+    cfunc_type = "void"
+    name = "interpolate_metric_gfs_to_cell_faces"
+    params = "const commondata_struct *restrict commondata, const params_struct *params, const int flux_dirn, const REAL *restrict in_gfs, REAL *auxevol_gfs"
+
     fluid.require_metric("EVOL" if evolving_spacetime else "AUXEVOL")
     fluid.register_rescaled_metric()
     inputs = "in_gfs" if evolving_spacetime else "auxevol_gfs"
@@ -71,10 +76,10 @@ def register_CFunction_interpolate_metric_gfs_to_cell_faces(
     cfc.register_CFunction(
         include_CodeParameters_h=True,
         includes=["BHaH_defines.h", "BHaH_function_prototypes.h"],
-        desc="Interpolate metric point values to cell faces",
-        cfunc_type="void",
-        name="interpolate_metric_gfs_to_cell_faces",
-        params="const commondata_struct *restrict commondata, const params_struct *params, const int flux_dirn, const REAL *restrict in_gfs, REAL *auxevol_gfs",
+        desc=desc,
+        cfunc_type=cfunc_type,
+        name=name,
+        params=params,
         body=body,
     )
     return pcg.NRPyEnv()

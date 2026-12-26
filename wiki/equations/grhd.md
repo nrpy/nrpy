@@ -98,14 +98,17 @@ Evidence (descriptive behavior): `grhd/characteristic_speeds.py::find_cp_cm` and
 These helpers assume caller-supplied physical states and usable denominators.
 `flux_dirn` is used as a spatial index and is not range-checked; intended values
 are `0`, `1`, or `2`. `find_cp_cm` divides by the quadratic coefficient `a`.
-`HLL_solver` uses equal tiny speeds for an explicitly zero speed sum.
-Symbolic speeds still require a nonzero denominator at evaluation.
-[GRoovy](../infrastructures/bhah/groovy-grhd-runtime.md) checks speeds
-at run time and passes `wave_weights` to bypass the symbolic division.
 `find_cmax_cmin` uses one face metric for both reconstructed states.
 The HLL flux and its nonnegative speed bounds are
 [Duez et al., Eq. (48)](https://arxiv.org/pdf/astro-ph/0503420v2)
 and the definitions immediately before it.
+
+`HLL_solver` uses equal tiny speeds for an explicitly zero speed sum.
+Symbolic speeds still require a nonzero denominator at evaluation.
+[GRoovy](../infrastructures/bhah/groovy-grhd-runtime.md) checks speeds
+at run time and passes `wave_weights` to bypass the symbolic division.
+
+Evidence (descriptive behavior): `grhd/HLL_fluxes.py::HLL_solver` and `grhd/HLL_fluxes.py::calculate_HLL_fluxes`
 
 `calculate_Tmunu_and_contractions_from_equations` overwrites the supplied
 Cartesian equation object's metric and fluid attributes, then computes its
@@ -113,7 +116,7 @@ conserved variables and physical fluxes for one reconstructed face state.
 `grhd.HLL_fluxes.calculate_HLL_fluxes` passes a Cartesian `GRHD_Equations`
 object for each state. `grmhd.HLL_fluxes.calculate_HLL_fluxes` passes a
 Cartesian `GRMHD_Equations` object with its magnetic field assigned.
-The GRHD `calculate_HLL_fluxes` obtains `cmin` and `cmax` and applies
+Without `wave_weights`, GRHD `calculate_HLL_fluxes` obtains `cmin` and `cmax` and applies
 `HLL_solver` to `rho_star`, `Ye_star`, `S_star`, `tau_tilde`, and each
 component of `S_tildeD`.
 

@@ -22,11 +22,13 @@ Evidence (descriptive behavior): `numerical_grids_and_timestep.py::register_CFun
 
 ### Reference-Metric Precompute And Fisheye Parameters
 
-Standard non-`GeneralRFM` precompute (`rfm_precompute.py`) identifies coordinate-dependent reference-metric subexpressions, defines `rfm_struct`, and registers host/CUDA `rfm_precompute_malloc`, `rfm_precompute_defines`, and `rfm_precompute_free`. For AVX-512, `ReadSIMD_rfm` masks lanes beyond the allocated radial or first-coordinate row of a precomputed array. Gridfunction accesses use separate SIMD operations.
+Standard non-`GeneralRFM` precompute (`rfm_precompute.py`) identifies coordinate-dependent reference-metric subexpressions, defines `rfm_struct`, and registers host/CUDA `rfm_precompute_malloc`, `rfm_precompute_defines`, and `rfm_precompute_free`. For AVX-512, `READ_SIMD_RFM` masks lanes beyond the allocated radial or first-coordinate row of a precomputed array. Gridfunction accesses use separate SIMD operations.
+
+Evidence (descriptive behavior): `rfm_precompute.py::ReferenceMetricPrecompute` and `simd_intrinsics.h::READ_SIMD_RFM`
 
 For `GeneralRFM_fisheyeN*` and `GeneralRFM_spheroidal_fisheyeN*`, `generalrfm_precompute.py` stores `ghatDD`, `ghatUU`, `detgammahat`, `ghatDDdD`, and `ghatDDdDD` in `AUXEVOL` gridfunctions, rejecting CUDA and unsupported providers. `generalrfm_cart_to_xx.py` registers a coordinate-specialized `generalrfm_Cart_to_xx` solver returning nonzero on non-convergence. The radial provider inverts one physical radius; the spheroidal provider solves for one raw radius and recovers the xy and z raw coordinates with separate scale factors. `fisheye/phys_params_to_fisheye.py` registers physical fisheye `CodeParameter` entries in `commondata_struct` and emits post-`params_struct_set_to_default()` conversion hooks. The radial conversion computes `fisheye_a*`, `fisheye_R*`, `fisheye_s*`, and `fisheye_c`; the spheroidal conversion computes separate `fisheye_xy_*` and `fisheye_z_*` parameters.
 
-Evidence (descriptive behavior): `rfm_precompute.py::ReferenceMetricPrecompute`; `generalrfm_precompute.py`; `generalrfm_cart_to_xx.py`; `fisheye/phys_params_to_fisheye.py`.
+Evidence (descriptive behavior): `generalrfm_precompute.py`; `generalrfm_cart_to_xx.py`; `fisheye/phys_params_to_fisheye.py`.
 
 For `GeneralRFM_inverse_fisheyeN*`, grid initialization copies physical layer
 parameters into `params_struct`. `inverse_fisheye_phys_Rj` sets the equatorial
@@ -54,7 +56,7 @@ Evidence (generated evidence): `xx_tofrom_Cart.py::register_CFunction_xx_to_Cart
 
 ## Sources
 
-- [simd_intrinsics.h](../../../nrpy/helpers/simd_intrinsics.h) - `ReadSIMD_rfm`
+- [simd_intrinsics.h](../../../nrpy/helpers/simd_intrinsics.h) - `READ_SIMD_RFM`
 - [coding_style.md](../../../coding_style.md) - `## Coordinate Bounds-Check Prohibition`
 - [reference_metric.py](../../../nrpy/reference_metric.py) - `ReferenceMetric.radial_like_dirns`
 - [numerical_grids_and_timestep.py](../../../nrpy/infrastructures/BHaH/numerical_grids_and_timestep.py) - `register_CFunctions`, `register_CFunction_numerical_grid_params_Nxx_dxx_xx`, `register_CFunction_numerical_grids_and_timestep`, `register_CFunction_cfl_limited_timestep`, `register_CFunction_ds_min_single_pt`, `register_CFunction_ds_min_radial_like_dirns_single_pt`

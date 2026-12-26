@@ -68,7 +68,8 @@ void numerical_grid_params_Nxx_dxx_xx__rfm__Cartesian(const commondata_struct *r
   int points = 1;
   for (int axis = 0; axis < 3; ++axis) {
     const int n = *length[axis];
-    const double scaled = apply_convergence_factor_and_set_xxminmax_defaults && n != 2 ? n * (double)commondata->convergence_factor : n;
+    // Round the product in REAL and preserve unscaled integer lengths exactly.
+    const double scaled = apply_convergence_factor_and_set_xxminmax_defaults && n != 2 ? (REAL)(n * commondata->convergence_factor) : (double)n;
     if (n <= 0 || !isfinite(scaled) || scaled < 1 || scaled > INT_MAX - 2 * NGHOSTS) {
       fprintf(stderr, "Invalid grid length %g along axis %d\n", scaled, axis);
       exit(EXIT_FAILURE);

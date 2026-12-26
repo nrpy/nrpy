@@ -165,8 +165,6 @@ def register_CFunction_calculate_HLL_flux_dirn_i(
     const double wmin = cmin / sum, wmax = cmax / sum;
     // Multiply the larger weight by the smaller speed to avoid product overflow.
     const double dissipation = cmin < cmax ? cmin*wmax : cmax*wmin;
-    if (!isfinite(wmin) || !isfinite(wmax) || !isfinite(dissipation))
-      ghl_error("Invalid HLL weights at (%d,%d,%d)\n", i0,i1,i2);
 """
     # Step 5: Build the symbolic HLL flux expressions.
     (

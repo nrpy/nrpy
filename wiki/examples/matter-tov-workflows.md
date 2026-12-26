@@ -66,7 +66,10 @@ evidence.
 OpenMP and accepts `--cuda` to generate CUDA source and use `nvcc`.
 TOVola requires `--floating_point_precision double` (the default) for GSL.
 The parser checks precision before cleaning the project directory.
-Its default coordinate and ID choices
+
+Evidence (descriptive behavior): `hydro_without_hydro.py::parser`
+
+The default coordinate and ID choices
 are `CoordSystem = "Spherical"` and `IDtype = "TOVola_interp"` with spherical
 TOV initial-data coordinates. It uses `BHSHarmonicSlicing`, frozen shift, RK4,
 fourth-order finite differences, outgoing radiation boundaries, checkpointing

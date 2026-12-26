@@ -124,8 +124,9 @@ int *length[3] = {{&params->Nxx0, &params->Nxx1, &params->Nxx2}};
 int points = 1;
 for (int axis = 0; axis < 3; ++axis) {{
   const int n = *length[axis];
+  // Round the product in REAL and preserve unscaled integer lengths exactly.
   const double scaled = apply_convergence_factor_and_set_xxminmax_defaults && n != 2
-                        ? n * (double)commondata->convergence_factor : n;
+                        ? (REAL)(n * commondata->convergence_factor) : (double)n;
   if (n <= 0 || !isfinite(scaled) || scaled < {minimum} || scaled > {"SHRT_MAX + 1" if enable_CurviBCs else "INT_MAX"} - 2*NGHOSTS) {{
     fprintf(stderr, "Invalid grid length %g along axis %d\\n", scaled, axis);
     exit(EXIT_FAILURE);

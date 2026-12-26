@@ -11,11 +11,11 @@ Author: Terrence Pierre Jacques
         terrencepierrej **at** gmail **dot** com
 """
 
-import argparse
-import os
-from pathlib import Path
-
 if __name__ == "__main__":
+    import argparse
+    import os
+    from pathlib import Path
+
     import nrpy.helpers.parallel_codegen as pcg
     import nrpy.params as par
     from nrpy.helpers.generic import copy_files

@@ -73,8 +73,7 @@ static bool TOVola_evaluate_densities(const REAL P, TOVola_data_struct *TOVdata)
 
 static int TOVola_ODE(REAL r_Schw, const REAL trial[], REAL dydr_Schw[], void *params) {
   TOVola_data_struct *TOVdata = (TOVola_data_struct *)params;
-  if (!isfinite(r_Schw) || r_Schw < 0.0 || !isfinite(trial[TOVOLA_MASS]) ||
-      !isfinite(trial[TOVOLA_NU]) || !isfinite(trial[TOVOLA_R_ISO]) ||
+  if (!isfinite(trial[TOVOLA_MASS]) || !isfinite(trial[TOVOLA_NU]) ||
       !TOVola_evaluate_densities(trial[TOVOLA_PRESSURE], TOVdata)) return GSL_EBADFUNC;
   const REAL rho_energy = TOVdata->rho_energy;
 
@@ -121,38 +120,33 @@ static bool resize_tovola_data(TOVola_data_struct *TOVdata, const size_t capacit
     REAL *tmp = (REAL *)realloc(*arrays[i], sizeof(REAL) * capacity);
     if (!tmp) return false;
     *arrays[i] = tmp;
-  }
+  } // END LOOP: resize radial arrays
   TOVdata->numels_alloced_TOV_arr = (int)capacity;
   return true;
 } // END FUNCTION: resize_tovola_data
 
-/* Free TOVola_data_struct structure */
-static void free_tovola_data(TOVola_data_struct *TOVdata) {
-  free(TOVdata->r_Schw_arr);
-  free(TOVdata->rho_energy_arr);
-  free(TOVdata->rho_baryon_arr);
-  free(TOVdata->P_arr);
-  free(TOVdata->M_arr);
-  free(TOVdata->nu_arr);
-  free(TOVdata->r_iso_arr);
-  TOVdata->numels_alloced_TOV_arr = 0;
-}
-
-// Match the interior at zero pressure to the exterior Schwarzschild solution.
+/**
+ * Match the zero-pressure stellar surface to the Schwarzschild exterior.
+ *
+ * @param[in,out] TOVdata Radial profiles with r_iso_arr rescaled and nu_arr replaced by the squared lapse on success.
+ * @param[out] exp4phi Fourth power of the conformal factor at each radial sample.
+ * @return true on success, false if the surface match or metric is invalid.
+ *
+ * @warning On failure the caller must discard the partially normalized profiles and exp4phi.
+ */
 static bool TOVola_normalize(TOVola_data_struct *TOVdata, REAL *restrict exp4phi) {
   const int last = TOVdata->numpoints_actually_saved - 1;
   const REAL R = TOVdata->r_Schw_arr[last];
   const REAL M = TOVdata->M_arr[last];
   const REAL r_iso_surface = TOVdata->r_iso_arr[last];
   const REAL nu_surface = TOVdata->nu_arr[last];
-  if (!(R > 2.0 * M) || !(M > 0.0) || !(r_iso_surface > 0.0)) return false;
+  if (!(R > 2.0 * M) || !(M > 0.0)) return false;
   const REAL normalize = 0.5 * (sqrt(R * (R - 2.0 * M)) + R - M) / r_iso_surface;
   if (!(normalize > 0.0) || !isfinite(normalize)) return false;
   const REAL log_lapse_squared = log(1.0 - 2.0 * M / R);
   for (int i = 0; i <= last; i++) {
     TOVdata->r_iso_arr[i] *= normalize;
     const REAL r_iso = TOVdata->r_iso_arr[i];
-    if (!isfinite(r_iso) || r_iso == 0.0 || (i > 0 && r_iso <= TOVdata->r_iso_arr[i - 1])) return false;
     TOVdata->nu_arr[i] = exp(TOVdata->nu_arr[i] - nu_surface + log_lapse_squared);
     const REAL ratio = TOVdata->r_Schw_arr[i] / r_iso;
     exp4phi[i] = ratio * ratio;
@@ -219,13 +213,13 @@ static void extend_to_negative_r(REAL *restrict arr, const REAL parity, REAL *re
     const REAL dr = (TOVdata->rho_baryon < 0.05 * rho_c ? 1e-6 : 0.01) * TOVdata->r_lengthscale;
     const REAL previous_r = current_position, previous_iso = y[TOVOLA_R_ISO];
     const REAL target = previous_r + dr;
-    if (!isfinite(target) || target <= previous_r) {
+    if (!isfinite(dr) || target <= previous_r) {
       fprintf(stderr, "TOVola cannot advance from radius %g with step %g.\n", previous_r, dr);
       goto fail;
     }
     const int status = gsl_odeiv2_driver_apply(driver, &current_position, target, y);
-    if (status != GSL_SUCCESS || !isfinite(current_position) || current_position <= previous_r ||
-        !isfinite(y[TOVOLA_R_ISO]) || y[TOVOLA_R_ISO] <= previous_iso ||
+    // Both radii start at zero and must advance at every accepted step.
+    if (status != GSL_SUCCESS || !(current_position > previous_r) || !(y[TOVOLA_R_ISO] > previous_iso) ||
         !isfinite(y[TOVOLA_NU]) || !isfinite(y[TOVOLA_MASS]) || current_position <= 2.0 * y[TOVOLA_MASS] ||
         !TOVola_evaluate_densities(y[TOVOLA_PRESSURE], TOVdata)) {
       fprintf(stderr, "Invalid TOV step at radius %g, GSL status %d.\n", current_position, status);
@@ -300,7 +294,13 @@ static void extend_to_negative_r(REAL *restrict arr, const REAL parity, REAL *re
 
 fail:
   free(exp4phi);
-  free_tovola_data(TOVdata);
+  free(TOVdata->r_Schw_arr);
+  free(TOVdata->rho_energy_arr);
+  free(TOVdata->rho_baryon_arr);
+  free(TOVdata->P_arr);
+  free(TOVdata->M_arr);
+  free(TOVdata->nu_arr);
+  free(TOVdata->r_iso_arr);
   if (driver) gsl_odeiv2_driver_free(driver);
   gsl_set_error_handler(previous_handler);
   exit(EXIT_FAILURE);

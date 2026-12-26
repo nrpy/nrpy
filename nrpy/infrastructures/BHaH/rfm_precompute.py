@@ -361,7 +361,7 @@ if (params->is_host) {{
         pointer = f"&rfmstruct->{symbol}[{index}]"
         if self.is_cuda:
             return f"ReadSIMD({pointer})"
-        return f"ReadSIMD_rfm({pointer}, Nxx_plus_2NGHOSTS{axis} - i{axis})"
+        return f"READ_SIMD_RFM({pointer}, Nxx_plus_2NGHOSTS{axis} - i{axis})"
 
     def _emit_readers_1d(self, symbol_name: str, ax: int) -> None:
         self.readvr_str[

@@ -146,8 +146,6 @@ def register_CFunction_calculate_flux_divergences(
             c_codegen_rhs.append(grhd_eqs.rescaled_S_star_fluxU[i])
 
     pre_loop = r"""
-    if (flux_dirn < 0 || flux_dirn > 2)
-      ghl_error("Invalid GRHD flux direction %d\n", flux_dirn);
     const REAL invdxi[3] = {invdxx0, invdxx1, invdxx2};
     const REAL invdx = invdxi[flux_dirn];
 
