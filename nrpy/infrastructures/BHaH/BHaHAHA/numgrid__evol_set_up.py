@@ -123,7 +123,7 @@ def register_CFunction_numgrid__evol_set_up() -> None:
 #ifdef __CUDACC__
 __global__
 #endif
-void bah_numgrid__evol_set_up_kernel(commondata_struct *restrict commondata, griddata_struct *restrict griddata)
+static void numgrid__evol_set_up_kernel(commondata_struct *restrict commondata, griddata_struct *restrict griddata)
 {
 #ifdef __CUDACC__
   // Set up cooperative group
@@ -247,9 +247,12 @@ void bah_numgrid__evol_set_up_kernel(commondata_struct *restrict commondata, gri
   {
 #ifdef __CUDACC__
     void *Args[] = {&d_commondata, &d_griddata};
-    COOPERATIVE_KERNEL(bah_numgrid__evol_set_up_kernel, Args);
+    COOPERATIVE_KERNEL(numgrid__evol_set_up_kernel, Args);
+    // Free device pointers
+    BHAH_FREE_DEVICE(d_commondata);
+    BHAH_FREE_DEVICE(d_griddata);
 #else
-    bah_numgrid__evol_set_up_kernel(commondata, griddata);
+    numgrid__evol_set_up_kernel(commondata, griddata);
 #endif
   }
 
@@ -261,12 +264,14 @@ void bah_numgrid__evol_set_up_kernel(commondata_struct *restrict commondata, gri
     commondata->bcstruct_Nxx_plus_2NGHOSTS0 = params->Nxx_plus_2NGHOSTS0;
     commondata->bcstruct_Nxx_plus_2NGHOSTS1 = params->Nxx_plus_2NGHOSTS1;
     commondata->bcstruct_Nxx_plus_2NGHOSTS2 = params->Nxx_plus_2NGHOSTS2;
-#ifdef __CUDACC__
-    // Update device side commondata copy
-    BHAH_MEMCPY_HOST_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
-#endif
     
     bah_bcstruct_set_up(commondata, &griddata->params, griddata[grid].xx, &griddata[grid].bcstruct);
+    if (commondata->error_flag != BHAHAHA_SUCCESS) {
+      bah_rfm_precompute_free(commondata, params, griddata[grid].rfmstruct);  
+      BHAH_FREE_HYBRID(griddata[grid].rfmstruct);
+      for (int i = 0; i < 3; i++)
+        BHAH_FREE_HYBRID(griddata[grid].xx[i]);
+    }
   }
 
   // Step 9: Initialize time-stepping parameters
@@ -274,12 +279,6 @@ void bah_numgrid__evol_set_up_kernel(commondata_struct *restrict commondata, gri
   commondata->nn_0 = 0;
   commondata->t_0 = 0.0;
   commondata->time = 0.0;
-
-  //Free 
-#ifdef __CUDACC__
-  BHAH_FREE_DEVICE(d_commondata);
-  BHAH_FREE_DEVICE(d_griddata);
-#endif
 
 """
     cfc.register_CFunction(

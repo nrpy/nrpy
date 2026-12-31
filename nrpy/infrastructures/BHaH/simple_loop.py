@@ -308,7 +308,7 @@ def simple_loop(
                 rfmp.readvr_intrinsics_outer_str[1],
                 rfmp.readvr_intrinsics_outer_str[2],
             ]
-            if enable_intrinsics
+            if enable_intrinsics and not is_hybrid
             else list(rfmp.readvr_str)
         )
     elif read_xxs:

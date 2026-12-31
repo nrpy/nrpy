@@ -80,7 +80,7 @@ static void display_spin(const char *spin_label, const double spin_from_ratio1, 
 #ifdef __CUDACC__
 __device__
 #endif
-void bah_diagnostics_final(commondata_struct *restrict commondata, griddata_struct *restrict griddata, int compute_proper_circumferences) 
+static void diagnostics_final(commondata_struct *restrict commondata, griddata_struct *restrict griddata) 
 {
 #ifdef __CUDACC__
   // Set up cooperative group
@@ -95,18 +95,16 @@ void bah_diagnostics_final(commondata_struct *restrict commondata, griddata_stru
 #endif
   
   // Calculate proper circumferences and update the error flag based on the outcome.
-  if (compute_proper_circumferences) {
-    if (commondata->bhahaha_params_and_data->enable_general_proper_circumferences) {
-      bah_diagnostics_proper_circumferences_general(commondata, griddata);
-    } else {
-      bah_diagnostics_proper_circumferences(commondata, griddata);
-    }
-#ifdef __CUDACC__
-    gpu_grid.sync();
-#endif
-    if (commondata->error_flag != BHAHAHA_SUCCESS)
-      return;
+  if (commondata->bhahaha_params_and_data->enable_general_proper_circumferences) {
+    bah_diagnostics_proper_circumferences_general(commondata, griddata);
+  } else {
+    bah_diagnostics_proper_circumferences(commondata, griddata);
   }
+#ifdef __CUDACC__
+  gpu_grid.sync();
+#endif
+  if (commondata->error_flag != BHAHAHA_SUCCESS)
+    return;
     
     // Display detailed final iteration diagnostics if verbosity is enabled.
 #ifdef __CUDACC__
@@ -157,30 +155,28 @@ void bah_diagnostics_final(commondata_struct *restrict commondata, griddata_stru
         printf("#(%5.5e, %5.5e, %5.5e) = (min, max, mean) coord radii, relative to centroid\n", bhahaha_diags->min_coord_radius_wrt_centroid,
                bhahaha_diags->max_coord_radius_wrt_centroid, bhahaha_diags->mean_coord_radius_wrt_centroid);
     
-      if (compute_proper_circumferences) {
-        if (commondata->bhahaha_params_and_data->verbosity_level > 0) {
-          printf("#(%5.5e, %5.5e, %5.5e) = (xy, xz, yz) proper circumferences\n", bhahaha_diags->xy_plane_circumference,
-                 bhahaha_diags->xz_plane_circumference, bhahaha_diags->yz_plane_circumference);
-    
-          // Display spin_x based on (xy/yz, xz/yz) ratios
-          display_spin("spin_x", bhahaha_diags->spin_a_x_from_xy_over_yz_prop_circumfs, bhahaha_diags->spin_a_x_from_xz_over_yz_prop_circumfs, //
-                       "xy/yz", "xz/yz");
-    
-          // Display spin_y based on (xy/xz, yz/xz) ratios
-          display_spin("spin_y", bhahaha_diags->spin_a_y_from_xy_over_xz_prop_circumfs, bhahaha_diags->spin_a_y_from_yz_over_xz_prop_circumfs, //
-                       "xy/xz", "yz/xz");
-    
-          // Display spin_z based on (xz/xy, yz/xy) ratios
-          display_spin("spin_z", bhahaha_diags->spin_a_z_from_xz_over_xy_prop_circumfs, bhahaha_diags->spin_a_z_from_yz_over_xy_prop_circumfs, //
-                       "xz/xy", "yz/xy");
-        } // END IF: verbosity level > 0
-      } // END IF: display proper circumference diagnostics if verbosity is enabled.
+      if (commondata->bhahaha_params_and_data->verbosity_level > 0) {
+        printf("#(%5.5e, %5.5e, %5.5e) = (xy, xz, yz) proper circumferences\n", bhahaha_diags->xy_plane_circumference,
+               bhahaha_diags->xz_plane_circumference, bhahaha_diags->yz_plane_circumference);
+  
+        // Display spin_x based on (xy/yz, xz/yz) ratios
+        display_spin("spin_x", bhahaha_diags->spin_a_x_from_xy_over_yz_prop_circumfs, bhahaha_diags->spin_a_x_from_xz_over_yz_prop_circumfs, //
+                     "xy/yz", "xz/yz");
+  
+        // Display spin_y based on (xy/xz, yz/xz) ratios
+        display_spin("spin_y", bhahaha_diags->spin_a_y_from_xy_over_xz_prop_circumfs, bhahaha_diags->spin_a_y_from_yz_over_xz_prop_circumfs, //
+                     "xy/xz", "yz/xz");
+  
+        // Display spin_z based on (xz/xy, yz/xy) ratios
+        display_spin("spin_z", bhahaha_diags->spin_a_z_from_xz_over_xy_prop_circumfs, bhahaha_diags->spin_a_z_from_yz_over_xy_prop_circumfs, //
+                     "xz/xy", "yz/xy");
+      } // END IF: verbosity level > 0
     } // END BLOCK: compute final diagnostics and update stored horizon history
 #ifdef __CUDACC__
   } 
   END_CUDA_ONE_THREAD;
 #endif
-} // END FUNCTION: bah_diagnostics_final
+} // END FUNCTION: diagnostics_final
 """
     desc = """
 Launches apparent horizon diagnostics for BHaHAHA.
@@ -194,7 +190,7 @@ iteration intervals, as well as a detailed final iteration diagnostic.
 @note This function updates the error_flag within commondata based on diagnostic outcomes."""
     cfunc_type = "void"
     name = "diagnostics_full"
-    params = "commondata_struct *restrict commondata, griddata_struct *restrict griddata, int compute_proper_circumferences"
+    params = "commondata_struct *restrict commondata, griddata_struct *restrict griddata"
     cfunc_decorators = r"""
 #ifdef __CUDACC__
 __global__
@@ -217,7 +213,7 @@ __global__
 
   //Final Diagnostics
   if (commondata->is_final_iteration) {
-    bah_diagnostics_final(commondata, griddata, compute_proper_circumferences);
+    diagnostics_final(commondata, griddata);
   }
 """
     cfc.register_CFunction(

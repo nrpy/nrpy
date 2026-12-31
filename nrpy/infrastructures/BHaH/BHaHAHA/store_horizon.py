@@ -1,5 +1,5 @@
 """
-Register function for storing the coarse horizon from y_n_gfs into commondata for use as the next resolutions initial guess.
+Register function for storing the coarse horizon from y_n_gfs into commondata for use as the next resolution's initial guess.
 
 Author: Zachariah B. Etienne
         zachetie **at** gmail **dot* com
@@ -14,7 +14,7 @@ def register_CFunction_store_horizon() -> None:
     prefunc = r"""
 """
     desc = """This function stores a coarse horizon from y_n_gfs in commondata's coarse_horizon
-for use as the next resolutions initial guess.
+for use as the next resolution's initial guess.
 @param commondata Pointer to the common data structure containing simulation parameters and data.   
 @param griddata - Pointer to the grid data structure containing grid-related parameters and functions.
 """

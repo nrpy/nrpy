@@ -259,7 +259,7 @@ endif"""
         if hybrid_compile:
             openmp_block += """
 ifeq ($(OPENMP_SUPPORTED),1)
-  ifeq ($(CC), nvcc)
+  ifeq ($(notdir $(firstword $(CC))),nvcc)
     OMP_CFLAGS := -Xcompiler -fopenmp
     OMP_CXXFLAGS := -fopenmp
     OMP_LDFLAGS := -Xcompiler -fopenmp
@@ -269,26 +269,26 @@ ifeq ($(OPENMP_SUPPORTED),1)
     OMP_LDFLAGS := -fopenmp
   endif
 else
-  ifeq ($(CC), nvcc)
-    OMP_CFLAGS += 
+  ifeq ($(notdir $(firstword $(CC))),nvcc)
+    OMP_CFLAGS := -Xcompiler -Wno-unkown-pragmas
     OMP_CXXFLAGS := -Wno-unknown-pragmas
-    OMP_LDFLAGS +=
+    OMP_LDFLAGS :=
   else
-    OMP_CFLAGS += -Wno-unknown-pragmas
+    OMP_CFLAGS := -Wno-unknown-pragmas
     OMP_CXXFLAGS := -Wno-unknown-pragmas
-    OMP_LDFLAGS +=
+    OMP_LDFLAGS :=
   endif
 endif"""
         else:
             openmp_block += """
 ifeq ($(OPENMP_SUPPORTED),1)
-OMP_CFLAGS += -fopenmp
+OMP_CFLAGS := -fopenmp
 OMP_CXXFLAGS := -fopenmp
-OMP_LDFLAGS += -fopenmp
+OMP_LDFLAGS := -fopenmp
 else
-OMP_CFLAGS += -Wno-unknown-pragmas
+OMP_CFLAGS := -Wno-unknown-pragmas
 OMP_CXXFLAGS := -Wno-unknown-pragmas
-OMP_LDFLAGS +=
+OMP_LDFLAGS :=
 endif"""
         openmp_block += """
 ALL_CFLAGS = $(CFLAGS) $(OMP_CFLAGS) $(PIC_CFLAGS)
@@ -302,7 +302,7 @@ VALGRIND_CFLAGS = {valgrind_cflags}
 CUDA_SANITIZER_DIR ?= /usr/lib/nvidia-cuda-toolkit/compute-sanitizer
 PIC_CFLAGS := {pic_cflags}
 
-ifeq ($(CC), nvcc)
+ifeq ($(notdir $(firstword $(CC))),nvcc)
   NVCCFLAGS = {nvccflags}
   CFLAGS = $(NVCCFLAGS)"""
             if parallelization == "hybrid":
@@ -392,7 +392,7 @@ endef
 
     valgrind_rule = ""
     if hybrid_compile:
-        valgrind_rule += "ifeq ($(CC), nvcc)\n"
+        valgrind_rule += "ifeq ($(notdir $(firstword $(CC))),nvcc)\n"
     if cc == "nvcc" or hybrid_compile:
         if create_lib:
             valgrind_rule += """valgrind:
@@ -420,8 +420,10 @@ endef
     if hybrid_compile:
         valgrind_rule += "\nendif\n"
 
-    if cc == "nvcc":
-        linker_block = "LINKER := $(CC)"
+    if hybrid_compile == "nvcc":
+        linker_block = """ifeq ($(notdir $(firstword $(CC))),nvcc)
+LINKER := $(CC)
+enidf"""
     else:
         linker_block = """C_SOURCES := $(filter %.c,$(SOURCES))
 CXX_SOURCES := $(filter %.cc %.cpp %.cxx,$(SOURCES))

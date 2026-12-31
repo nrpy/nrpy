@@ -163,7 +163,7 @@ __device__
       } else {
         break; // Exit loop early if no further improvement is found.
       } // END IF: overstep resulted in a reduced error.
-    } // END LOOP: for overstep_idx over canidate oversteps
+    } // END LOOP: for overstep_idx over candidate oversteps
 
     // Apply the best overstep if it significantly improves convergence.
     

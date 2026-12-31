@@ -139,13 +139,9 @@ static void set_initial_data(commondata_struct *restrict commondata, griddata_st
 #ifdef __CUDACC__
   void *Args[] = {&d_commondata, &d_griddata, (void *)&coarse_to_fine, &dst_pts};
   int INTERP_ORDER = (2 * NGHOSTS + 1);
-  int sharesize;
-  int threadsperblock = THREADSPERBLOCK << 1;
-  do {
-    threadsperblock = threadsperblock >> 1;
-    sharesize = sizeof(REAL)*(INTERP_ORDER + (threadsperblock*4)*INTERP_ORDER + threadsperblock*INTERP_ORDER*INTERP_ORDER);
-  } while ( sharesize > 48000 );
-  COOPERATIVE_KERNEL(set_initial_data, Args, threadsperblock, sharesize);
+  int sharesize_thread_ind = sizeof(REAL) * INTERP_ORDER;
+  int sharesize_thread_dep = sizeof(REAL) * ((4*INTERP_ORDER) + (INTERP_ORDER*INTERP_ORDER));
+  COOPERATIVE_KERNEL(set_initial_data, Args, sharesize_thread_ind, sharesize_thread_dep);
 #else
   set_initial_data(commondata, griddata, coarse_to_fine, dst_pts); 
 #endif

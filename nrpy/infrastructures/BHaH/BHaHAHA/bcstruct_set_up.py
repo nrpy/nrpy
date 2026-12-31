@@ -297,7 +297,7 @@ reference_metric::CoordSystem = {CoordSystem}. Boundary conditions in curvilinea
 #else
 #pragma omp critical 
     {{
-      commondata->error_flag = BCSTRUCT_EIGENCOORD_FAILURE; 
+      commondata->error_flag = BCSTRUCT_EIGENCOORD_FAILURE;
     }}
 #endif
 return BCSTRUCT_EIGENCOORD_FAILURE;
@@ -321,7 +321,7 @@ REAL xCart[3];  // where (x,y,z) is output
 #else
 #pragma omp critical 
     {{
-      commondata->error_flag = BCSTRUCT_EIGENCOORD_FAILURE; 
+      commondata->error_flag = BCSTRUCT_EIGENCOORD_FAILURE;
     }}
 #endif
       return BCSTRUCT_EIGENCOORD_FAILURE;
@@ -384,7 +384,7 @@ REAL Cart_to_xx0_inbounds, Cart_to_xx1_inbounds, Cart_to_xx2_inbounds;
 #else
 #pragma omp critical 
     {{
-      commondata->error_flag = BCSTRUCT_EIGENCOORD_FAILURE; 
+      commondata->error_flag = BCSTRUCT_EIGENCOORD_FAILURE;
     }}
 #endif
       return BCSTRUCT_EIGENCOORD_FAILURE;
@@ -407,7 +407,7 @@ REAL Cart_to_xx0_inbounds, Cart_to_xx1_inbounds, Cart_to_xx2_inbounds;
 #else
 #pragma omp critical 
       {{
-        commondata->error_flag = BCSTRUCT_EIGENCOORD_FAILURE; 
+        commondata->error_flag = BCSTRUCT_EIGENCOORD_FAILURE;
       }}
 #endif
       return BCSTRUCT_EIGENCOORD_FAILURE;
@@ -441,9 +441,9 @@ REAL Cart_to_xx0_inbounds, Cart_to_xx1_inbounds, Cart_to_xx2_inbounds;
     bhahaha_gpu_set_error(&commondata->error_flag, BCSTRUCT_EIGENCOORD_FAILURE);
 #else
 #pragma omp critical 
-    {{
+    {
       commondata->error_flag = BCSTRUCT_EIGENCOORD_FAILURE; 
-    }}
+    }
 #endif
     return BCSTRUCT_EIGENCOORD_FAILURE;
   }
@@ -1096,9 +1096,12 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
       } // END LOOP over upper faces
 #ifdef __CUDACC__
       __syncthreads();
+#endif
       if (commondata->error_flag != BHAHAHA_SUCCESS)
         return;
-      bcstruct->bc_info.num_pure_outer_boundary_points[which_gz][dirn] = idx2d_s[0];
+#ifdef __CUDACC__
+      if (threadIdx.x == 0) 
+        bcstruct->bc_info.num_pure_outer_boundary_points[which_gz][dirn] = idx2d_s[0];
 #else
       bcstruct->bc_info.num_pure_outer_boundary_points[which_gz][dirn] = idx2d;
 #endif
@@ -1227,6 +1230,7 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
     set_inner_pts<<<12,64>>>(d_commondata, d_bc_params, xx[0], xx[1], xx[2], d_bcstruct, which_inner);
     cudaCheckErrors(cudaKernel, "set_inner_pts failure");
     cudaDeviceSynchronize();
+    cudaCheckErrors(cudaKernel, "set_inner_pts failure");
     BHAH_FREE_DEVICE(which_inner);
     BHAH_MEMCPY_DEVICE_TO_HOST(commondata, d_commondata, sizeof(commondata_struct));
 #else
@@ -1326,7 +1330,9 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
 #ifdef __CUDACC__
   BHAH_MEMCPY_HOST_TO_DEVICE(d_bcstruct, bcstruct, sizeof(bc_struct));
   set_outer_pts<<<1, 64>>>(d_commondata, d_bc_params, xx[0], xx[1], xx[2], d_bcstruct);
-  cudaCheckErrors(cudaKernel, "set_outer_points failure");
+  cudaCheckErrors(cudaKernel, "set_outer_pts failure");
+  cudaDeviceSynchronize();
+  cudaCheckErrors(cudaKernel, "set_outer_pts failure");
   BHAH_MEMCPY_DEVICE_TO_HOST(commondata, d_commondata, sizeof(commondata_struct));
   BHAH_MEMCPY_DEVICE_TO_HOST(bcstruct, d_bcstruct, sizeof(bc_struct));
   BHAH_FREE_DEVICE(d_commondata);

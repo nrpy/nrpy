@@ -64,16 +64,16 @@ _CUDA_HELPERS_BLOCK = r"""
 #endif
 
 #define BHAH_MEMCPY_HOST_TO_DEVICE(dest_ptr, src_ptr, sz) \
-do {{ \
+do { \
     cudaMemcpy(dest_ptr, src_ptr, sz, cudaMemcpyHostToDevice); \
     cudaCheckErrors(cudaMemcpy, "cudaCopyTo failure"); \
-}} while (0)
+} while (0)
 
 #define BHAH_MEMCPY_DEVICE_TO_HOST(dest_ptr, src_ptr, sz) \
-do {{ \
+do { \
     cudaMemcpy(dest_ptr, src_ptr, sz, cudaMemcpyDeviceToHost); \
     cudaCheckErrors(cudaMemcpy, "cudaCopyFrom failure"); \
-}} while (0)
+} while (0)
 """
 
 _CUDA_HYBRID_HELPERS_BLOCK = r"""
@@ -88,34 +88,41 @@ _CUDA_HYBRID_HELPERS_BLOCK = r"""
 #define CUDA_ONE_THREAD(call_group) cooperative_groups::invoke_one((call_group), [&]() {
 #define END_CUDA_ONE_THREAD });
 #else
-#error  urecognized CUDART_VERSION
+#error  unrecognized CUDART_VERSION
 #endif
 
 #include <cooperative_groups.h>
 #define THREADSPERBLOCK 64
-#define COOPERATIVE_KERNEL_NO_SHARED_MEMORY(kernel_name, kernel_args)                                                                               \
-    cudaLaunchCooperativeKernel((void*)(kernel_name), gridDim, THREADSPERBLOCK, (kernel_args));
+#define COOPERATIVE_KERNEL_NO_SHARED_MEMORY(kernel_name, kernel_args) \
+    COOPERATIVE_KERNEL_SHARED_MEMORY((kernel_name), (kernel_args), 0, 0);
 
-#define COOPERATIVE_KERNEL_SHARED_MEMORY(kernel_name, kernel_args, kernel_threads_per_block, kernel_sharesize)                                                                \
-    cudaLaunchCooperativeKernel((void*)(kernel_name), gridDim, (kernel_threads_per_block), (kernel_args), (kernel_sharesize));
+#define COOPERATIVE_KERNEL_SHARED_MEMORY(kernel_name, kernel_args, kernel_sharesize_thread_ind, kernel_sharesize_thread_dep) \
+    int numBlocksPerSm = 0; \
+    int kernel_threads_per_block = THREADSPERBLOCK << 1; \
+    int kernel_sharesize = 0; \
+    do { \
+      kernel_threads_per_block = kernel_threads_per_block >> 1; \ 
+      kernel_sharesize = kernel_sharesize_thread_ind + kernel_sharesize_thread_dep * kernel_threads_per_block; \ 
+      cudaOccupancyMaxActiveBlocksPerMultiprocessor(&numBlocksPerSm, (kernel_name), (kernel_threads_per_block), (kernel_sharesize)); \
+      cudaCheckErrors(cudaOccupancyMaxActiveBlocksPerMultiprocessor, "Failed to set occupancy"); \
+    } while (numBlocksPerSm < 1 && kernel_sharesize > 48000); \
+    int gridDim = deviceProp.multiProcessorCount; \
+    cudaLaunchCooperativeKernel((void*)(kernel_name), gridDim, (kernel_threads_per_block), (kernel_args), (kernel_sharesize)); \
 
 #define GET_COOPERATIVE_KERNEL(_1, _2, _3, NAME, ...) NAME
-#define COOPERATIVE_KERNEL(kernel_name, ...)                          \
-  do {                                                                \
-    int dev;                                                          \
-    cudaGetDevice(&dev);                                              \
-    cudaDeviceProp deviceProp;                                        \
+#define COOPERATIVE_KERNEL(kernel_name, ...) \
+  do { \
+    int dev; \
+    cudaGetDevice(&dev); \
+    cudaCheckErrors(cudaGetDevice, "Device check failure"); \
+    cudaDeviceProp deviceProp; \
     cudaGetDeviceProperties(&deviceProp, dev);                        \
-    if (!deviceProp.cooperativeLaunch) { \
-      fprintf(stderr, "*** Cannot launch cooperative kernels *** FAILED - ABORTING\\n"); \
-      exit(1); \
-    } \
-    int gridDim = deviceProp.multiProcessorCount;                     \
+    cudaCheckErrors(cudaGetDeviceProperties, "Retrieve device properties failure"); \
     GET_COOPERATIVE_KERNEL(__VA_ARGS__, COOPERATIVE_KERNEL_SHARED_MEMORY, 0, COOPERATIVE_KERNEL_NO_SHARED_MEMORY)(kernel_name, __VA_ARGS__)         \
     cudaCheckErrors(cudaKernel, #kernel_name);                        \
     cudaDeviceSynchronize();                                          \
     cudaCheckErrors(cudaKernel, #kernel_name);                        \
-  } while (0) 
+  } while (0);
 
 /* Records the first error */
 __device__ static inline
@@ -144,7 +151,7 @@ __device__ static REAL atomicMin_double(REAL* address, REAL val)
 }
 
 /**
- * Function that leverages CUDA's atomicCAS to compute the maximium between 
+ * Function that leverages CUDA's atomicCAS to compute the maximum between 
  * a double stored at the initial address and a new double. Akin to CUDA's 
  * atomicMax function but for doubles, this function returns the previous 
  * value stored at the original address.

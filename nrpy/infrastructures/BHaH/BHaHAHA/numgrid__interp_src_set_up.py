@@ -274,7 +274,7 @@ static void initialize_and_interpolate(commondata_struct *restrict commondata)
 * This function applies boundary conditions, and computes necessary spatial derivatives.
 *
 * @param commondata Pointer to the common data structure containing simulation parameters and data.
-* @param interp_sr_bcstruct Pointer to the bcstruct for the interp_src numerical grid.
+* @param interp_src_bcstruct Pointer to the bcstruct for the interp_src numerical grid.
 */
 #ifdef __CUDACC__
 __global__
@@ -365,16 +365,16 @@ static void apply_bcs_interp_src(commondata_struct *restrict commondata, bc_stru
         commondata->interp_src_gfs[IDX4pt(which_gf, dstpt)] = (REAL)base_sign * src_val;
       } // END IF: gridfunction is not a stored coordinate derivative
       else {
-        // Stored coordinate derivatvies transform as the base field times teh
+        // Stored coordinate derivatives transform as the base field times the
         // coordinate-map Jacobian parity:
-        //   partial_dst(ghost) = base_sign * sum_src_derive_jacobian[dst][src] * partial_src(inbounds).
+        //   partial_dst(ghost) = base_sign * sum_src deriv_jacobian[dst][src] * partial_src(inbounds).
         REAL deriv_sum = 0.0;
         for (int src_dirn = 0; src_dirn < 3; src_dirn++) {
           const int src_gf = interp_src_gf_deriv_src_gf[which_gf][src_dirn];
           const int jac_sign = bc->deriv_jacobian[deriv_dst_dirn][src_dirn];
           if (src_gf >= 0 && jac_sign != 0)
             deriv_sum += (REAL)jac_sign * commondata->interp_src_gfs[IDX4pt(src_gf, srcpt)];
-        } // END LOOP: for src_drn over source derivative directions
+        } // END LOOP: for src_dirn over source derivative directions
         commondata->interp_src_gfs[IDX4pt(which_gf, dstpt)] = (REAL)base_sign * deriv_sum;
       } // END  ELSE: gridfunction is a stored coordinate derivative
     } // END LOOP: (pt, which_gf) over (inner boundary points, gridfunctions)
@@ -510,10 +510,10 @@ and computes necessary spatial derivatives.
 #endif
       return;
     }
-  } // END BLOCK: Step 4 initialize th interpolation-source boundary-condition structure
+  } // END BLOCK: Step 4 initialize the interpolation-source boundary-condition structure
 
 
-  // Step 5. Appply boundary conditions and compute necessary spacial derivatives
+  // Step 5. Apply boundary conditions and compute necessary spatial derivatives
   {
 #ifdef __CUDACC__
     // Create a device side copy of interp_src_bcstruct
@@ -522,7 +522,7 @@ and computes necessary spatial derivatives.
     BHAH_MEMCPY_HOST_TO_DEVICE(d_interp_src_bcstruct, &interp_src_bcstruct, sizeof(bc_struct));
 #endif
 
-    // Apply boundary conditions and compute necessary spacial derivatives
+    // Apply boundary conditions and compute necessary spatial derivatives
 #ifdef __CUDACC__
     BHAH_MEMCPY_HOST_TO_DEVICE(d_commondata, commondata, sizeof(commondata_struct));
     void *Args[] = {&d_commondata, &d_interp_src_bcstruct};

@@ -14,7 +14,7 @@ def register_CFunction_main_simulation_loop() -> None:
     prefunc = r"""
 """
     desc = """Runs the main relaxation while loop for each resolution. This function:
-1. Interpolates metric to current best sruface
+1. Interpolates metric to current best surface
 2. Update the timestep based on the CFL condition.
 3. Attempt over-relaxation every once in a while. If an over-relaxation is 
 performed, the CFL timestep and metric will be updated to the new surface.

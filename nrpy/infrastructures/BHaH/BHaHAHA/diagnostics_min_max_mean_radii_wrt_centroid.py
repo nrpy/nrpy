@@ -164,7 +164,7 @@ __device__
             s_min_radius_squared[tid] = radius_squared;
           if (radius_squared > s_max_radius_squared[tid])
             s_max_radius_squared[tid]  = radius_squared;
-} // END LOOP: cuda i# over radial, theat, phi horizon-grid points
+} // END LOOP: cuda i# over radial, theta, phi horizon-grid points
 END_DEVICE_LOOP;          
 #endif
 

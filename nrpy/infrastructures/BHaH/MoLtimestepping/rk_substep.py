@@ -83,6 +83,9 @@ class RKFunction:
         parallelization = par.parval_from_str("parallelization")
         check_supported_parallelization("RKFunction")
         self.rk_step = rk_step
+        if enable_intrinsics and parallelization == "hybrid":
+            warnings.warn("Intrinsics in MoL is not properly supported for hybrid compilable code -- intrinsics will be disabled for MoL")
+            enable_intrinsics = False
         self.enable_intrinsics = enable_intrinsics
         self.intrinsics_str = "CUDA" if parallelization == "cuda" else "SIMD"
         self.RK_rhs_list = RK_rhs_list
@@ -335,18 +338,17 @@ def single_RK_substep_input_symbolic(
     body += (
         """
 #ifdef __CUDACC__
-CUDA_ONE_THREAD(gpu_grid) {{
+CUDA_ONE_THREAD(gpu_grid) {
 #endif
 """
         if parallelization == "hybrid"
         else ""
     )
-    body += f"""
-commondata->time = time_start + {substep_time_offset_str} * commondata->dt;\n"""
+    body += f"""commondata->time = time_start + {substep_time_offset_str} * commondata->dt;\n"""
     body += (
         """
 #ifdef __CUDACC__
-}} END_CUDA_ONE_THREAD;
+} END_CUDA_ONE_THREAD;
 gpu_grid.sync();
 #endif
 """

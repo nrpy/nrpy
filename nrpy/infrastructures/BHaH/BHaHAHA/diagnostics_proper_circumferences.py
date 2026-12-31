@@ -300,7 +300,7 @@ __device__
       #ifdef __CUDACC__
       gpu_grid.sync();
       #endif
-    } // END LOOP: apply inner boundary condtitions to circumference metric data  
+    } // END LOOP: apply inner boundary conditions to circumference metric data  
   } // END BLOCK: compute line-element gridfunctions on the horizon surface 
 
   // Grid spacings in theta and phi directions.

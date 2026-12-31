@@ -30,8 +30,17 @@ extern size_t GPU_N_SMS;
 #define cudaCheckErrors(v, msg)
 #endif
 
-#define BHAH_MEMCPY_HOST_TO_DEVICE(dest_ptr, src_ptr, sz) cudaMemcpy(dest_ptr, src_ptr, sz, cudaMemcpyHostToDevice);
+#define BHAH_MEMCPY_HOST_TO_DEVICE(dest_ptr, src_ptr, sz)                                                                                            \
+  do {                                                                                                                                               \
+    cudaMemcpy(dest_ptr, src_ptr, sz, cudaMemcpyHostToDevice);                                                                                       \
+    cudaCheckErrors(cudaMemcpy, "cudaCopyTo failure");                                                                                               \
+  } while (0)
 
+#define BHAH_MEMCPY_DEVICE_TO_HOST(dest_ptr, src_ptr, sz)                                                                                            \
+  do {                                                                                                                                               \
+    cudaMemcpy(dest_ptr, src_ptr, sz, cudaMemcpyDeviceToHost);                                                                                       \
+    cudaCheckErrors(cudaMemcpy, "cudaCopyFrom failure");                                                                                             \
+  } while (0)
 #define BHAH_THREADS_IN_X_DIR_DEFAULT 32
 #define BHAH_THREADS_IN_Y_DIR_DEFAULT 1
 #define BHAH_THREADS_IN_Z_DIR_DEFAULT 1

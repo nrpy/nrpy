@@ -326,7 +326,7 @@ static void initialize_transform_and_rescale(commondata_struct *restrict commond
  *Applies inner boundary conditions, including parity corrections for all gridfunctions.
  *
  * @param commondata - Pointer to the common data structure containing simulation parameters and data.
- * @param external_input_bcstruct - Pointer to the boundary conditioni structure for external input.
+ * @param external_input_bcstruct - Pointer to the boundary condition structure for external input.
  *
  * @return BHAHAHA_SUCCESS on successful setup, or an error code indicating the failure reason.
  */
@@ -386,7 +386,8 @@ This function performs the following steps:
     body = r"""
   // Step 1: Unpack input parameters from the common data structure.
 #ifdef __CUDACC__
-  bhahaha_params_and_data_struct *restrict bhahaha_params_and_data = (bhahaha_params_and_data_struct*)malloc(sizeof(bhahaha_params_and_data_struct));
+  bhahaha_params_and_data_struct h_bhahaha_params_and_data;
+  bhahaha_params_and_data_struct *restrict bhahaha_params_and_data = &h_bhahaha_params_and_data;
   BHAH_MEMCPY_DEVICE_TO_HOST(bhahaha_params_and_data, commondata->bhahaha_params_and_data, sizeof(bhahaha_params_and_data_struct));
 #else
   const bhahaha_params_and_data_struct *restrict bhahaha_params_and_data = commondata->bhahaha_params_and_data;
