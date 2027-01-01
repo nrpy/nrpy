@@ -92,6 +92,7 @@ to a set of arbitrary destination points using Lagrange interpolation of a speci
 @param num_dst_pts              Number of destination points where interpolation is performed.
 @param[in] dst_pts              Array of destination points' coordinates, each consisting of (theta, phi).
 @param[out] dst_data            Output array to store interpolated values at each destination point.
+@param error_flag               Pointer to error flag storage
 
 @note
 - Assumes that the source and destination grids are uniform in theta and phi directions.
@@ -217,7 +218,7 @@ __device__
           fprintf(stderr, "ERROR: phi center index too far from destination point! %.15e > %.15e\n", fabs(src_r_theta_phi[2][idx_center_ph] - phi_dst),
                   src_dxx2 * (0.5 + TOLERANCE));
         } // END IF: Central index is properly centered
-      } //END IF: Sanity checks after bound checks
+      } // END IF: Sanity checks after bound checks
 #endif // DEBUG
     } // END BLOCK: theta/phi stencil bounds and center-index sanity checks
 
@@ -284,13 +285,13 @@ __device__
       dst_data[dst_pt] = sum * src_invdxx12_INTERP_ORDERm1;
     
 #ifdef __CUDACC__
-    } //END IF: passed sanity checks 
+    } // END IF: passed sanity checks 
 #endif
 #ifndef __CUDACC__
   } // END LOOP: for dst_pt over destination points
 #else
     } // END IF: dst_pt within destination points 
-  } // END LOOP: for GPU grid stride within destination points 
+  } // END LOOP: for grid stride within destination points 
 #endif
 """
     postfunc = r"""
@@ -328,7 +329,7 @@ void bah_interpolation_2d_general__uniform_src_grid_kernel(const int n_interp_gh
 #endif
   bah_interpolation_2d_general__uniform_src_grid(n_interp_ghosts, src_dxx0_val, src_dxx1_val, src_Nxx_plus_2NGHOSTS0, src_Nxx_plus_2NGHOSTS1,
                                                          d_src_x0x1, d_src_gf, num_dst_pts, d_dst_pts, d_dst_data, error_flag);
-}
+} // END FUNCTION: bah_interpolation_2d_general__uniform_src_grid_kernel
 
 // Analytic functions.
 static inline REAL analytic_function1(REAL x0, REAL x1) { return sin(x0) * cos(x1); }

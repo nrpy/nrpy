@@ -112,7 +112,7 @@ __device__
                  commondata->bhahaha_params_and_data->Theta_L2_times_M_tolerance);
           printf("#Iter |min_r |max_r |maxsrch_r|Linf_Theta|L2_Theta|      Area      |   M_irr   |Nth|Nph|N_Theta_eval|\n");
           printf("#-----|------|------|---------|----------|--------|----------------|-----------|---|---|------------|\n");
-        } // END IF nn == 0
+        } // END IF: nn == 0
 
         // Access the diagnostics structure for current iteration values.
         bhahaha_diagnostics_struct *restrict bhahaha_diags = commondata->bhahaha_diagnostics;
@@ -127,9 +127,9 @@ __device__
                commondata->max_radius_wrt_grid_center, r_max_interior, bhahaha_diags->Theta_Linf_times_M, bhahaha_diags->Theta_L2_times_M,
                bhahaha_diags->area, sqrt(bhahaha_diags->area / (16 * M_PI)), griddata[0].params.Nxx1, griddata[0].params.Nxx2,
                bhahaha_diags->Theta_eval_points_counter);
-      } // END IF verbosity level == 2
+      } // END IF: verbosity level == 2
 #ifdef __CUDACC__
-    } END_CUDA_ONE_THREAD; //End verbose==2 printing
+    } END_CUDA_ONE_THREAD;
     gpu_grid.sync();
 #endif
     // Verify that the minimum coordinate radius meets the required threshold.

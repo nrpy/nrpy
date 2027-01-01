@@ -164,7 +164,7 @@ __device__
             s_min_radius_squared[tid] = radius_squared;
           if (radius_squared > s_max_radius_squared[tid])
             s_max_radius_squared[tid]  = radius_squared;
-} // END LOOP: cuda i# over radial, theta, phi horizon-grid points
+} // END LOOP: for i# over (radial, theta, phi) horizon-grid points
 END_DEVICE_LOOP;          
 #endif
 
@@ -182,10 +182,10 @@ END_DEVICE_LOOP;
         if (s_max_radius_squared[tid] < s_max_radius_squared[tid + halfsize])
           s_max_radius_squared[tid] = s_max_radius_squared[tid + halfsize];
       } // END IF: compare only valued points
-    } //END IF: compare lower half of threads
+    } // END IF: compare lower half of threads
     __syncthreads();
     halfsize = halfsize>>1;
-  } //END LOOP: block level reduction of diagnostic values
+  } // END WHILE: block level reduction of diagnostic values
   // Grid level reduction to norms struct
   if (blockDim.x*blockIdx.x < Nxx0*Nxx1*Nxx2 && threadIdx.x == 0) {
     atomicAdd(&norms->sum_curr_area, s_sum_curr_area[0]);

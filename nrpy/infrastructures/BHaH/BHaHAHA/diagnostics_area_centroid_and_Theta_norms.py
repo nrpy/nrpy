@@ -113,7 +113,7 @@ __device__
     norms->sum_y_centroid = 0.0;
     norms->sum_z_centroid = 0.0;
     norms->max_Theta_squared_for_Linf_norm = -1e30;
-  } END_CUDA_ONE_THREAD; //End global variable modification
+  } END_CUDA_ONE_THREAD;
   REAL *s_min_radius = &s[0];
   REAL *s_max_radius = &s[1*blockDim.x];
   REAL *s_sum_Theta_squared_for_L2_norm = &s[2*blockDim.x];
@@ -229,7 +229,7 @@ __device__
     } // END IF: compare lower half of threads 
     __syncthreads();
     halfsize = halfsize>>1;
-  } // END LOOP: block level reduction of diagnostic values
+  } // END WHILE: block level reduction of diagnostic values
   //Reduction at grid level to norms struct
   if (blockDim.x*blockIdx.x < Nxx0*Nxx1*Nxx2 && threadIdx.x == 0 ) {
     atomicAdd(&norms->sum_curr_area, s_sum_curr_area[0]);
@@ -288,7 +288,7 @@ __device__
     bhahaha_diags->z_centroid_wrt_coord_origin = sum_z_centroid * params->dxx1 * params->dxx2 / bhahaha_diags->area;
   } // END BLOCK: store area, centroid, and Theta norms in commondata diagnostics
   #ifdef __CUDACC__
-  END_CUDA_ONE_THREAD; //End global variable modification
+  END_CUDA_ONE_THREAD;
   gpu_grid.sync();
   #endif"""
     )

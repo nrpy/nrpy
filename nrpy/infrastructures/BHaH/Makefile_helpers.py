@@ -197,7 +197,7 @@ def _construct_makefile_content(
     :param create_lib: Whether the target is a library.
     :param static_lib: Whether the target is a static library.
     :param use_openmp: If True, request OpenMP and use it when supported; if False, omit it.
-    :param hybrid_compile: Boolean Turns on hybrid compilation options if the (sub-)project can be compiled with nvcc or gcc
+    :param hybrid_compile: Turns on hybrid compilation options if the (sub-)project can be compiled with nvcc or gcc
     :return: The complete string content of the Makefile.
     """
     if cc == "nvcc":

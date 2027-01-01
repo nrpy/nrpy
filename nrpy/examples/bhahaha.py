@@ -165,7 +165,7 @@ CUDA_ONE_THREAD(cooperative_groups::this_grid()) {
 // Theta was just evaluated at Nxx1*Nxx2 gridpoints; update counter:
 commondata->bhahaha_diagnostics->Theta_eval_points_counter += params->Nxx1 * params->Nxx2;
 #ifdef __CUDACC__
-} END_CUDA_ONE_THREAD // END single thread execution for global variable modification
+} END_CUDA_ONE_THREAD;
 #endif
 if(commondata->KO_diss_strength > 0.0) {
   bah_KO_apply(commondata, params, rfmstruct,  auxevol_gfs, RK_INPUT_GFS, RK_OUTPUT_GFS);

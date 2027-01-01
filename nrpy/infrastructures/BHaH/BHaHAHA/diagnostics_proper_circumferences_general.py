@@ -209,7 +209,7 @@ static REAL compute_spin(const REAL C_r) {
       // Calculate the relative difference and update the spin estimate.
       rel_diff = fabs(x_np1 - x) / x;
       spin = x_np1;
-    } // END ELSE: spin adjustment to go back in-bounds
+    } // END IF: spin adjustment to go back in-bounds
     it++;
   } // END WHILE: Refining spin estimate until convergence or maximum iterations
 

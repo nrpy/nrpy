@@ -45,9 +45,9 @@ typedef struct __diagnostics_arrays__ {
 /**
  * Converts two timeval structures to milliseconds and returns the elapsed time.
  *
- * @param start - The starting time.
- * @param end - The ending time.
- * @return - The elapsed time in milliseconds.
+ * @param start         The starting time.
+ * @param end           The ending time.
+ * @return              The elapsed time in milliseconds.
  */
 static REAL timeval_to_milliseconds(struct timeval start, struct timeval end) {
   double start_ms = start.tv_sec * 1000.0 + start.tv_usec / 1000.0;
@@ -57,8 +57,17 @@ static REAL timeval_to_milliseconds(struct timeval start, struct timeval end) {
 
 #ifdef __CUDACC__
 /**
- * Deep Retrieve for errors
- *
+ * Deep Retrieval of h_prev_horizon from bhahaha_params_and_data after an error is detectd
+ *  
+ * @param h_bhahaha_params_and_data     Pointer to host copy of params and data struct
+ * @param h_bhahaha_diags               Pointer to host copy of diagnostics struct
+ * @param d_bhahaha_params_and_data     Pointer to device copy of params and data struct
+ * @param d_bhahaha_diags               Pointer to device copy of diagnostics struct
+ * @param h_prev_horizon_m1             Pointer to host copy of h_prev_horizon_m1
+ * @param h_prev_horizon_m2             Pointer to host copy of h_prev_horizon_m2
+ * @param h_prev_horizon_m3             Pointer to host copy of h_prev_horizon_m3
+ * @param Ntheta                        int for the number of theta points to transfer
+ * @param Nphi                          int for the number of phi points to transfer
  */
 static void deep_retrieve_after_error(bhahaha_params_and_data_struct *restrict h_bhahaha_params_and_data, bhahaha_diagnostics_struct *restrict h_bhahaha_diags, bhahaha_params_and_data_struct *restrict d_bhahaha_params_and_data, bhahaha_diagnostics_struct *restrict d_bhahaha_diags, REAL *restrict h_prev_horizon_m1, REAL *restrict h_prev_horizon_m2, REAL *restrict h_prev_horizon_m3, int Ntheta, int Nphi) {
   BHAH_MEMCPY_DEVICE_TO_HOST(h_bhahaha_params_and_data, d_bhahaha_params_and_data, sizeof(bhahaha_params_and_data_struct));
@@ -71,15 +80,15 @@ static void deep_retrieve_after_error(bhahaha_params_and_data_struct *restrict h
   h_bhahaha_params_and_data->prev_horizon_m3 = h_prev_horizon_m3;
 
   BHAH_MEMCPY_DEVICE_TO_HOST(h_bhahaha_diags, d_bhahaha_diags, sizeof(bhahaha_diagnostics_struct));
-} //END FUNCTION: deep_retrieve_after_error
+} // END FUNCTION: deep_retrieve_after_error
 #endif
 
 /**
  * Frees all dynamically allocated memory associated with griddata,
  * except for external input grid functions.
  *
- * @param commondata - Pointer to the common data structure containing shared parameters.
- * @param griddata - Pointer to the grid data structure to be freed.
+ * @param commondata            Pointer to the common data structure containing shared parameters.
+ * @param griddata              Pointer to the grid data structure to be freed.
  */
 static void free_all_but_external_input_gfs(commondata_struct *restrict commondata, griddata_struct *restrict griddata) {
   const int grid = 0;
@@ -533,7 +542,7 @@ to identify the apparent horizon with progressively refined grid resolutions.
         deep_retrieve_after_error(&h_bhahaha_params_and_data, h_bhahaha_diagnostics, d_bhahaha_params_and_data, d_bhahaha_diagnostics, h_prev_horizon_m1, h_prev_horizon_m2, h_prev_horizon_m3, Ntheta[n_resolutions -1], Nphi[n_resolutions -1]);
 #endif
       break;
-    } // END IF: Check for errors after freeing memory
+    } // END IF: Error check after freeing memory
   } // END LOOP: Iterating over grid resolutions
 
 #ifdef __CUDACC__

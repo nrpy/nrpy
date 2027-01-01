@@ -137,6 +137,11 @@ int bhahaha_gpu_set_error(int *error_flag, int code)
  * a double stored at the initial address and a new double. Akin to CUDA's 
  * atomicMin function but for doubles, this function returns the previous 
  * value stored at the original address.
+ * 
+ * @param address       Pointer to the value that may be modified
+ * @param val           REAL value to compare against the value at the address 
+ * @return              The old value stored at address
+ * 
  */
 __device__ static REAL atomicMin_double(REAL* address, REAL val)
 {
@@ -148,13 +153,19 @@ __device__ static REAL atomicMin_double(REAL* address, REAL val)
         __double_as_longlong(fmin(val, __longlong_as_double(assumed))));
   } while (assumed != old);
   return __longlong_as_double(old);
-}
+} // END FUNCTION: atomicMin_double
 
 /**
  * Function that leverages CUDA's atomicCAS to compute the maximum between 
  * a double stored at the initial address and a new double. Akin to CUDA's 
  * atomicMax function but for doubles, this function returns the previous 
  * value stored at the original address.
+ * 
+ * @param address       Pointer to the value that may be modified
+ * @param val           REAL value to compare against the value at the address 
+ *
+ * @return              The old value stored at address
+ * 
  */
 __device__ static REAL atomicMax_double(REAL* address, REAL val)
 {
@@ -166,7 +177,7 @@ __device__ static REAL atomicMax_double(REAL* address, REAL val)
         __double_as_longlong(fmax(val, __longlong_as_double(assumed))));
   } while (assumed != old);
   return __longlong_as_double(old);
-}
+} // END FUNCTION: atomicMax_double
 """
 # endregion
 

@@ -13,7 +13,8 @@ def register_CFunction_main_simulation_loop() -> None:
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
     prefunc = r"""
 """
-    desc = """Runs the main relaxation while loop for each resolution. This function:
+    desc = """
+Runs the main relaxation while loop for each resolution. This function:
 1. Interpolates metric to current best surface
 2. Update the timestep based on the CFL condition.
 3. Attempt over-relaxation every once in a while. If an over-relaxation is 
@@ -23,11 +24,11 @@ performed, the CFL timestep and metric will be updated to the new surface.
 6. Determine if stop conditions are met to exit the simulation loop.
 7. Advance the simulation using the Method of Lines with Runge-Kutta-like 
 integration.
-                                                                                                        
-@params commondata - Pointer to the common data structure containing simulation parameters and state.
-@params griddata - Pointer to the grid data structure containing grid-related parameters and functions.
-@params resolution - int labeling the resolution from coarse(0) to fine(n:default=3);
-                                                                                                        
+
+@param commondata               Pointer to the common data structure containing simulation parameters and state.
+@param griddata                 Pointer to the grid data structure containing grid-related parameters and functions.
+@param resolution               int labeling the resolution from coarse(0) to fine(n:default=3);
+
 @note this function updates the error_flag within commondata based on simulation outcomes. 
 """
     cfunc_type = "void"
@@ -114,7 +115,7 @@ __global__
         const REAL eta_damping_times_M = NRPYMAX(eta_min_times_M, eta_max_times_M * sqrt(bhahaha_diags->Theta_Linf_times_M));
         commondata->eta_damping = eta_damping_times_M / bhahaha_params_and_data->M_scale;
 #ifdef __CUDACC__
-      } //End global variable modification
+      }
       END_CUDA_ONE_THREAD; 
       gpu_grid.sync();
 #endif

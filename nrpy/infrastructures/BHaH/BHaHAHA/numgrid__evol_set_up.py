@@ -119,6 +119,10 @@ def register_CFunction_numgrid__evol_set_up() -> None:
     prefunc = r"""
 /**
  * Kernel to set up numerical grid for BHaHAHA 2D evolution grids; Nxx0 = Nr = 1.
+ *
+ * @param commondata            Pointer to the common data structure containing simulation parameters and state.
+ * @param griddata              Pointer to the grid data structure containing grid-related parameters and functions.
+ *
  */
 #ifdef __CUDACC__
 __global__
@@ -157,7 +161,7 @@ static void numgrid__evol_set_up_kernel(commondata_struct *restrict commondata, 
 
   // Define reference-metric precompute lookup arrays.
   bah_rfm_precompute_defines(commondata, params, griddata[grid].rfmstruct, griddata[grid].xx);
-}
+} // END FUNCTION: numgrid__evol_set_up_kernel
 """
     desc = "Set up numerical grid for BHaHAHA 2D evolution grids; Nxx0 = Nr = 1."
     cfunc_type = "void"

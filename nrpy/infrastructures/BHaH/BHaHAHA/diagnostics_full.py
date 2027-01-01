@@ -1,8 +1,7 @@
 """
 Register and configure C functions for BHaHAHA diagnostics.
 This includes interpolating 3D grid data to a 2D surface, computing various norms,
-coordinate radii, and the proper area of the horizon. Diagnostic data is written
-to output files for analysis.
+coordinate radii, and the proper area of the horizon.
 
 Author: Zachariah B. Etienne
         zachetie **at** gmail **dot* com
@@ -30,7 +29,6 @@ def register_CFunction_diagnostics_full() -> Union[None, pcg.NRPyEnv_type]:
     BHaH.griddata_commondata.register_griddata_commondata(
         __name__,
         "int is_final_iteration",
-        "diagnostics quantities; struct defined in BHaHAHA.h",
         is_commondata=True,
     )
 
@@ -122,7 +120,7 @@ static void diagnostics_final(commondata_struct *restrict commondata, griddata_s
         printf("#(%5.5e, %5.5e) = (Area, M_irr)\n", bhahaha_diags->area, sqrt(bhahaha_diags->area / (16 * M_PI)));
         printf("#(%+4.4e, %+4.4e, %+4.4e) = (x, y, z) centroid, wrt input grid origin\n", bhahaha_diags->x_centroid_wrt_coord_origin,
                bhahaha_diags->y_centroid_wrt_coord_origin, bhahaha_diags->z_centroid_wrt_coord_origin);
-      } // END IF: verbosity_level > 0, then print the diagnostics
+      } // END IF: verbosity_level > 0
     
       REAL x_center, y_center, z_center, r_min, r_max;
       bah_xyz_center_r_minmax(commondata->bhahaha_params_and_data, &x_center, &y_center, &z_center, &r_min, &r_max);
@@ -171,7 +169,7 @@ static void diagnostics_final(commondata_struct *restrict commondata, griddata_s
         display_spin("spin_z", bhahaha_diags->spin_a_z_from_xz_over_xy_prop_circumfs, bhahaha_diags->spin_a_z_from_yz_over_xy_prop_circumfs, //
                      "xz/xy", "yz/xy");
       } // END IF: verbosity level > 0
-    } // END BLOCK: compute final diagnostics and update stored horizon history
+    } // END BLOCK: final diagnostics, update horizon history
 #ifdef __CUDACC__
   } 
   END_CUDA_ONE_THREAD;
@@ -190,7 +188,9 @@ iteration intervals, as well as a detailed final iteration diagnostic.
 @note This function updates the error_flag within commondata based on diagnostic outcomes."""
     cfunc_type = "void"
     name = "diagnostics_full"
-    params = "commondata_struct *restrict commondata, griddata_struct *restrict griddata"
+    params = (
+        "commondata_struct *restrict commondata, griddata_struct *restrict griddata"
+    )
     cfunc_decorators = r"""
 #ifdef __CUDACC__
 __global__

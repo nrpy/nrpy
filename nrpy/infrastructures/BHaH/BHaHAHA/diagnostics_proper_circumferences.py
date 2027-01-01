@@ -35,7 +35,7 @@ def register_CFunction_diagnostics_proper_circumferences(
     BHaH.griddata_commondata.register_griddata_commondata(
         __name__,
         "diagnostics_arrays_struct diagnostics_arrays",
-        "diagnostics arrays used to transfer data between GPU grids; struct defined in BHaHAHA.h",
+        "diagnostics arrays used to transfer data between GPU grids; struct defined in BHaH_defines.h",
         is_commondata=True,
     )
 
@@ -203,15 +203,7 @@ __device__
   const int Nxx_plus_2NGHOSTS2 = griddata[grid].params.Nxx_plus_2NGHOSTS2;
   const int NUM_THETA = Nxx_plus_2NGHOSTS1; // Needed for IDX2() macro.
 
-  //#ifdef __CUDACC__
   REAL *restrict metric_data_gfs = commondata->diagnostics_arrays.metric_data_gfs;
-  /*
-  #else
-  const int NUM_DIAG_GFS = 2;
-  REAL *restrict metric_data_gfs;
-  BHAH_MALLOC(metric_data_gfs, Nxx_plus_2NGHOSTS0 * Nxx_plus_2NGHOSTS1 * Nxx_plus_2NGHOSTS2 * NUM_DIAG_GFS * sizeof(REAL));
-  #endif
-  */
 
   // Compute the line element in the phi direction (sqrt(q_{phi phi})) across the entire grid.
   {
@@ -300,7 +292,7 @@ __device__
       #ifdef __CUDACC__
       gpu_grid.sync();
       #endif
-    } // END LOOP: apply inner boundary conditions to circumference metric data  
+    } // END BLOCK: apply inner boundary conditions to circumference metric data  
   } // END BLOCK: compute line-element gridfunctions on the horizon surface 
 
   // Grid spacings in theta and phi directions.
@@ -309,24 +301,8 @@ __device__
   // Number of angular points to sample over 2 pi radians.
   const int N_angle = griddata[grid].params.Nxx2;
   // Allocate arrays for destination points (theta, phi) and circumference values.
-  //#ifdef __CUDACC__
   REAL(*dst_pts)[2] = commondata->diagnostics_arrays.dst_pts;
   REAL *restrict circumference = commondata->diagnostics_arrays.integrand;
-  /*
-  #else
-  REAL(*dst_pts)[2] = (REAL (*)[2])malloc(N_angle * sizeof(*dst_pts));
-  REAL *restrict circumference = (REAL *)malloc(N_angle * sizeof(REAL));
-  // Check for successful memory allocation.
-  if (dst_pts == NULL || circumference == NULL) {
-    if (dst_pts != NULL)
-      free(dst_pts);
-    if (circumference != NULL)
-      free(circumference);
-    commondata->error_flag = DIAG_PROPER_CIRCUM_MALLOC_ERROR; // Return error code if allocation fails.
-    return;
-  }
-  #endif
-  */
 
   // Compute the angular increment for sampling over 2 pi radians, whether it be in theta (xz & yz planes) or phi (xy-plane).
   const REAL d_angle = (M_PI - (-M_PI)) / ((REAL)N_angle);
@@ -371,7 +347,7 @@ __device__
     // Multiply the sum by d[angle]
     commondata->bhahaha_diagnostics->xy_plane_circumference = sum_circumference * d_angle;
 #ifdef __CUDACC__
-    } // END ONE_THREAD: reduction of sum_circumference
+    } 
     END_CUDA_ONE_THREAD;
     gpu_grid.sync();
 #endif
@@ -424,7 +400,7 @@ __device__
     // Multiply the sum by d[angle]
     commondata->bhahaha_diagnostics->xz_plane_circumference = sum_circumference * d_angle;
     #ifdef __CUDACC__
-    } //END ONE_THREAD: reduction of sum_circumference 
+    } 
     END_CUDA_ONE_THREAD;
     gpu_grid.sync();
     #endif
@@ -477,7 +453,7 @@ __device__
     // Multiply the sum by d[angle]
     commondata->bhahaha_diagnostics->yz_plane_circumference = sum_circumference * d_angle;
 #ifdef __CUDACC__
-    } // END ONE_THREAD: reduction of sum_circumference
+    } 
     END_CUDA_ONE_THREAD;
     gpu_grid.sync();
 #endif
@@ -505,7 +481,7 @@ __device__
     commondata->bhahaha_diagnostics->spin_a_z_from_yz_over_xy_prop_circumfs = compute_spin(C_yz_xy);
   }
 #ifdef __CUDACC__
-  } // END ONE_THREAD: compute spins
+  }
   END_CUDA_ONE_THREAD;
   gpu_grid.sync();
 #endif

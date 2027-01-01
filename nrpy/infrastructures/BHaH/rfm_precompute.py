@@ -263,7 +263,8 @@ class ReferenceMetricPrecompute:
     LOOP(i{ax}, 0, N) {{
       const REAL xx{ax} = x{ax}[i{ax}];
       rfmstruct->{symbol_name}[i{ax}] = {expr_cc};
-    }} END_LOOP;
+    }} // END LOOP: for i{ax} over N
+    END_LOOP;
   }}
 
 """)
@@ -330,7 +331,8 @@ if (params->is_host) {{
       const REAL xx1 = x1[i1];
       const size_t flat_idx = i0 + (size_t)N0 * i1;
       rfmstruct->{symbol_name}[flat_idx] = {expr_cc};
-    }} END_LOOP;
+    }} // END LOOP: for (i0, i1) over (N0, N1)
+    END_LOOP;
   }}
 
 """)

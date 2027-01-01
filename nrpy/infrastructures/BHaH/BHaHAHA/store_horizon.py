@@ -13,10 +13,13 @@ def register_CFunction_store_horizon() -> None:
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
     prefunc = r"""
 """
-    desc = """This function stores a coarse horizon from y_n_gfs in commondata's coarse_horizon
+    desc = """
+This function stores a coarse horizon from y_n_gfs in commondata's coarse_horizon
 for use as the next resolution's initial guess.
-@param commondata Pointer to the common data structure containing simulation parameters and data.   
-@param griddata - Pointer to the grid data structure containing grid-related parameters and functions.
+
+@param commondata               Pointer to the common data structure containing simulation parameters and data.   
+@param griddata                 Pointer to the grid data structure containing grid-related parameters and functions.
+
 """
     cfunc_type = "void"
     name = "store_horizon"

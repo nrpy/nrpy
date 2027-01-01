@@ -65,7 +65,7 @@ static inline void compute_inv_denom(const int INTERP_ORDER, REAL *RESTRICT inv_
  * @param diffs Array to store the computed differences. Must be of size INTERP_ORDER.
  */
 #ifdef __CUDACC__
-__device__  __host__
+__device__ __host__
 #endif
 static inline void compute_diffs_xi(const int INTERP_ORDER, const REAL dst_xi, const REAL *RESTRICT src_xi_stencil, REAL *RESTRICT diffs) {
 #pragma omp simd
@@ -85,7 +85,7 @@ static inline void compute_diffs_xi(const int INTERP_ORDER, const REAL dst_xi, c
  * @param lagrange_basis_coeffs_xi Array to store the computed Lagrange basis coefficients. Must be of size INTERP_ORDER.
  */
 #ifdef __CUDACC__
-__device__  __host__
+__device__ __host__
 #endif
 static inline void compute_lagrange_basis_coeffs_xi(const int INTERP_ORDER, const REAL *RESTRICT inv_denom, const REAL *RESTRICT diffs,
                                                     REAL *RESTRICT lagrange_basis_coeffs_xi) {
@@ -149,14 +149,14 @@ static inline REAL sum_lagrange_x0_simd(const int INTERP_ORDER, const REAL *REST
 
   // Vectorized loop over ix0 using SIMD with FMA, if available
   int ix0 = 0;
-  #ifndef __CUDACC__
+#ifndef __CUDACC__
   REAL_SIMD_ARRAY vec_sum = SetZeroSIMD;
   for (; ix0 <= INTERP_ORDER - SIMD_WIDTH; ix0 += SIMD_WIDTH) {
     vec_sum = FusedMulAddSIMD(ReadSIMD(&src_gf_base_idx[ix0]), ReadSIMD(&lagrange_basis_coeffs_x0_base_idx[ix0]), vec_sum);
   } // END LOOP x0 direction up to integer number of SIMD widths
   // Accumulate SIMD result
   sum += HorizAddSIMD(vec_sum);
-  #endif
+#endif
 
   // Handle remaining elements that don't fit into a full SIMD register
   for (; ix0 < INTERP_ORDER; ix0++) {

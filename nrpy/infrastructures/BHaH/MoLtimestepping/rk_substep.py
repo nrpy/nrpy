@@ -84,7 +84,9 @@ class RKFunction:
         check_supported_parallelization("RKFunction")
         self.rk_step = rk_step
         if enable_intrinsics and parallelization == "hybrid":
-            warnings.warn("Intrinsics in MoL is not properly supported for hybrid compilable code -- intrinsics will be disabled for MoL")
+            warnings.warn(
+                "Intrinsics in MoL is not properly supported for hybrid compilable code -- intrinsics will be disabled for MoL"
+            )
             enable_intrinsics = False
         self.enable_intrinsics = enable_intrinsics
         self.intrinsics_str = "CUDA" if parallelization == "cuda" else "SIMD"

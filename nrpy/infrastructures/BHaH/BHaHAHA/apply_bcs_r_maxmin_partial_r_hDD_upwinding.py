@@ -245,7 +245,7 @@ __device__
         // Store the computed derivative in the target grid function array.
         gfs[IDX4(which_gf, i0, i1, i2)] = partial_x0_f;
       } // END IF: the derivative gridfunction needs to be set
-    } // END LOOP: which_gf/(i1, i2)  over gridfunctions/(theta, phi) points on the r_max boundary
+    } // END LOOP: (which_gf, i1, i2)  over (gridfunctions, theta, phi) points
     END_LOOP; 
   } // END LOOP: for i0 over r_max radial ghost-zone layers
 
@@ -294,7 +294,7 @@ __device__
           // Store the computed derivative in the target grid function array.
           gfs[IDX4(which_gf, i0, i1, i2)] = partial_x0_f;
         } // END IF: the derivative gridfunction needs to be set
-      } // END LOOP: which_gf/(i1, i2) over gridfunctions/(theta, phi) points on the r_min boundary
+      } // END LOOP: (which_gf, i1, i2) over (gridfunctions, theta, phi) points
       END_LOOP; 
     } // END LOOP: for i0 over r_min radial ghost-zone layers
   } // END IF: fill_r_min_ghosts requested

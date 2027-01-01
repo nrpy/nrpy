@@ -20,6 +20,10 @@ def register_CFunction_initial_data() -> None:
     prefunc = r"""
 /**
  * Reads 3D metric data (in Cartesian basis) from file, basis transform, apply BCs, compute h_{ij,k}, then set up initial guess h(r,theta)
+ * @param commondata            Pointer to the common data structure containing simulation parameters and state
+ * @param griddata              Pointer to the grid data strcuture containing grid-related parameters and functions.
+ * @param coarse_to_fine        Pointer to location for interpolated horizon at new resolution
+ * @param dst_pts               Array of destination points' coordinates, each consisting of (theta, phi)
  */
 #ifdef __CUDACC__
 __global__
@@ -97,7 +101,7 @@ static void set_initial_data(commondata_struct *restrict commondata, griddata_st
   bah_apply_bcs_inner_only(commondata, &griddata[grid].params, &griddata[grid].bcstruct, griddata[grid].gridfuncs.y_n_gfs);
 
   return;
-}
+} // END FUNCTION: set_initial_data
 """
     desc = "Read 3D metric data (in Cartesian basis) from file, basis transform, apply BCs, compute h_{ij,k}, then set up initial guess h(r,theta)"
     cfunc_type = "void"

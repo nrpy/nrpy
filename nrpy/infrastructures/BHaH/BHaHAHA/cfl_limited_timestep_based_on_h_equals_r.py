@@ -48,7 +48,7 @@ __device__
 #endif
   commondata->dt = 1e30;
 #ifdef __CUDACC__
-  } END_CUDA_ONE_THREAD; //End global variable modification
+  } END_CUDA_ONE_THREAD;
 #endif
   for (int grid = 0; grid < commondata->NUMGRIDS; grid++) {
     const params_struct *restrict params = &griddata[grid].params;
@@ -94,7 +94,7 @@ __device__
       }
       __syncthreads();
       halfsize = halfsize>>1;
-    } //END LOOP: Minimum via reduction
+    } //END WHILE: Minimum via reduction
     if (blockDim.x*blockIdx.x < Nxx0*Nxx1*Nxx2 && threadIdx.x == 0 ) {
       atomicMin_double(&commondata->dt, ds_min[0] * commondata->CFL_FACTOR);
     }

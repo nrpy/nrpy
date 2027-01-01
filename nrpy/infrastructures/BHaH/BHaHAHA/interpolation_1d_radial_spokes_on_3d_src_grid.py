@@ -70,11 +70,9 @@ Perform 1D radial Lagrange interpolation along the radial spokes of a 3D
 spherical grid. It computes the interpolated values using Lagrange polynomials.
 
 @param[in] params           Pointer to destination grid parameters.
-@param[in] commondata       Pointer to common data, including source grid parameters and source grid functions.
+@param commondata       Pointer to common data, including source grid parameters and source grid functions.
 @param[in] dst_radii_aka_src_h_gf Array of destination radial points where interpolation is performed.
 @param[out] dst_interp_gfs  Array to store the interpolated results.
-
-@return                     BHAHAHA_SUCCESS on success, or an appropriate error code on failure.
 
 @note
 - Assumes that the source grid has uniform grid spacing in r, theta, and phi.
@@ -220,7 +218,7 @@ __device__
       #ifdef __CUDACC__
       } // END IF: final interpolation
       #endif
-  } // End LOOP: (itheta, iphi) over (theta, phi)
+  } // END LOOP: for (itheta, iphi) over (theta, phi)
   END_LOOP; 
 """
     postfunc = r"""
@@ -236,7 +234,7 @@ __global__
 void bah_interpolation_1d_radial_spokes_on_3d_src_grid_kernel(const params_struct *restrict params, commondata_struct *restrict commondata,
                                                         const REAL *restrict dst_radii_aka_src_h_gf, REAL *restrict dst_interp_gfs) {
   bah_interpolation_1d_radial_spokes_on_3d_src_grid(params, commondata, dst_radii_aka_src_h_gf, dst_interp_gfs);
-}
+} // END FUNCTION: bah_interpolation_1d_radial_spokes_on_3d_src_grid_kernel 
 
 #include <omp.h>
 

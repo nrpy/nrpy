@@ -586,7 +586,7 @@ not, then the inner-boundary map is not representable by parity-only derivative
 boundary conditions and the function returns an error instead of applying an
 incorrect sign.
 
-@param[in] commondata Pointer to common grid and boundary-condition data.
+@param commondata Pointer to common grid and boundary-condition data.
 @param[in] params Pointer to coordinate-map parameters, or NULL when the selected map has no params dependency.
 @param xx0 Original point's x0 coordinate.
 @param xx1 Original point's x1 coordinate.
@@ -819,7 +819,7 @@ typedef struct {
 
 This helper intentionally omits Cartesian-origin offsets and remains local to bah_bcstruct_set_up.c.
 
-@param[in] commondata Pointer to common grid and boundary-condition data.
+@param commondata Pointer to common grid and boundary-condition data.
 @param[in] params Pointer to coordinate-map parameters, or NULL when the selected map has no params dependency.
 @param[in] xx Local coordinate vector.
 @param[out] xCart Origin-free Cartesian coordinate vector.
@@ -883,7 +883,11 @@ __device__
         CoordSystem
     )
     prefunc += Cfunction__set_parity_for_inner_boundary_single_pt(CoordSystem)
-    prefunc += """
+    prefunc += r"""
+/**
+ * Sets the value of the inner boundary condition array
+ *
+ */
 #ifdef __CUDACC__
 __global__
 static void set_inner_pts(commondata_struct *restrict commondata, const params_struct *restrict bc_params, REAL *restrict xx0, REAL *restrict xx1, REAL *restrict xx2, bc_struct *restrict bcstruct, int *restrict which_inner_s)
@@ -931,7 +935,7 @@ static void set_inner_pts(commondata_struct *restrict commondata, const params_s
     }
   }
   END_LOOP;
-}
+} // END FUNCTION: set_inner_pts
 
 
 #ifdef __CUDACC__
@@ -1003,7 +1007,7 @@ static void count_num_inner_pts(commondata_struct *restrict commondata, const pa
 #else
   bcstruct->bc_info.num_inner_boundary_points = num_inner;
 #endif
-}
+} // END FUNCTION: count_num_inner_pts
 
 #ifdef __CUDACC__
 __global__
@@ -1061,7 +1065,7 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
           }
         }
         END_LOOP;
-      } // END LOOP over lower faces
+      } // END LOOP: over lower faces
       // UPPER FACE: dirn=0 -> x0max; dirn=1 -> x1max; dirn=2 -> x2max
       {
         const int face = dirn * 2 + 1;
@@ -1093,7 +1097,7 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
           }
         }
         END_LOOP;
-      } // END LOOP over upper faces
+      } // END LOOP: over upper faces
 #ifdef __CUDACC__
       __syncthreads();
 #endif
@@ -1105,9 +1109,9 @@ static void set_outer_pts(commondata_struct *restrict commondata, const params_s
 #else
       bcstruct->bc_info.num_pure_outer_boundary_points[which_gz][dirn] = idx2d;
 #endif
-    } // END LOOPS over directions and ghost zone layers.
+    } // END LOOP: for over directions and ghost zone layers.
 
-}
+} // END FUNCTION: set_outer_pts
 
 """
     desc = r"""At each coordinate point (x0,x1,x2) situated at grid index (i0,i1,i2):

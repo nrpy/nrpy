@@ -129,7 +129,7 @@ __device__
 #endif         
           commondata->error_flag = BHAHAHA_SUCCESS;
 #ifdef __CUDACC__
-        } //End global variable modification
+        }
         END_CUDA_ONE_THREAD; 
 #endif
       }
@@ -146,7 +146,6 @@ __device__
 #endif
     
       // Update the best overstep if diagnostics improve significantly.
-      //printf("theta_Linf_times_M for %f: %f, %f\n", overstep, bhahaha_diags->Theta_Linf_times_M, min_Theta_Linf_times_M);
       if (bhahaha_diags->Theta_Linf_times_M < min_Theta_Linf_times_M ) {
         best_overstep = overstep;
         min_Theta_Linf_times_M = bhahaha_diags->Theta_Linf_times_M;
@@ -157,7 +156,7 @@ __device__
             printf("# Iteration %d: Best overstep factor = %e, Improvement ratio = %.15e\n", commondata->nn, best_overstep,
                  fabs(M_irr_orig - min_Theta_Linf_times_M) / M_irr_orig);
 #ifdef __CUDACC__
-        } //End global variable modification
+        }
         END_CUDA_ONE_THREAD; 
 #endif
       } else {
@@ -167,8 +166,6 @@ __device__
 
     // Apply the best overstep if it significantly improves convergence.
     
-    //printf("radii: %f, %f\n", commondata->min_radius_wrt_grid_center, commondata->max_radius_wrt_grid_center);
-    //printf("\nBESTOVERSTEP: %f\n", best_overstep); 
     if (best_overstep != 0.0 && fabs(M_irr_orig - min_Theta_Linf_times_M) / M_irr_orig > 5e-5) {
       LOOP("omp parallel for", i0, NGHOSTS, NGHOSTS+1, i1, 0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2) {
         const int idx3 = IDX3(i0, i1, i2);
@@ -206,7 +203,7 @@ __device__
     // Reset the stored horizon guess h_p and its time t_p.
     LOOP("omp parallel for", i0, NGHOSTS, NGHOSTS+1, i1, 0, Nxx_plus_2NGHOSTS1, i2, 0, Nxx_plus_2NGHOSTS2) {
       commondata->h_p[IDX3(i0, i1, i2)] = 0.0; //
-    } //END LOOP: i0/i1/i2 over all gridpoints 
+    } // END LOOP: for i0/i1/i2 over all gridpoints 
     END_LOOP; 
 #ifdef __CUDACC__
     gpu_grid.sync();
@@ -214,7 +211,7 @@ __device__
 #endif
       commondata->time_of_h_p = 0.0; // Reset time for h_p.
 #ifdef __CUDACC__
-    } //End global variable modification
+    }
     END_CUDA_ONE_THREAD; 
     gpu_grid.sync();
 #endif
@@ -237,7 +234,7 @@ __device__
 #endif
       commondata->time_of_h_p = commondata->time; // Update time for h_p.
 #ifdef __CUDACC__
-    } //End global variable modification
+    }
     END_CUDA_ONE_THREAD; 
 #endif
   } // END IF: nn % relax_every_nn == 0

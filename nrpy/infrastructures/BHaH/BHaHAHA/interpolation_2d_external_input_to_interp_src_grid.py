@@ -47,8 +47,6 @@ at all (perfectly overlapping) radial points on the src and dst grids.
 
 @param[in,out] commondata A structure containing grid parameters and data arrays for both source and destination grids.
 
-@return Returns an error code if any pointer is NULL or if the interpolation order exceeds grid boundaries. Returns 0 on success.
-
 Notes:
 - Assumes that theta and phi values are uniform and consistent between source and destination grids.
 - The stencil size for interpolation is defined by the INTERP_ORDER macro.
@@ -220,8 +218,8 @@ __device__
               for (int gf = 0; gf < NUM_EXT_INPUT_CONFORMAL_GFS; gf++) {
                 sum[gf] += src_gfs[SRC_IDX4(gf, ir, idx_th, idx_ph)] * coeff;
               } // END LOOP: for gf over source gridfunctions
-            } // END LOOP for ith over theta stencil
-          } // END LOOP for iph over phi stencil
+            } // END LOOP: for ith over theta stencil
+          } // END LOOP: for iph over phi stencil
           for (int gf = 0; gf < NUM_EXT_INPUT_CONFORMAL_GFS; gf++) {
             dst_gfs[DST_IDX4(gf, ir, itheta, iphi)] = sum[gf] * src_invdxx12_INTERP_ORDERm1;
           } // END LOOP: for gf over destination gridfunctions
@@ -252,7 +250,7 @@ __global__
 #endif
 void bah_interpolation_2d_external_input_to_interp_src_grid_kernel(commondata_struct *restrict commondata) {
   bah_interpolation_2d_external_input_to_interp_src_grid(commondata);
-}
+} // END FUNCTION: bah_interpolation_2d_external_input_to_interp_src_grid_kernel
 
 #define RADIAL_EXTENT 1.0
 #define NUM_RESOLUTIONS 3

@@ -69,7 +69,7 @@ __device__
     } // END LOOP: for pt over inner boundary points
   } // END LOOP: for which_gf over evolution gridfunctions
 #else
-  } // END LOOP: pt, which_gf over inner boundary points, evolution gridfunctions
+  } // END LOOP: (pt, which_gf) over (inner boundary points, evolution gridfunctions)
   END_LOOP;
 #endif
 """

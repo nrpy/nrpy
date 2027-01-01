@@ -256,7 +256,7 @@ static void initialize_and_interpolate(commondata_struct *restrict commondata)
             )
     prefunc += """
 #ifndef __CUDACC__
-        } // END LOOP: for over i0 over radial points in the interpolation-source grid
+        } // END LOOP: for i0 over radial points in the interpolation-source grid
       } // END LOOP: for i1 over theta points in the interpolation-source grid
     } // END LOOP: for i2 over phi points in the interpolation-source grid
 #else
@@ -327,7 +327,7 @@ static void apply_bcs_interp_src(commondata_struct *restrict commondata, bc_stru
         break;
       } // END SWITCH: select gridfunctions requiring inner boundary conditions
     } // END LOOP: which_gf over gridfunctions
-  } // END BLOCK: Step 1 apply inner boundary conditions to selected interpolation-source fields
+  } // END BLOCK: Step 1 apply inner BCs
   
 #ifdef __CUDACC__
   gpu_grid.sync();
@@ -374,9 +374,9 @@ static void apply_bcs_interp_src(commondata_struct *restrict commondata, bc_stru
           const int jac_sign = bc->deriv_jacobian[deriv_dst_dirn][src_dirn];
           if (src_gf >= 0 && jac_sign != 0)
             deriv_sum += (REAL)jac_sign * commondata->interp_src_gfs[IDX4pt(src_gf, srcpt)];
-        } // END LOOP: for src_dirn over source derivative directions
+        } // END LOOP: for src_dirn over derivative directions
         commondata->interp_src_gfs[IDX4pt(which_gf, dstpt)] = (REAL)base_sign * deriv_sum;
-      } // END  ELSE: gridfunction is a stored coordinate derivative
+      } // END ELSE: gridfunction is stored coordinate derivative
     } // END LOOP: (pt, which_gf) over (inner boundary points, gridfunctions)
     END_LOOP;
   } // END BLOCK: Step 4 enforce boundary conditions on all interpolation-source gridfunctions
@@ -510,7 +510,7 @@ and computes necessary spatial derivatives.
 #endif
       return;
     }
-  } // END BLOCK: Step 4 initialize the interpolation-source boundary-condition structure
+  } // END BLOCK: Step 4 initialize the interpolation-source bcstruct
 
 
   // Step 5. Apply boundary conditions and compute necessary spatial derivatives

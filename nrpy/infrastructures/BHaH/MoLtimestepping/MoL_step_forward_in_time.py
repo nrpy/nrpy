@@ -60,9 +60,6 @@ def register_CFunction_MoL_step_forward_in_time(
     :param enable_curviBCs: Flag to enable curvilinear boundary conditions.
     :param enable_intrinsics: A flag to specify if hardware instructions should be used.
     :param rational_const_alias: Overload const specifier for Rational definitions
-    :raises ValueError: If unsupported Butcher table specified since adaptive RK steps are not implemented in MoL.
-
-    Doctest:
     :param rhs_accumulation_string: Required second-stage RHS evaluation for diagonal RK3.
         Only the BSSN and fCCZ4 rhs_eval generator provides it.
         Read RK_INPUT_GFS without modifying it and accumulate each derivative into

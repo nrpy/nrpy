@@ -109,7 +109,7 @@ enum {{
 #define EX_NOGZ_IDX4(g, i, j, k)                                                                                                                     \
   ((i) + bhahaha_params_and_data->Nr_external_input * ((j) + commondata->external_input_Nxx1 * ((k) + commondata->external_input_Nxx2 * (g))))
 
-/*
+/**
  * Initializes and processes the external input metric data (gamma_{ij}, K_{ij}).
  *
  * This function performs the following steps:
@@ -118,7 +118,7 @@ enum {{
  * 3. Initializes coordinate arrays for a uniform, cell-centered spherical grid.
  * 4. Transforms the metric components (gamma_{ij}, K_{ij}) from Cartesian to spherical coordinates, including necessary rescaling.
  *
- * @param commondata - Pointer to the common data structure containing simulation parameters and data.
+ * @param commondata            Pointer to the common data structure containing simulation parameters and data.
  *
  */
 #ifdef __CUDACC__
@@ -153,7 +153,7 @@ static void initialize_transform_and_rescale(commondata_struct *restrict commond
     for (int gf = 0; gf < NUM_EXT_INPUT_CARTESIAN_GFS; gf++) {
       external_input_gfs[EX_IDX4(gf, i0 + i0_min_shift, i1 + NGHOSTS, i2 + NGHOSTS)] = external_input_gfs_no_gzs[EX_NOGZ_IDX4(gf, i0, i1, i2)];
     }
-  } // END LOOP: idx over external input grid points
+  } // END LOOP: idx over external grid points
   END_LOOP;
 
   {
@@ -315,20 +315,19 @@ static void initialize_transform_and_rescale(commondata_struct *restrict commond
       } // END LOOP: for i1 over theta points in the external-input grid
     } // END LOOP: for i2 over phi points in the external-input grid
 #else
-    } // END LOOP: (i0, i1, i2) over (radial, theta, phi) points in the external-input grid
+    } // END LOOP: (i0, i1, i2) over (radial, theta, phi) points
     END_LOOP;
 #endif
-  } // END BLOCK: Step 4 transform Cartesian input data to rescaled spherical BSSN fields
-} // END FUNCTION: transform_and_rescale
+  } // END BLOCK: Step 4 transform Cartesian input data 
+} // END FUNCTION: initialize_transform_and_rescale
 
 /**
  *
  *Applies inner boundary conditions, including parity corrections for all gridfunctions.
  *
- * @param commondata - Pointer to the common data structure containing simulation parameters and data.
- * @param external_input_bcstruct - Pointer to the boundary condition structure for external input.
+ * @param commondata                    Pointer to the common data structure containing simulation parameters and data.
+ * @param external_input_bcstruct       Pointer to the boundary condition structure for external input.
  *
- * @return BHAHAHA_SUCCESS on successful setup, or an error code indicating the failure reason.
  */
 #ifdef __CUDACC__
 __global__
@@ -359,11 +358,12 @@ static void apply_bcs_external_src(commondata_struct *restrict commondata, bc_st
         commondata->external_input_gfs[IDX4pt(which_gf, srcpt)];
     } // END LOOP: (pt, which_gf) over (inner boundary points, gridfunctions)
     END_LOOP; 
-} // END FUNCTION apply_bcs_external_src
+} // END FUNCTION: apply_bcs_external_src
 
 """
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
-    desc = r"""Initializes and processes the external input metric data (gamma_{ij}, K_{ij}).
+    desc = r"""
+Initializes and processes the external input metric data (gamma_{ij}, K_{ij}).
 
 This function performs the following steps:
 1. Unpacks input parameters from the common data structure.
