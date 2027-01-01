@@ -11,9 +11,13 @@ and `BU`, plus the coordinate symbols used by the data. Callers pass
 these ADM fields into `ADM_to_BSSN` or generated application setup code.
 
 The Cartesian provider supports `BrillLindquist` and `Kasner`. The spherical
-provider supports `UIUCBlackHole`, `StaticTrumpet`, and `OffsetKerrSchild`.
+provider supports `UIUCBlackHole`, `StaticTrumpet`, `OffsetKerrSchild`, and the
+linearized Teukolsky-wave modes `TeukolskyWave`, `TeukolskyWave21`, and
+`TeukolskyWave22`.
 
 ## Detail
+
+### `InitialData_Cartesian`: `BrillLindquist` And `Kasner`
 
 `InitialData_Cartesian` initializes `gammaDD`, `KDD`, `alpha`, `betaU`, `BU`,
 and the Cartesian symbols `x`, `y`, and `z`. `BrillLindquist` registers two
@@ -27,6 +31,8 @@ For arbitrary exponents its vacuum Hamiltonian residual is
 `((sum_i p_i)^2-sum_i p_i^2)/t^2`.
 
 Evidence (descriptive behavior): `general_relativity/InitialData_Cartesian.py::kasner_adm_quantities`; corroboration: direct contraction of the returned diagonal `gammaDD` and `KDD` gives the displayed Hamiltonian residual; trusted expression samples do not enforce physical parameter conditions.
+
+### `InitialData_Spherical`: `UIUCBlackHole`, `StaticTrumpet`, And `OffsetKerrSchild`
 
 `InitialData_Spherical` initializes the same ADM outputs with spherical symbols
 `r`, `th`, and `ph`. `UIUCBlackHole` registers `M` and `chi` and returns the
@@ -49,6 +55,8 @@ NRPy option-name mapping and its distinction from `BHSHarmonicSlicing`.
 
 Evidence (scientific/interface requirement): `arXiv:1712.07658v2`, Eqs. (65), (67), and (69); corroboration: `general_relativity/InitialData_Spherical.py::StaticTrumpet`, for the lapse/conformal-factor identity only; none separate for the paper-defined evolution pairing.
 
+### Gauge Handling And `TeukolskyWave`
+
 Gauge handling is explicit. If an initial-data family does not define gauge
 quantities, or if `override_gauge_with_standard=True`, the provider sets
 `betaU` and `BU` to zero and computes the standard lapse from
@@ -56,11 +64,36 @@ quantities, or if `override_gauge_with_standard=True`, the provider sets
 `EvolvedConformalFactor_cf`: `phi` uses `exp(-2*cf)`, `chi` uses `sqrt(cf)`,
 and `W` uses `cf`.
 
+The Teukolsky-wave families (`TeukolskyWave`, `TeukolskyWave21`, and
+`TeukolskyWave22`) are the exception: they define their own gauge, with unit
+lapse, zero shift, and zero `BU`, and reject
+`override_gauge_with_standard=True` with a `ValueError`.
+
+Evidence (descriptive behavior): `general_relativity/InitialData_Spherical.py::__init__` and `TeukolskyWave` (the deciding module's `__main__` checks the gauge values and the override rejection for all three modes).
+
+The default `branch="regular"` wave is outgoing plus ingoing; its closed form
+cancels `1/r^5` through `1/r` terms and loses floating-point precision as
+`r -> 0`. `TeukolskyWave` therefore uses the Taylor series in `r` through
+`r^24` for `r < 1/(2*sqrt(TW_lambda))` and the closed form exactly beyond it,
+combined without branches, so the returned regular-branch expressions are
+finite at `r = 0`. The `outgoing` and `ingoing` branches remain singular at
+`r = 0`.
+
+Evidence (descriptive behavior): `general_relativity/InitialData_Spherical.py::TeukolskyWave` (the deciding module's `__main__` checks finiteness at `r = 0`, exact agreement with the closed form beyond the switch radius, and agreement to `1e-13` just inside it).
+
+### Trusted Files And Binary-Puncture Paths
+
 The trusted files validate the public object state for each supported family:
 Cartesian Brill-Lindquist and Kasner, plus spherical UIUCBlackHole,
-StaticTrumpet, and OffsetKerrSchild. The separate `ADM_to_BSSN_StaticTrumpet`
-trusted file covers the handoff from spherical ADM initial data into BSSN
-variables.
+StaticTrumpet, OffsetKerrSchild, and the three Teukolsky-wave modes. For the
+Teukolsky-wave modes, each trusted file records only the default
+`branch="regular"` object state at fixed numerical inputs, which fall inside
+the near-origin series region; it covers neither
+the `outgoing` and `ingoing` branches nor the `override_gauge_with_standard`
+rejection. The separate `ADM_to_BSSN_StaticTrumpet` trusted file covers the
+handoff from spherical ADM initial data into BSSN variables.
+
+Evidence (descriptive behavior): `general_relativity/InitialData_Spherical.py::__main__` (its `compare_or_generate_trusted_results` loop over each `IDtype`); corroboration: `InitialData_Spherical_TeukolskyWave.py::trusted_dict`.
 
 Two similarly named binary-puncture paths are outside these two provider
 classes. [Conformally Flat Elliptic](../conformally-flat-elliptic.md) documents the
@@ -76,13 +109,16 @@ TwoPunctures data.
 
 - [Ruchlin, Etienne, and Baumgarte, arXiv:1712.07658v2](https://arxiv.org/pdf/1712.07658v2) - Eqs. (65), (67), and (69), StaticTrumpet conformal factor, staticity-compatible lapse evolution, lapse, and shift
 - [InitialData_Cartesian.py](../../../nrpy/equations/general_relativity/InitialData_Cartesian.py) - `InitialData_Cartesian`, `BrillLindquist`, `Kasner`, `kasner_adm_quantities`
-- [InitialData_Spherical.py](../../../nrpy/equations/general_relativity/InitialData_Spherical.py) - `InitialData_Spherical`, `UIUCBlackHole`, `StaticTrumpet`, `OffsetKerrSchild`
+- [InitialData_Spherical.py](../../../nrpy/equations/general_relativity/InitialData_Spherical.py) - `InitialData_Spherical`, `UIUCBlackHole`, `StaticTrumpet`, `OffsetKerrSchild`, `TeukolskyWave`
 - [ADM_to_BSSN.py](../../../nrpy/equations/general_relativity/ADM_to_BSSN.py) - `ADM_to_BSSN`, `compute_cf_only`
 - [InitialData_Cartesian_BrillLindquist.py](../../../nrpy/equations/general_relativity/tests/InitialData_Cartesian_BrillLindquist.py) - `trusted_dict`
 - [InitialData_Cartesian_Kasner.py](../../../nrpy/equations/general_relativity/tests/InitialData_Cartesian_Kasner.py) - `trusted_dict`
 - [InitialData_Spherical_UIUCBlackHole.py](../../../nrpy/equations/general_relativity/tests/InitialData_Spherical_UIUCBlackHole.py) - `trusted_dict`
 - [InitialData_Spherical_StaticTrumpet.py](../../../nrpy/equations/general_relativity/tests/InitialData_Spherical_StaticTrumpet.py) - `trusted_dict`
 - [InitialData_Spherical_OffsetKerrSchild.py](../../../nrpy/equations/general_relativity/tests/InitialData_Spherical_OffsetKerrSchild.py) - `trusted_dict`
+- [InitialData_Spherical_TeukolskyWave.py](../../../nrpy/equations/general_relativity/tests/InitialData_Spherical_TeukolskyWave.py) - `trusted_dict`
+- [InitialData_Spherical_TeukolskyWave21.py](../../../nrpy/equations/general_relativity/tests/InitialData_Spherical_TeukolskyWave21.py) - `trusted_dict`
+- [InitialData_Spherical_TeukolskyWave22.py](../../../nrpy/equations/general_relativity/tests/InitialData_Spherical_TeukolskyWave22.py) - `trusted_dict`
 - [ADM_to_BSSN_StaticTrumpet.py](../../../nrpy/equations/general_relativity/tests/ADM_to_BSSN_StaticTrumpet.py) - `trusted_dict`
 
 ## See Also
