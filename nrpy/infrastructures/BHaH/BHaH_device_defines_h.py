@@ -63,8 +63,121 @@ _CUDA_HELPERS_BLOCK = r"""
 #define cudaCheckErrors(v, msg)
 #endif
 
-#define BHAH_MEMCPY_HOST_TO_DEVICE(dest_ptr, src_ptr, sz) cudaMemcpy(dest_ptr, src_ptr, sz, cudaMemcpyHostToDevice);
+#define BHAH_MEMCPY_HOST_TO_DEVICE(dest_ptr, src_ptr, sz) \
+do { \
+    cudaMemcpy(dest_ptr, src_ptr, sz, cudaMemcpyHostToDevice); \
+    cudaCheckErrors(cudaMemcpy, "cudaCopyTo failure"); \
+} while (0)
 
+#define BHAH_MEMCPY_DEVICE_TO_HOST(dest_ptr, src_ptr, sz) \
+do { \
+    cudaMemcpy(dest_ptr, src_ptr, sz, cudaMemcpyDeviceToHost); \
+    cudaCheckErrors(cudaMemcpy, "cudaCopyFrom failure"); \
+} while (0)
+"""
+
+_CUDA_HYBRID_HELPERS_BLOCK = r"""
+#ifndef CUDART_VERSION
+#error CUDART_VERSION Undefined!
+#elif (CUDART_VERSION < 9000)
+#error BHaHAHA requires CUDA 9.0
+#elif (CUDART_VERSION < 12020)
+#define CUDA_ONE_THREAD(call_group) if (blockIdx.x*blockDim.x + threadIdx.x == 0) {
+#define END_CUDA_ONE_THREAD }
+#elif (CUDART_VERSION >= 12020)
+#define CUDA_ONE_THREAD(call_group) cooperative_groups::invoke_one((call_group), [&]() {
+#define END_CUDA_ONE_THREAD });
+#else
+#error  unrecognized CUDART_VERSION
+#endif
+
+#include <cooperative_groups.h>
+#define THREADSPERBLOCK 64
+#define COOPERATIVE_KERNEL_NO_SHARED_MEMORY(kernel_name, kernel_args) \
+    COOPERATIVE_KERNEL_SHARED_MEMORY((kernel_name), (kernel_args), 0, 0);
+
+#define COOPERATIVE_KERNEL_SHARED_MEMORY(kernel_name, kernel_args, kernel_sharesize_thread_ind, kernel_sharesize_thread_dep) \
+    int numBlocksPerSm = 0; \
+    int kernel_threads_per_block = THREADSPERBLOCK << 1; \
+    int kernel_sharesize = 0; \
+    do { \
+      kernel_threads_per_block = kernel_threads_per_block >> 1; \ 
+      kernel_sharesize = kernel_sharesize_thread_ind + kernel_sharesize_thread_dep * kernel_threads_per_block; \ 
+      cudaOccupancyMaxActiveBlocksPerMultiprocessor(&numBlocksPerSm, (kernel_name), (kernel_threads_per_block), (kernel_sharesize)); \
+      cudaCheckErrors(cudaOccupancyMaxActiveBlocksPerMultiprocessor, "Failed to set occupancy"); \
+    } while (numBlocksPerSm < 1 && kernel_sharesize > 48000); \
+    int gridDim = deviceProp.multiProcessorCount; \
+    cudaLaunchCooperativeKernel((void*)(kernel_name), gridDim, (kernel_threads_per_block), (kernel_args), (kernel_sharesize)); \
+
+#define GET_COOPERATIVE_KERNEL(_1, _2, _3, NAME, ...) NAME
+#define COOPERATIVE_KERNEL(kernel_name, ...) \
+  do { \
+    int dev; \
+    cudaGetDevice(&dev); \
+    cudaCheckErrors(cudaGetDevice, "Device check failure"); \
+    cudaDeviceProp deviceProp; \
+    cudaGetDeviceProperties(&deviceProp, dev);                        \
+    cudaCheckErrors(cudaGetDeviceProperties, "Retrieve device properties failure"); \
+    GET_COOPERATIVE_KERNEL(__VA_ARGS__, COOPERATIVE_KERNEL_SHARED_MEMORY, 0, COOPERATIVE_KERNEL_NO_SHARED_MEMORY)(kernel_name, __VA_ARGS__)         \
+    cudaCheckErrors(cudaKernel, #kernel_name);                        \
+    cudaDeviceSynchronize();                                          \
+    cudaCheckErrors(cudaKernel, #kernel_name);                        \
+  } while (0);
+
+/* Records the first error */
+__device__ static inline
+int bhahaha_gpu_set_error(int *error_flag, int code)
+{
+  /* First error wins: change code from 0 to 'code' atomically. */
+  return atomicCAS(error_flag, 0, code);
+}
+
+/**
+ * Function that leverages CUDA's atomicCAS to compute the minimum between 
+ * a double stored at the initial address and a new double. Akin to CUDA's 
+ * atomicMin function but for doubles, this function returns the previous 
+ * value stored at the original address.
+ * 
+ * @param address       Pointer to the value that may be modified
+ * @param val           REAL value to compare against the value at the address 
+ * @return              The old value stored at address
+ * 
+ */
+__device__ static REAL atomicMin_double(REAL* address, REAL val)
+{
+  unsigned long long int* address_as_ull = (unsigned long long int*) address;
+  unsigned long long int old = *address_as_ull, assumed;
+  do {
+    assumed = old;
+    old = atomicCAS(address_as_ull, assumed, 
+        __double_as_longlong(fmin(val, __longlong_as_double(assumed))));
+  } while (assumed != old);
+  return __longlong_as_double(old);
+} // END FUNCTION: atomicMin_double
+
+/**
+ * Function that leverages CUDA's atomicCAS to compute the maximum between 
+ * a double stored at the initial address and a new double. Akin to CUDA's 
+ * atomicMax function but for doubles, this function returns the previous 
+ * value stored at the original address.
+ * 
+ * @param address       Pointer to the value that may be modified
+ * @param val           REAL value to compare against the value at the address 
+ *
+ * @return              The old value stored at address
+ * 
+ */
+__device__ static REAL atomicMax_double(REAL* address, REAL val)
+{
+  unsigned long long int* address_as_ull = (unsigned long long int*) address;
+  unsigned long long int old = *address_as_ull, assumed;
+  do {
+    assumed = old;
+    old = atomicCAS(address_as_ull, assumed, 
+        __double_as_longlong(fmax(val, __longlong_as_double(assumed))));
+  } while (assumed != old);
+  return __longlong_as_double(old);
+} // END FUNCTION: atomicMax_double
 """
 # endregion
 
@@ -162,9 +275,12 @@ class CUDA_BHaH_device_defines_h:
             set_parity_on_aux, set_parity_on_auxevol
         )
         self.combined_decl_dict = standard_decl_dict
-        self.decl_str = "// Standard declarations\n" + generate_declaration_str(
-            self.combined_decl_dict, prefix="extern"
-        )
+        self.decl_str = ""
+        parallelization = par.parval_from_str("parallelization")
+        if parallelization == "cuda":
+            self.decl_str = "// Standard declarations\n" + generate_declaration_str(
+                self.combined_decl_dict, prefix="extern"
+            )
 
         # Step 3: Generate content and write file, preserving original's behavior.
         self.file_output_str = ""
@@ -258,6 +374,9 @@ class CUDA_BHaH_device_defines_h:
             self.combine_declarations_dicts()
 
         file_content += "\n\n" + _CUDA_HELPERS_BLOCK
+        parallelization = par.parval_from_str("parallelization")
+        if parallelization == "hybrid":
+            file_content += "\n" + _CUDA_HYBRID_HELPERS_BLOCK
 
         for k, thread_cnt in par.glb_extras_dict[_DEVICE_THREAD_MACROS_KEY].items():
             file_content += f"#define {k.upper()} {thread_cnt}\n"
@@ -414,7 +533,7 @@ def output_device_headers(
     :return: Header filename.
     """
     parallelization = par.parval_from_str("parallelization")
-    if parallelization != "cuda":
+    if parallelization not in ("cuda", "hybrid"):
         return ""
 
     gpu_defines = CUDA_BHaH_device_defines_h(
@@ -427,15 +546,16 @@ def output_device_headers(
         set_parity_on_auxevol=set_parity_on_auxevol,
     )
 
-    BHaH_CUDA_global_defines_h(
-        project_dir,
-        gpu_defines.combined_decl_dict,
-    )
+    if parallelization == "cuda":
+        BHaH_CUDA_global_defines_h(
+            project_dir,
+            gpu_defines.combined_decl_dict,
+        )
 
-    BHaH_CUDA_global_init_h(
-        project_dir,
-        gpu_defines.combined_decl_dict,
-    )
+        BHaH_CUDA_global_init_h(
+            project_dir,
+            gpu_defines.combined_decl_dict,
+        )
     return gpu_defines.bhah_CUDA_defines_filename
 
 

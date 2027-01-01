@@ -126,8 +126,13 @@ def register_CFunction_MoL_step_forward_in_time(
     includes = ["BHaH_defines.h", "BHaH_function_prototypes.h"]
     if enable_intrinsics and parallelization == "cuda":
         includes += [os.path.join("intrinsics", "cuda_intrinsics.h")]
-    elif enable_intrinsics:
+    elif enable_intrinsics and parallelization == "openmp":
         includes += [os.path.join("intrinsics", "simd_intrinsics.h")]
+    elif enable_intrinsics:
+        warnings.warn(
+            "Intrinsics in MoL is not properly supported for hybrid compilable code -- intrinsics will be disabled for MoL."
+        )
+        enable_intrinsics = False
 
     desc = f'Method of Lines (MoL) for "{MoL_method}" method: Step forward one full timestep.\n'
     cfunc_type = "void"
@@ -160,9 +165,25 @@ MAYBE_UNUSED params_struct *restrict params = &griddata[grid].params;
     if enable_curviBCs:
         gf_aliases += "MAYBE_UNUSED const bc_struct *restrict bcstruct = &griddata[grid].bcstruct;\n"
 
+    cfunc_decorators = ""
+    if parallelization == "hybrid":
+        cfunc_decorators += r"""
+#ifdef __CUDACC__
+__device__
+#endif 
+"""
     body = f"""
 // C code implementation of -={{ {MoL_method} }}=- Method of Lines timestepping.
-
+"""
+    if parallelization == "hybrid":
+        body += """
+#ifdef __CUDACC__
+// Set up cooperative group
+namespace cg = cooperative_groups;
+cg::grid_group gpu_grid = cg::this_grid();
+#endif
+"""
+    body += """
 // First set the initial time:
 const REAL time_start = commondata->time;
 """
@@ -477,12 +498,27 @@ const int tid0 = threadIdx.x + blockIdx.x*blockDim.x; \
 const int stride0 = blockDim.x * gridDim.x; \
   for(int (ii)=(tid0);(ii)<d_params[streamid].Nxx_plus_2NGHOSTS0*d_params[streamid].Nxx_plus_2NGHOSTS1*d_params[streamid].Nxx_plus_2NGHOSTS2*NUM_EVOL_GFS;(ii)+=(stride0))
 """
+    elif parallelization == "hybrid":
+        prefunc = r"""
+#ifdef __CUDACC__
+#define LOOP_ALL_GFS_GPS(ii) \
+LOOP((ii), 0, params->Nxx_plus_2NGHOSTS0*params->Nxx_plus_2NGHOSTS1*params->Nxx_plus_2NGHOSTS2*NUM_EVOL_GFS)
+
+#define END_LOOP_ALL_GFS_GPS END_LOOP
+#else
+#define LOOP_ALL_GFS_GPS(ii) \
+_Pragma("omp parallel for simd") \
+  for(int (ii)=0;(ii)<params->Nxx_plus_2NGHOSTS0*params->Nxx_plus_2NGHOSTS1*params->Nxx_plus_2NGHOSTS2*NUM_EVOL_GFS;(ii)++)
+#define END_LOOP_ALL_GFS_GPS
+#endif
+"""
     else:
         prefunc = r"""
 #define LOOP_ALL_GFS_GPS(ii) \
 _Pragma("omp parallel for simd") \
   for(int (ii)=0;(ii)<params->Nxx_plus_2NGHOSTS0*params->Nxx_plus_2NGHOSTS1*params->Nxx_plus_2NGHOSTS2*NUM_EVOL_GFS;(ii)++)
 """
+
         if enable_intrinsics:
             warnings.warn(
                 "SIMD intrinsics in MoL is not properly supported -- MoL update loops are not properly bounds checked."
@@ -498,13 +534,26 @@ _Pragma("omp parallel for simd") \
 // Adding dt to commondata->time many times will induce roundoff error,
 // so here we set time based on the iteration number.
 // Note: t_0 and nn_0 are updated at regrid (when dt may change),
-//       so that the time formula remains correct across dt changes.
+//       so that the time formula remains correct across dt changes."""
+    if parallelization == "hybrid":
+        body += """
+#ifdef __CUDACC__
+CUDA_ONE_THREAD(gpu_grid) {
+#endif
+"""
+    body += """
 commondata->time = commondata->t_0 + (REAL)(commondata->nn - commondata->nn_0 + 1) * commondata->dt;
 
 // Increment the timestep n:
 commondata->nn++;
 """
-
+    if parallelization == "hybrid":
+        body += """
+#ifdef __CUDACC__
+} END_CUDA_ONE_THREAD;
+gpu_grid.sync();
+#endif
+"""
     cfc.register_CFunction(
         subdirectory="MoL",
         includes=includes,
@@ -513,6 +562,7 @@ commondata->nn++;
         name=name,
         params=params,
         include_CodeParameters_h=False,
+        cfunc_decorators=cfunc_decorators,
         body=body,
         prefunc=prefunc,
     )
